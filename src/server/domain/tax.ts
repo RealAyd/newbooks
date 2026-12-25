@@ -2,7 +2,7 @@ import { Ctx, UserError, inTx, need } from '../context';
 import { audit, maybe, one } from '../core';
 import { activity, control, post, postingDate, profitAndLoss, yearOf } from './ledger';
 import { TAX, TaxCode } from './tax-codes';
-import { addDays, addMonths, Day, daysBetween, endOfMonth, isDay, showDate, fyStart } from '@/lib/dates';
+import { addDays, addMonths, Day, daysBetween, endOfMonth, isDay, showDate, fyStart, showMonth } from '@/lib/dates';
 import { money, mulDiv, sum } from '@/lib/money';
 
 // VAT --------------------------------------------------------------------------------------------
@@ -176,8 +176,11 @@ export async function ctEstimate(ctx: Ctx, fy: number): Promise<CtResult> {
   const t = ctOn(taxable, inputs.associated);
   steps.push({ label: 'Corporation tax', amount: t.tax, total: true, note: t.relief ? `25% of ${money(taxable)} is ${money(mulDiv(taxable, 2500, 10000))}, less ${money(t.relief)} marginal relief` : t.rate });
   const [{ already }] = await ctx.db.q<{ already: number }>("select coalesce(sum(amount),0) as already from ledger_totals where org_id = $1 and control = 'ct_charge' and date between $2 and $3", [ctx.org.id, start, end]);
+  // A year that has ended can still have months to close, and depreciation and accruals arrive with each one.
+  const open = complete ? await ctx.db.q<{ start_date: Day; number: number }>("select start_date, number from periods where org_id = $1 and fy = $2 and status = 'open' order by number", [ctx.org.id, fy]) : [], last = open.at(-1);
   const assumptions = [
     'This is an estimate for planning. It is not a tax computation to file.',
+    ...(last ? [`${open.length === 1 ? `${showMonth(last.start_date)} is` : last.number - open[0].number === open.length - 1 ? `${showMonth(open[0].start_date)} to ${showMonth(last.start_date)} are` : `${open.length} months of the year are`} still open, so the profit can change.`] : []),
     `Rates were checked on GOV.UK for periods up to ${showDate(CT_CHECKED_TO)}.${end > CT_CHECKED_TO ? ' This year runs past that date, so check whether the rates have changed.' : ''}`,
     'There are no dividends received from other companies, which would affect marginal relief.',
     inputs.associated ? `${inputs.associated} associated compan${inputs.associated === 1 ? 'y' : 'ies'}, so the limits are divided by ${inputs.associated + 1}.` : 'There are no associated companies.',

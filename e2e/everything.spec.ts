@@ -7,6 +7,12 @@ const opens = async (p: Page, path: string) => {
   const r = await p.goto(path); expect.soft(r!.status(), path).toBe(200);
   await expect.soft(p.locator('h1').first(), path).toBeVisible(); expect.soft(new URL(p.url()).pathname, path).not.toMatch(/not-allowed|login/);
 };
+/** How far anything reaches past the edge of the paper it would be printed on. Wide reports print sideways. */
+async function pastTheEdge(p: Page): Promise<number> {
+  await p.emulateMedia({ media: 'print' }); await p.setViewportSize(await p.locator('.report.many').count() ? { width: 1039, height: 710 } : { width: 688, height: 1016 });
+  const over = await p.locator('main').evaluate((m) => Math.max(0, ...[...m.querySelectorAll('*')].filter((e) => e.checkVisibility() && e.getBoundingClientRect().width > 1).map((e) => Math.round(e.getBoundingClientRect().right - document.documentElement.clientWidth))));
+  await p.emulateMedia({ media: null }); await p.setViewportSize({ width: 1280, height: 720 }); return over;
+}
 const paths = (p: Page, within: string) => p.locator(`${within} a[href^="/"]`).evaluateAll((as) => [...new Set(as.map((a) => a.getAttribute('href')!))].filter((h) => !h.startsWith('/api/')));
 
 const EVERYONE = ['Priya Nair', 'Tom Ashworth', 'Grace Okafor', 'Daniel Reeve', 'Helen Calder', 'Marcus Lee', 'Aisha Rahman', 'Sam Whitlock', 'Rowan Pike', 'Jo Lindqvist', 'Naomi Field', 'Kwame Boateng', 'Dr Ruth Adeyemi', 'Owen Hart', 'Martha Hollin'];
@@ -27,5 +33,15 @@ for (const [name, least] of [['Grace Okafor', 45], ['Naomi Field', 45], ['Martha
       await opens(p, `${path}?${key}=${v}`); await expect.soft(p.locator('main .empty').filter({ hasText: 'to see this report' }), path).toHaveCount(0);
     }
     expect.soft(await p.locator('main table, main .empty').count(), `${path} shows a table or says why not`).toBeGreaterThan(0);
+    expect.soft(await pastTheEdge(p), `${path} fits on paper`).toBeLessThanOrEqual(1);
+  }
+});
+
+test('the management accounts and an invoice print whole, without buttons', async ({ browser }) => {
+  const p = await as(browser, 'Daniel Reeve'); await p.goto('/payables');
+  const bill = await p.locator('main table a[href^="/payables/"]').first().getAttribute('href');
+  for (const path of ['/pack', bill!, '/budgets', '/banking/forecast', '/tax/corporation']) {
+    await p.goto(path); await p.waitForLoadState('networkidle'); expect.soft(await pastTheEdge(p), `${path} fits on paper`).toBeLessThanOrEqual(1);
+    await p.emulateMedia({ media: 'print' }); for (const b of await p.locator('main :is(button, input, select, textarea, .btn)').all()) await expect.soft(b, path).toBeHidden(); await p.emulateMedia({ media: null });
   }
 });

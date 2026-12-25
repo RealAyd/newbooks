@@ -149,6 +149,8 @@ describe('month end, assets and VAT', () => {
     await decideJournal(w.as('manager'), j.id, true);
     const fresh = { ...w.as('manager'), org: (await w.db.q('select * from organisations where id = $1', [w.org.id]))[0] };
     expect(await provideTax(fresh, 2027, '2027-03-31')).toMatchObject({ amount: 2_275_000 });
+    const left = (await w.db.q("select count(*)::int as n from periods where org_id = $1 and fy = 2027 and status = 'open'", [w.org.id]))[0].n;
+    expect(left).toBeGreaterThan(0); expect((await ctEstimate(fresh, 2027)).assumptions[1]).toMatch(/(2027 (is|are)|months of the year are) still open, so the profit can change\.$/);
     await expect(provideTax(fresh, 2027, '2027-03-31')).rejects.toThrow(/already holds/);
     await expect(reverseManual(w.as('manager'), (await w.db.q("select id from journals where source = 'vat_return'"))[0].id, '2027-04-01', 'x')).rejects.toThrow(/another document/); await ok();
   });

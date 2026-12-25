@@ -33,7 +33,7 @@ export default async function Corporation({ searchParams }: { searchParams: Quer
           <fieldset className="wide"><legend>Other adjustments</legend><p className="sub">Use a minus to take an amount off the profit.</p><AmountRows name="adjustments" start={r.inputs.adjustments} what="What it is for" add="Add another" /></fieldset>
           <div className="buttons"><Send>Update the estimate</Send></div></Form></Open>
           <Facts items={[['Associated companies', String(r.inputs.associated)], ['Losses brought forward', money(r.inputs.losses)], ['Main pool', money(r.inputs.pool)], ['Other adjustments', r.inputs.adjustments.length ? `${r.inputs.adjustments.length}` : 'None']]} /></Sect>}
-        {allowed(c, 'journal.approve') && r.complete && left !== 0 && <Sect title="Put it in the accounts"><Form act={provide} keep sure={`Post ${money(Math.abs(left))} of corporation tax?`}><input type="hidden" name="year" value={fy} /><Field label="Date"><input type="date" name="date" required defaultValue={r.end} min={fyStart(fy, c.org.year_start_month)} max={r.end} /></Field><div className="buttons"><Send>{`Post ${money(Math.abs(left))}`}</Send></div></Form></Sect>}
+        {allowed(c, 'journal.approve') && r.complete && left !== 0 && <Sect title="Put it in the accounts" lead="If the profit changes, post it again and only the difference is added."><Form act={provide} keep sure={`Post ${money(Math.abs(left))} of corporation tax?`}><input type="hidden" name="year" value={fy} /><Field label="Date"><input type="date" name="date" required defaultValue={r.end} min={fyStart(fy, c.org.year_start_month)} max={r.end} /></Field><div className="buttons"><Send>{`Post ${money(Math.abs(left))}`}</Send></div></Form></Sect>}
       </div>
     </div>
   </Page>;
