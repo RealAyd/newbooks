@@ -1,0 +1,60 @@
+import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
+import type { Db } from './db/client';
+import { UserError } from './context';
+
+const N = 32768, R = 8, P = 1, LEN = 32;
+const derive = (pw: string, salt: Buffer, n = N, r = R, p = P): Promise<Buffer> =>
+  new Promise((ok, no) => scrypt(pw.normalize('NFKC'), salt, LEN, { N: n, r, p, maxmem: 128 * 1024 * 1024 }, (e, k) => (e ? no(e) : ok(k))));
+export async function hashPassword(pw: string): Promise<string> {
+  if (pw.length < 10) throw new UserError('Use a password of at least ten characters.');
+  if (pw.length > 200) throw new UserError('That password is too long.');
+  const salt = randomBytes(16);
+  return `scrypt$${N}$${R}$${P}$${salt.toString('base64')}$${(await derive(pw, salt)).toString('base64')}`;
+}
+export async function verifyPassword(pw: string, stored: string): Promise<boolean> {
+  const [kind, n, r, p, salt, hash] = stored.split('$');
+  if (kind !== 'scrypt' || !hash) return false;
+  const want = Buffer.from(hash, 'base64'), got = await derive(pw.slice(0, 200), Buffer.from(salt, 'base64'), +n, +r, +p);
+  return want.length === got.length && timingSafeEqual(want, got);
+}
+
+const MAX_FAILS = 5, LOCK_MINUTES = 15;
+let decoy: Promise<string> | undefined;
+/** The same answer and the same work whether or not the address exists, so the form can't be used to find accounts. */
+export async function checkSignIn(db: Db, email: string, password: string): Promise<string> {
+  const wrong = new UserError('That email and password don\'t match. After five wrong attempts, sign-in is paused for 15 minutes.');
+  const [u] = await db.q('select id, password_hash, failed_logins, locked_until > now() as locked from users where lower(email) = $1', [email.trim().toLowerCase()]);
+  const ok = await verifyPassword(password, u?.password_hash ?? (await (decoy ??= hashPassword(randomBytes(12).toString('hex')))));
+  if (!u || u.locked) throw wrong;
+  if (!ok) {
+    await db.q(`update users set failed_logins = failed_logins + 1, locked_until = case when failed_logins + 1 >= ${MAX_FAILS} then now() + interval '${LOCK_MINUTES} minutes' else null end where id = $1`, [u.id]);
+    if (u.failed_logins + 1 >= MAX_FAILS) await db.q('update users set failed_logins = 0 where id = $1', [u.id]);
+    throw wrong;
+  }
+  await db.q('update users set failed_logins = 0, locked_until = null where id = $1', [u.id]);
+  return u.id as string;
+}
+
+export const SESSION_HOURS = 12;
+const hashToken = (t: string) => createHash('sha256').update(t).digest('hex');
+/** Only a hash of the token is stored, so a copy of the database can't be used to sign in. */
+export async function startSession(db: Db, userId: string, orgId?: string | null): Promise<string> {
+  const token = randomBytes(32).toString('base64url');
+  const org = orgId ?? (await db.q<{ org_id: string }>('select m.org_id from memberships m join organisations o on o.id = m.org_id where m.user_id = $1 and m.active order by o.created_at limit 1', [userId]))[0]?.org_id;
+  if (!org) throw new UserError('Your access has been removed. Ask your administrator to restore it.');
+  await db.q('delete from sessions where expires_at < now()');
+  await db.q(`insert into sessions (token_hash, user_id, org_id, expires_at) values ($1,$2,$3, now() + interval '${SESSION_HOURS} hours')`, [hashToken(token), userId, org]);
+  return token;
+}
+export const readSession = async (db: Db, token: string): Promise<{ userId: string; orgId: string } | null> => {
+  const [s] = await db.q('select user_id, org_id from sessions where token_hash = $1 and expires_at > now()', [hashToken(token)]);
+  return s ? { userId: s.user_id, orgId: s.org_id } : null;
+};
+export const endSession = (db: Db, token: string) => db.q('delete from sessions where token_hash = $1', [hashToken(token)]);
+export async function switchOrg(db: Db, token: string, userId: string, orgId: string): Promise<void> {
+  const [m] = await db.q('select 1 from memberships where org_id = $1 and user_id = $2 and active', [orgId, userId]);
+  if (!m) throw new UserError('You don\'t have access to that organisation.');
+  await db.q('update sessions set org_id = $2 where token_hash = $1', [hashToken(token), orgId]);
+}
+/** Demonstration sign-in exists only while the demonstration data is in use. */
+export const demoOn = (): boolean => process.env.NEWBOOKS_DEMO === 'on' || (!process.env.DATABASE_URL && process.env.NEWBOOKS_DEMO !== 'off');

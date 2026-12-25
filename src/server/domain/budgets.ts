@@ -1,0 +1,91 @@
+import { Ctx, UserError, inTx, need, asSystem } from '../context';
+import { audit, finishTasks, nextNumber, one, raiseTask } from '../core';
+import { yearOf } from './ledger';
+import { addDays, Day } from '@/lib/dates';
+import { money } from '@/lib/money';
+
+export interface Position { budget: number; actual: number; committed: number; reserved: number; available: number }
+/**
+ * What is left to spend. Committed is ordered and not yet delivered; delivered goods are already in
+ * actual through the goods-received accrual, so nothing is counted twice. Reserved is requested and not yet ordered.
+ */
+export async function position(ctx: Ctx, accountId: string | null, departmentId: string | null, at: Day, exceptRequisition?: string): Promise<Position> {
+  const y = yearOf(ctx, at);
+  const [r] = await ctx.db.q<{ budget: number; actual: number; committed: number; reserved: number }>(
+    `select
+      (select coalesce(sum(b.amount),0) from budgets b join accounts a on a.id = b.account_id where b.org_id = $1 and b.fy = $4 and a.type = 'expense' and ($2::uuid is null or b.account_id = $2) and ($3::uuid is null or b.department_id = $3)) as budget,
+      (select coalesce(sum(l.amount),0) from ledger_lines l where l.org_id = $1 and l.date between $5 and $6 and l.account_type = 'expense' and ($2::uuid is null or l.account_id = $2) and ($3::uuid is null or l.department_id = $3)) as actual,
+      (select coalesce(sum(round((p.qty - p.received) * p.unit_price)),0) from po_line_position p join accounts a on a.id = p.account_id where p.org_id = $1 and p.po_status in ('open','part_received') and a.type = 'expense' and p.po_date >= $5 and ($2::uuid is null or p.account_id = $2) and ($3::uuid is null or p.department_id = $3)) as committed,
+      (select coalesce(sum(round(l.qty * l.unit_price)),0) from requisition_lines l join requisitions q on q.id = l.requisition_id join accounts a on a.id = l.account_id where l.org_id = $1 and q.status in ('submitted','approved') and a.type = 'expense' and q.id is distinct from $7::uuid and ($2::uuid is null or l.account_id = $2) and ($3::uuid is null or q.department_id = $3)) as reserved`,
+    [ctx.org.id, accountId, departmentId, y.fy, y.start, y.end, exceptRequisition ?? null]);
+  return { ...r, available: r.budget - r.actual - r.committed - r.reserved };
+}
+
+export interface BudgetRow { account_id: string; code: string; name: string; department_id: string; department: string; budget: number; ytd_budget: number; actual: number; committed: number; reserved: number; available: number }
+export async function byAccount(ctx: Ctx, at: Day, departmentId?: string | null): Promise<BudgetRow[]> {
+  const y = yearOf(ctx, at);
+  const rows = await ctx.db.q<Omit<BudgetRow, 'available'>>(
+    `with keys as (
+       select account_id, department_id from budgets where org_id = $1 and fy = $2
+       union select account_id, department_id from ledger_lines where org_id = $1 and date between $3 and $4 and account_type = 'expense' and department_id is not null
+       union select account_id, department_id from po_line_position where org_id = $1 and po_status in ('open','part_received'))
+     select a.id as account_id, a.code, a.name, d.id as department_id, d.name as department,
+       coalesce((select sum(amount) from budgets b where b.org_id = $1 and b.fy = $2 and b.account_id = a.id and b.department_id = d.id),0) as budget,
+       coalesce((select sum(b.amount) from budgets b join periods p on p.org_id = b.org_id and p.fy = b.fy and p.number = b.period_no where b.org_id = $1 and b.fy = $2 and b.account_id = a.id and b.department_id = d.id and p.start_date <= $5),0) as ytd_budget,
+       coalesce((select sum(l.amount) from ledger_lines l where l.org_id = $1 and l.date between $3 and $4 and l.account_id = a.id and l.department_id = d.id),0) as actual,
+       coalesce((select sum(round((p.qty - p.received) * p.unit_price)) from po_line_position p where p.org_id = $1 and p.po_status in ('open','part_received') and p.account_id = a.id and p.department_id = d.id),0) as committed,
+       coalesce((select sum(round(l.qty * l.unit_price)) from requisition_lines l join requisitions q on q.id = l.requisition_id where l.org_id = $1 and q.status in ('submitted','approved') and l.account_id = a.id and q.department_id = d.id),0) as reserved
+     from keys k join accounts a on a.id = k.account_id join departments d on d.id = k.department_id
+     where a.type = 'expense' and ($6::uuid is null or d.id = $6) order by d.name, a.code`, [ctx.org.id, y.fy, y.start, y.end, at, departmentId ?? null]);
+  return rows.map((r) => ({ ...r, available: r.budget - r.actual - r.committed - r.reserved }));
+}
+
+export async function setBudget(ctx: Ctx, fy: number, accountId: string, departmentId: string, months: number[]): Promise<void> {
+  need(ctx, 'budget.edit');
+  if (months.length !== 12 || months.some((m) => !Number.isSafeInteger(m))) throw new UserError('Enter an amount for each of the twelve months.');
+  await inTx(ctx, async (c) => {
+    for (let i = 0; i < 12; i++)
+      await c.db.q('insert into budgets (org_id, fy, period_no, account_id, department_id, amount) values ($1,$2,$3,$4,$5,$6) on conflict (org_id, fy, period_no, account_id, department_id) do update set amount = excluded.amount', [c.org.id, fy, i + 1, accountId, departmentId, months[i]]);
+    const a = await one(c, 'select code, name from accounts where org_id = $1 and id = $2', [c.org.id, accountId]);
+    await audit(c, 'budget', accountId, 'set', `Budget set for ${a.code} ${a.name}: ${money(months.reduce((x, y) => x + y, 0))}`, { fy, departmentId, months });
+  });
+}
+
+export interface NewTransfer { amount: number; reason: string; fromAccount: string; fromDepartment: string; toAccount: string; toDepartment: string }
+export async function requestTransfer(ctx: Ctx, t: NewTransfer): Promise<string> {
+  if (ctx.role !== 'budget_holder') need(ctx, 'budget.edit');
+  if (ctx.role === 'budget_holder' && t.fromDepartment !== ctx.departmentId) throw new UserError('You can only move money out of your own budget.');
+  if (!(t.amount > 0)) throw new UserError('Enter an amount to transfer.');
+  if (!t.reason.trim()) throw new UserError('Say why the budget needs to move.');
+  if (t.fromAccount === t.toAccount && t.fromDepartment === t.toDepartment) throw new UserError('Choose a different budget to move the money to.');
+  return inTx(ctx, async (c) => {
+    const p = await position(c, t.fromAccount, t.fromDepartment, c.today);
+    if (p.available < t.amount) throw new UserError(`Only ${money(p.available)} is left in that budget once orders and requests are counted.`);
+    const y = yearOf(c, c.today);
+    const per = await one(c, 'select number from periods where org_id = $1 and $2::date between start_date and end_date', [c.org.id, c.today]);
+    const number = await nextNumber(c, 'transfer');
+    const [r] = await c.db.q('insert into budget_transfers (org_id, number, fy, period_no, amount, reason, from_account_id, from_department_id, to_account_id, to_department_id, requested_by, date) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) returning id',
+      [c.org.id, number, y.fy, per.number, t.amount, t.reason, t.fromAccount, t.fromDepartment, t.toAccount, t.toDepartment, c.userId, c.today]);
+    await audit(c, 'budget_transfer', r.id, 'requested', `${number}: ${money(t.amount)} requested. ${t.reason}`);
+    await raiseTask(c, { kind: 'approve_transfer', title: `Approve budget transfer ${number}`, detail: `${money(t.amount)}. ${t.reason}`, entity: 'budget_transfer', entityId: r.id, role: 'finance_manager', due: addDays(c.today, 5) });
+    return r.id as string;
+  });
+}
+export async function decideTransfer(ctx: Ctx, id: string, approve: boolean): Promise<void> {
+  need(ctx, 'budget.approve');
+  await inTx(ctx, async (c) => {
+    const t = await one(c, 'select * from budget_transfers where org_id = $1 and id = $2 for update', [c.org.id, id]);
+    if (t.status !== 'requested') throw new UserError(`${t.number} has already been decided.`);
+    if (t.requested_by === c.userId) throw new UserError('You asked for this transfer, so someone else needs to approve it.');
+    if (approve) {
+      const p = await position(c, t.from_account_id, t.from_department_id, c.today);
+      if (p.available < t.amount) throw new UserError(`Only ${money(p.available)} is still available in the budget it comes from.`);
+      for (const [a, d, amt] of [[t.from_account_id, t.from_department_id, -t.amount], [t.to_account_id, t.to_department_id, t.amount]])
+        await c.db.q('insert into budgets (org_id, fy, period_no, account_id, department_id, amount) values ($1,$2,$3,$4,$5,$6) on conflict (org_id, fy, period_no, account_id, department_id) do update set amount = budgets.amount + excluded.amount', [c.org.id, t.fy, t.period_no, a, d, amt]);
+    }
+    await c.db.q('update budget_transfers set status = $2, decided_by = $3 where id = $1', [id, approve ? 'approved' : 'rejected', c.userId]);
+    await audit(c, 'budget_transfer', id, approve ? 'approved' : 'rejected', `${t.number} ${approve ? 'approved' : 'rejected'}`);
+    await finishTasks(c, 'approve_transfer', id);
+    if (approve) await audit(asSystem(c), 'budget_transfer', id, 'applied', `Moved ${money(t.amount)} between budgets`);
+  });
+}

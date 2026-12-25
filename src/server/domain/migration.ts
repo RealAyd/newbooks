@@ -1,0 +1,392 @@
+import { createHash } from 'node:crypto';
+import { Ctx, UserError, asSystem, inTx, need } from '../context';
+import { audit, maybe, nextNumber, one } from '../core';
+import { Account, FS, FsLine, accounts, control, post, periodFor, trialBalance } from './ledger';
+import { tokens } from './coding';
+import { controlChecks } from './close';
+import { store } from './documents';
+import { addDays, Day, isDay, parseDate, showDate } from '@/lib/dates';
+import { parseCsv } from '@/lib/csv';
+import { lineTotal, money, parseMoney, qtyText, sum } from '@/lib/money';
+
+/**
+ * Closing balances are only part of a move. These files also carry what is still open: part-delivered orders,
+ * unpaid invoices, money not yet allocated, items the bank has not cleared, contracts and assets.
+ */
+export const FILES = {
+  trial_balance: { name: 'Trial balance', need: ['code', 'name'], use: 'code, name, debit, credit (or balance)', required: true },
+  suppliers: { name: 'Suppliers', need: ['name'], use: 'name, email, address, vat_number, terms_days, sort_code, account_number' },
+  customers: { name: 'Customers', need: ['name'], use: 'name, email, address, terms_days' },
+  open_ap: { name: 'Unpaid supplier items', need: ['supplier', 'reference', 'date', 'amount'], use: 'supplier, reference, date, due_date, amount, type (invoice, credit or payment)' },
+  open_ar: { name: 'Unpaid customer items', need: ['customer', 'reference', 'date', 'amount'], use: 'customer, reference, date, due_date, amount, type (invoice, credit or receipt)' },
+  open_orders: { name: 'Open purchase orders', need: ['order', 'supplier', 'description', 'ordered', 'received', 'invoiced', 'unit_price', 'account'], use: 'order, date, supplier, department, description, ordered, received, invoiced, unit_price, account, vat_rate' },
+  uncleared: { name: 'Items the bank has not cleared', need: ['account', 'date', 'reference', 'amount'], use: 'account, date, reference, amount (payments negative)' },
+  assets: { name: 'Fixed assets', need: ['name', 'account', 'acquired', 'cost', 'depreciation', 'life_months'], use: 'name, account, acquired, cost, depreciation, life_months, location, serial' },
+  contracts: { name: 'Contracts', need: ['title', 'supplier', 'start', 'end', 'annual_value'], use: 'title, supplier, start, end, notice_days, annual_value, auto_renews, licences_bought, licences_used' },
+  history: { name: 'Past transactions', need: ['date', 'reference', 'account', 'amount'], use: 'date, reference, account, party, description, amount' },
+} as const;
+export type FileKind = keyof typeof FILES;
+type Row = Record<string, string>;
+export interface MigrationCheck { key: string; title: string; state: 'pass' | 'fail' | 'note'; detail: string; rows?: string[] }
+export interface MigrationReport { at: string; passed: boolean; fingerprint: string; checks: MigrationCheck[]; compared: { code: string; name: string; source: number; result: number }[]; loaded: { what: string; count: number; value: number | null }[] }
+export interface Project { id: string; name: string; source_system: string; cutover: Day; status: 'preparing' | 'rehearsed' | 'committed'; mapping: Record<string, string>; last_report: MigrationReport | null; rehearsals: number; committed_at: string | null }
+
+export async function createProject(ctx: Ctx, p: { name: string; source: string; cutover: Day }): Promise<string> {
+  need(ctx, 'migration.run');
+  if (!p.source.trim()) throw new UserError('Say which system you are moving from.');
+  if (!isDay(p.cutover) || p.cutover > ctx.today) throw new UserError('Choose the date of the closing balances, today or earlier.');
+  return inTx(ctx, async (c) => {
+    const [r] = await c.db.q('insert into migrations_in (org_id, name, source_system, cutover, created_by) values ($1,$2,$3,$4,$5) returning id', [c.org.id, p.name.trim() || `Move from ${p.source.trim()}`, p.source.trim(), p.cutover, c.userId]);
+    await audit(c, 'migration', r.id, 'created', `Move from ${p.source.trim()} started, with balances at ${showDate(p.cutover)}`);
+    return r.id as string;
+  });
+}
+const project = (ctx: Ctx, id: string, lock = false) => one<Project>(ctx, `select * from migrations_in where org_id = $1 and id = $2${lock ? ' for update' : ''}`, [ctx.org.id, id]);
+const ALIAS: Record<string, string> = { account_code: 'code', nominal_code: 'code', nominal: 'code', account_name: 'name', invoice_number: 'reference', invoice_no: 'reference', ref: 'reference', invoice_date: 'date', due: 'due_date', outstanding: 'amount', balance_due: 'amount', order_number: 'order', po_number: 'order', order_no: 'order', qty_ordered: 'ordered', qty_received: 'received', qty_invoiced: 'invoiced', price: 'unit_price', start_date: 'start', end_date: 'end', accumulated_depreciation: 'depreciation', purchase_date: 'acquired', supplier_name: 'supplier', customer_name: 'customer', notice: 'notice_days', vat_no: 'vat_number', payment_terms: 'terms_days' };
+
+export async function addFile(ctx: Ctx, id: string, kind: FileKind, filename: string, csv: string): Promise<number> {
+  need(ctx, 'migration.run');
+  const def = FILES[kind];
+  if (!def) throw new UserError('Choose what the file contains.');
+  const rows = parseCsv(csv).map((r) => { const out: Row = {}; for (const [k, v] of Object.entries(r)) { const to = ALIAS[k] ?? k; if (!(to in out) || !out[to]) out[to] = v; } return out; });
+  if (!rows.length) throw new UserError(`${filename} has no rows in it.`);
+  if (rows.length > 200_000) throw new UserError('Split files with more than 200,000 rows.');
+  const missing = def.need.filter((n) => !(n in rows[0]));
+  if (kind === 'trial_balance' && !('balance' in rows[0]) && !('debit' in rows[0] && 'credit' in rows[0])) missing.push('debit and credit' as never);
+  if (missing.length) throw new UserError(`${filename} needs a column called ${missing.join(', ')}. The columns for ${def.name.toLowerCase()} are: ${def.use}.`);
+  await inTx(ctx, async (c) => {
+    const m = await project(c, id, true);
+    if (m.status === 'committed') throw new UserError('This move is finished, so its files can\'t be changed.');
+    await c.db.q('insert into migration_files (org_id, migration_id, kind, filename, rows) values ($1,$2,$3,$4,$5) on conflict (migration_id, kind) do update set filename = excluded.filename, rows = excluded.rows, uploaded_at = nb_now()', [c.org.id, id, kind, filename, JSON.stringify(rows)]);
+    if (kind === 'trial_balance') { const s = await suggestMapping(c, rows); await c.db.q('update migrations_in set mapping = $2 where id = $1', [id, JSON.stringify({ ...s, ...Object.fromEntries(Object.entries(m.mapping).filter(([k, v]) => v && k in s)) })]); }
+    await c.db.q("update migrations_in set status = 'preparing' where id = $1", [id]);
+    await audit(c, 'migration', id, 'file_added', `${def.name}: ${rows.length} row${rows.length === 1 ? '' : 's'} from ${filename}`);
+  });
+  return rows.length;
+}
+export async function files(ctx: Ctx, id: string): Promise<Partial<Record<FileKind, { filename: string; rows: Row[] }>>> {
+  return Object.fromEntries((await ctx.db.q('select kind, filename, rows from migration_files where org_id = $1 and migration_id = $2', [ctx.org.id, id])).map((f) => [f.kind, { filename: f.filename, rows: f.rows }]));
+}
+
+const TYPE_OF: Record<FsLine, Account['type']> = { turnover: 'income', other_income: 'income', cost_of_sales: 'expense', staff_costs: 'expense', premises: 'expense', it: 'expense', admin: 'expense', depreciation: 'expense', tax: 'expense', fixed_assets: 'asset', debtors: 'asset', cash: 'asset', creditors: 'liability', long_term: 'liability', equity: 'equity' };
+const KNOWN: [RegExp, string][] = [
+  [/\b(debtors?|receivables?|sales ledger)\b.*\b(control|trade|ledger)?/i, '1100'], [/\b(goods received|grni|received not invoiced)\b/i, '2110'], [/\b(creditors?|payables?|purchase ledger)\b/i, '2100'],
+  [/\b(sales|output) (tax|vat)\b/i, '2200'], [/\b(purchase|input) (tax|vat)\b/i, '2201'], [/\bvat\b|\bvalue added/i, '2202'], [/^(sales|turnover|revenue)\b/i, '4000'], [/\b(paye|national insurance|nic)\b.*(liabil|owed|control|payable)?/i, '2210'], [/\bretained|profit and loss (account|reserve)|reserves?\b/i, '3100'], [/\bsuspense\b/i, '2900'], [/\bprepay/i, '1150'], [/\baccrual/i, '2120'], [/\bdeferred income/i, '2130'],
+  [/\b(current|business) account\b|\bbank\b(?!.*(loan|charge|interest))/i, '1200'], [/\bsavings?|reserve account|deposit account/i, '1210'], [/\bbank loan|\bloan\b/i, '2300'],
+];
+/** Shared words over all the words in either name, so that "Sales" is never taken for "VAT on sales". */
+function alike(a: string, b: string): number {
+  const x = tokens(a), y = tokens(b), both = [...x].filter((w) => y.has(w)).length;
+  return both ? both / (x.size + y.size - both) : 0;
+}
+/** A suggestion for every old code: the same code and a similar name, then a known control account, then the closest name. */
+export async function suggestMapping(ctx: Ctx, tb: Row[]): Promise<Record<string, string>> {
+  const mine = await accounts(ctx, 'and active');
+  const out: Record<string, string> = {};
+  for (const r of tb) {
+    const same = mine.find((a) => a.code === r.code && alike(a.name, r.name) >= 0.5) ?? mine.find((a) => a.name.toLowerCase() === r.name.toLowerCase());
+    const known = KNOWN.find(([re]) => re.test(r.name))?.[1];
+    const best = mine.map((a) => ({ a, s: alike(a.name, r.name) })).sort((x, y) => y.s - x.s)[0];
+    out[r.code] = same?.code ?? (known && mine.some((a) => a.code === known) ? known : best && best.s >= 0.6 ? best.a.code : '');
+  }
+  return out;
+}
+export async function saveMapping(ctx: Ctx, id: string, mapping: Record<string, string>): Promise<void> {
+  need(ctx, 'migration.run');
+  await inTx(ctx, async (c) => {
+    const m = await project(c, id, true);
+    if (m.status === 'committed') throw new UserError('This move is finished.');
+    const codes = new Set((await accounts(c)).map((a) => a.code));
+    for (const v of Object.values(mapping)) if (v && !codes.has(v) && !(v.startsWith('new:') && v.slice(4) in FS)) throw new UserError(`There is no account ${v}.`);
+    await c.db.q("update migrations_in set mapping = $2, status = 'preparing' where id = $1", [id, JSON.stringify({ ...m.mapping, ...mapping })]);
+    await audit(c, 'migration', id, 'mapped', 'Account mapping changed');
+  });
+}
+
+// Reading ----------------------------------------------------------------------------------------
+
+interface Tb { code: string; name: string; balance: number }
+interface Item { party: string; ref: string; date: Day; due: Day | null; amount: number; type: 'invoice' | 'credit' | 'cash' }
+interface Order { order: string; date: Day; supplier: string; department: string; description: string; ordered: number; received: number; invoiced: number; price: number; account: string; tax: string }
+class Reader {
+  bad: string[] = [];
+  constructor(private what: string) {}
+  private fail(i: number, why: string) { this.bad.push(`${this.what}, row ${i + 2}: ${why}`); }
+  money(i: number, r: Row, k: string, blank: number | null = null): number { const v = !r[k] && blank !== null ? blank : parseMoney(r[k] ?? ''); if (v === null) { this.fail(i, `${k} "${r[k] ?? ''}" is not an amount`); return 0; } return v; }
+  num(i: number, r: Row, k: string, blank = 0): number { if (!r[k]) return blank; const v = Number(r[k].replace(/,/g, '')); if (!Number.isFinite(v) || v < 0) { this.fail(i, `${k} "${r[k]}" is not a number`); return blank; } return v; }
+  date(i: number, r: Row, k: string, or?: Day): Day { if (!r[k] && or) return or; const d = parseDate(r[k] ?? ''); if (!d) { this.fail(i, `${k} "${r[k] ?? ''}" is not a date`); return '2000-01-01'; } return d; }
+  text(i: number, r: Row, k: string): string { if (!r[k]?.trim()) this.fail(i, `${k} is empty`); return (r[k] ?? '').trim(); }
+}
+const VAT: Record<string, string> = { '20': 'S', '5': 'R', '0': 'Z', S: 'S', R: 'R', Z: 'Z', E: 'E', O: 'O', '': 'S' };
+function read(f: Partial<Record<FileKind, { rows: Row[] }>>, cutover: Day) {
+  const bad: string[] = [];
+  const each = <T>(kind: FileKind, fn: (r: Row, i: number, x: Reader) => T): T[] => { const x = new Reader(FILES[kind].name); const out = (f[kind]?.rows ?? []).map((r, i) => fn(r, i, x)); bad.push(...x.bad); return out; };
+  const items = (kind: 'open_ap' | 'open_ar', party: string): Item[] => each(kind, (r, i, x) => {
+    const raw = x.money(i, r, 'amount'), t = (r.type ?? '').toLowerCase();
+    const type = /pay|receipt|cash/.test(t) ? 'cash' as const : /credit/.test(t) || (raw < 0 && !t) ? 'credit' as const : 'invoice' as const;
+    return { party: x.text(i, r, party), ref: x.text(i, r, 'reference'), date: x.date(i, r, 'date'), due: r.due_date ? x.date(i, r, 'due_date') : null, amount: Math.abs(raw), type };
+  }).filter((a) => a.amount !== 0);
+  return {
+    bad,
+    tb: each('trial_balance', (r, i, x): Tb => ({ code: x.text(i, r, 'code'), name: r.name ?? '', balance: 'debit' in r ? x.money(i, r, 'debit', 0) - x.money(i, r, 'credit', 0) : x.money(i, r, 'balance', 0) })),
+    suppliers: each('suppliers', (r, i, x) => ({ name: x.text(i, r, 'name'), email: r.email || null, address: r.address || null, vat: r.vat_number || null, terms: x.num(i, r, 'terms_days', 30), sort: (r.sort_code ?? '').replace(/\D/g, '') || null, bank: (r.account_number ?? '').replace(/\D/g, '') || null })),
+    customers: each('customers', (r, i, x) => ({ name: x.text(i, r, 'name'), email: r.email || null, address: r.address || null, terms: x.num(i, r, 'terms_days', 30) })),
+    ap: items('open_ap', 'supplier'), ar: items('open_ar', 'customer'),
+    orders: each('open_orders', (r, i, x): Order => { const tax = VAT[(r.vat_rate ?? '').replace(/%/g, '').trim().toUpperCase()]; if (!tax) x.bad.push(`Open purchase orders, row ${i + 2}: VAT rate "${r.vat_rate}" is not one NewBooks knows`); return { order: x.text(i, r, 'order'), date: x.date(i, r, 'date', cutover), supplier: x.text(i, r, 'supplier'), department: r.department ?? '', description: x.text(i, r, 'description'), ordered: x.num(i, r, 'ordered'), received: x.num(i, r, 'received'), invoiced: x.num(i, r, 'invoiced'), price: x.money(i, r, 'unit_price'), account: x.text(i, r, 'account'), tax: tax ?? 'S' }; }),
+    uncleared: each('uncleared', (r, i, x) => ({ account: x.text(i, r, 'account'), date: x.date(i, r, 'date'), ref: x.text(i, r, 'reference'), amount: x.money(i, r, 'amount') })),
+    assets: each('assets', (r, i, x) => ({ name: x.text(i, r, 'name'), account: x.text(i, r, 'account'), acquired: x.date(i, r, 'acquired'), cost: x.money(i, r, 'cost'), dep: Math.abs(x.money(i, r, 'depreciation', 0)), life: x.num(i, r, 'life_months'), location: r.location || null, serial: r.serial || null })),
+    contracts: each('contracts', (r, i, x) => ({ title: x.text(i, r, 'title'), supplier: x.text(i, r, 'supplier'), start: x.date(i, r, 'start'), end: x.date(i, r, 'end'), notice: x.num(i, r, 'notice_days', 30), value: x.money(i, r, 'annual_value'), renews: /^(y|yes|true|1)$/i.test(r.auto_renews ?? ''), bought: r.licences_bought ? x.num(i, r, 'licences_bought') : null, used: r.licences_used ? x.num(i, r, 'licences_used') : null })),
+    history: each('history', (r, i, x) => ({ date: x.date(i, r, 'date'), ref: x.text(i, r, 'reference'), account: x.text(i, r, 'account'), party: r.party || null, description: r.description || r.reference, amount: x.money(i, r, 'amount') })),
+  };
+}
+type Data = ReturnType<typeof read>;
+/** What is left of an order line once everything both received and invoiced has been taken off. */
+const remaining = (o: Order) => { const done = Math.min(o.received, o.invoiced); return { qty: o.ordered - done, received: o.received - done, ahead: o.invoiced - done }; };
+const received = (o: Order): number => lineTotal(remaining(o).received, o.price);
+const key = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+const list = (xs: string[]) => [...new Set(xs)];
+
+/** Every reason the move would not be right, found before anything is loaded. */
+export async function inspect(ctx: Ctx, m: Project): Promise<{ data: Data; checks: MigrationCheck[] }> {
+  const d = read(await files(ctx, m.id), m.cutover);
+  const out: MigrationCheck[] = [];
+  const say = (k: string, title: string, bad: string[], good: string, state: 'fail' | 'note' = 'fail') => out.push({ key: k, title, state: bad.length ? state : 'pass', detail: bad.length ? `${bad.length} to look at.` : good, rows: bad.slice(0, 50) });
+  say('read', 'Every row can be read', d.bad, 'All dates, amounts and names were read.');
+  if (!d.tb.length) { out.push({ key: 'tb', title: 'Trial balance', state: 'fail', detail: 'Add the closing trial balance to continue.' }); return { data: d, checks: out }; }
+  const diff = sum(d.tb, (t) => t.balance);
+  out.push({ key: 'tb', title: 'The trial balance balances', state: diff ? 'fail' : 'pass', detail: diff ? `Debits and credits differ by ${money(Math.abs(diff))}.` : `Debits and credits are both ${money(sum(d.tb.filter((t) => t.balance > 0), (t) => t.balance))}.` });
+  const dupCodes = d.tb.map((t) => t.code).filter((c, i, a) => a.indexOf(c) !== i);
+  say('codes', 'Each account appears once', list(dupCodes).map((c) => `${c} is listed more than once`), `${d.tb.length} accounts.`);
+  say('mapped', 'Every balance has a home', d.tb.filter((t) => t.balance && !m.mapping[t.code]).map((t) => `${t.code} ${t.name}, ${money(t.balance)}`), 'Every account with a balance is mapped.');
+  const mapped = (codes: string[]) => sum(d.tb.filter((t) => codes.includes(m.mapping[t.code])), (t) => t.balance);
+  const agree = (k: string, title: string, ledger: number, detail: number, what: string, file: boolean) => out.push({ key: k, title, state: ledger === detail ? 'pass' : 'fail', detail: ledger === detail ? `Both are ${money(ledger)}.` : file ? `The trial balance says ${money(ledger)} and ${what} add up to ${money(detail)}, a difference of ${money(Math.abs(ledger - detail))}.` : `The trial balance has ${money(ledger)} here, so add the file of ${what}.` });
+  const sign = (i: Item) => (i.type === 'invoice' ? i.amount : -i.amount);
+  agree('ap', 'Unpaid supplier items agree', -mapped(['2100']), sum(d.ap, sign), 'the unpaid supplier items', !!d.ap.length);
+  agree('ar', 'Unpaid customer items agree', mapped(['1100']), sum(d.ar, sign), 'the unpaid customer items', !!d.ar.length);
+  agree('grni', 'Goods received not invoiced agree', -mapped(['2110']), sum(d.orders, received), 'open orders', !!d.orders.length);
+  say('ahead', 'No order is invoiced ahead of its delivery', d.orders.filter((o) => remaining(o).ahead > 0).map((o) => `${o.order} ${o.description}: ${qtyText(o.invoiced)} invoiced and ${qtyText(o.received)} received`), 'None are.');
+  say('orders', 'Order quantities make sense', d.orders.filter((o) => o.received > o.ordered || o.invoiced > o.ordered || o.ordered <= 0).map((o) => `${o.order} ${o.description}: ${qtyText(o.ordered)} ordered, ${qtyText(o.received)} received, ${qtyText(o.invoiced)} invoiced`), 'They do.');
+  say('ordercodes', 'Order accounts are mapped', list(d.orders.filter((o) => !m.mapping[o.account]).map((o) => o.account)).map((c) => `Account ${c}`), 'They are.');
+  const mine = async (t: string) => new Set((await ctx.db.q<{ name: string }>(`select name from ${t} where org_id = $1`, [ctx.org.id])).map((r) => key(r.name)));
+  const sup = await mine('suppliers'), cus = await mine('customers');
+  for (const s of d.suppliers) sup.add(key(s.name)); for (const s of d.customers) cus.add(key(s.name));
+  say('suppliers', 'Every supplier is on the list', list([...d.ap.map((a) => a.party), ...d.orders.map((o) => o.supplier), ...d.contracts.map((c) => c.supplier)].filter((n) => !sup.has(key(n)))), 'They are.');
+  say('customers', 'Every customer is on the list', list(d.ar.map((a) => a.party).filter((n) => !cus.has(key(n)))), 'They are.');
+  const twice = (xs: string[]) => list(xs.filter((x, i, a) => a.indexOf(x) !== i));
+  say('duplicates', 'Nothing appears twice', [...twice(d.suppliers.map((s) => key(s.name))).map((n) => `Supplier ${d.suppliers.find((s) => key(s.name) === n)!.name}`), ...twice(d.customers.map((s) => key(s.name))).map((n) => `Customer ${d.customers.find((s) => key(s.name) === n)!.name}`), ...twice(d.ap.map((a) => `${a.party} ${a.ref} ${a.type}`)), ...twice(d.ar.map((a) => a.ref)).map((r) => `Customer item ${r}`)], 'No duplicates were found.');
+  say('after', 'Nothing is dated after the closing date', [...d.ap, ...d.ar].filter((i) => i.date > m.cutover).map((i) => `${i.party} ${i.ref}, ${showDate(i.date)}`), `Everything is dated by ${showDate(m.cutover)}.`);
+  const capital = (await ctx.db.q<{ code: string }>("select code from accounts where org_id = $1 and ct_treatment = 'capital'", [ctx.org.id])).map((a) => a.code);
+  if (d.assets.length) {
+    const by = new Map<string, { cost: number; dep: number }>();
+    for (const a of d.assets) { const to = m.mapping[a.account] ?? a.account, v = by.get(to) ?? { cost: 0, dep: 0 }; v.cost += a.cost; v.dep += a.dep; by.set(to, v); }
+    const bad: string[] = [];
+    for (const [code, v] of by) {
+      const dep = String(Number(code) + 1).padStart(4, '0');
+      if (!capital.includes(code)) bad.push(`Account ${code} is not a fixed asset cost account`);
+      if (mapped([code]) !== v.cost) bad.push(`${code}: the trial balance has ${money(mapped([code]))} and the assets cost ${money(v.cost)}`);
+      if (-mapped([dep]) !== v.dep) bad.push(`${dep}: the trial balance has ${money(-mapped([dep]))} and the assets have ${money(v.dep)} of depreciation`);
+    }
+    for (const a of d.assets) if (a.dep > a.cost || !(a.life > 0) || !(a.cost > 0)) bad.push(`${a.name}: check its cost, depreciation and life`);
+    say('assets', 'The asset register agrees', bad, `${d.assets.length} assets agree to the ledger.`);
+  } else if (mapped(capital)) out.push({ key: 'assets', title: 'The asset register agrees', state: 'note', detail: `The ledger has ${money(mapped(capital))} of fixed assets and no asset file, so NewBooks can't work out future depreciation.` });
+  say('uncleared', 'Uncleared bank items use a bank account', d.uncleared.filter((u) => !['1200', '1210'].includes(m.mapping[u.account] ?? u.account)).map((u) => `${u.ref} is on ${u.account}`), 'They do.');
+  say('contracts', 'Contract dates make sense', d.contracts.filter((c) => c.end <= c.start).map((c) => c.title), 'They do.');
+  if (d.suppliers.some((s) => s.bank)) out.push({ key: 'bank', title: 'Supplier bank details', state: 'note', detail: 'Bank details come across unverified. Nothing is paid until someone has checked each one.' });
+  return { data: d, checks: out };
+}
+
+// Loading ----------------------------------------------------------------------------------------
+
+async function load(ctx: Ctx, m: Project, d: Data): Promise<MigrationReport['loaded']> {
+  const sys = asSystem(ctx);
+  const [{ n }] = await ctx.db.q<{ n: number }>('select count(*) as n from journals where org_id = $1', [ctx.org.id]);
+  if (n) throw new UserError('This organisation already has transactions. Opening balances can only go into an empty ledger, so use a new organisation.');
+  const code = new Map((await accounts(ctx)).map((a) => [a.code, a.id]));
+  const to = new Map<string, string>();
+  for (const t of d.tb) {
+    const v = m.mapping[t.code];
+    if (!v) continue;
+    if (v.startsWith('new:')) {
+      const line = v.slice(4) as FsLine;
+      if (code.has(t.code)) throw new UserError(`NewBooks already has an account ${t.code}, so ${t.name} can't be added with that code. Map it to an existing account.`);
+      const [a] = await ctx.db.q('insert into accounts (org_id, code, name, type, fs_line) values ($1,$2,$3,$4,$5) returning id', [ctx.org.id, t.code, t.name || t.code, TYPE_OF[line], line]);
+      code.set(t.code, a.id); to.set(t.code, a.id);
+    } else to.set(t.code, code.get(v)!);
+  }
+  const target = (c: string) => to.get(c) ?? code.get(m.mapping[c] ?? c) ?? null;
+
+  const ids = async (table: 'suppliers' | 'customers') => new Map((await ctx.db.q<{ id: string; name: string }>(`select id, name from ${table} where org_id = $1`, [ctx.org.id])).map((r) => [key(r.name), r.id]));
+  const suppliers = await ids('suppliers'), customers = await ids('customers');
+  let k = 0;
+  const makeCode = (name: string) => `${name.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6) || 'X'}${String(++k).padStart(3, '0')}`;
+  for (const s of d.suppliers) if (!suppliers.has(key(s.name))) { const ok = s.sort?.length === 6 && s.bank?.length === 8; const [r] = await ctx.db.q('insert into suppliers (org_id, code, name, email, vat_number, terms_days, bank_sort_code, bank_account, address) values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning id', [ctx.org.id, makeCode(s.name), s.name, s.email, s.vat, Math.min(365, Math.round(s.terms)), ok ? s.sort : null, ok ? s.bank : null, s.address]); suppliers.set(key(s.name), r.id); }
+  for (const s of d.customers) if (!customers.has(key(s.name))) { const [r] = await ctx.db.q('insert into customers (org_id, code, name, email, terms_days, address) values ($1,$2,$3,$4,$5,$6) returning id', [ctx.org.id, makeCode(s.name), s.name, s.email, Math.min(365, Math.round(s.terms)), s.address]); customers.set(key(s.name), r.id); }
+
+  const suspense = await control(ctx, 'suspense');
+  const late = sum(d.uncleared, (u) => u.amount);
+  const totals = new Map<string, number>();
+  for (const t of d.tb) if (t.balance) { const a = target(t.code)!; totals.set(a, (totals.get(a) ?? 0) + t.balance); }
+  for (const u of d.uncleared) { const a = target(u.account)!; totals.set(a, (totals.get(a) ?? 0) - u.amount); }
+  if (late) totals.set(suspense.id, (totals.get(suspense.id) ?? 0) + late);
+  const side = (accountId: string, v: number) => (v > 0 ? { accountId, debit: v } : { accountId, credit: -v });
+  const j = await post(sys, { date: m.cutover, description: `Opening balances from ${m.source_system}`, source: 'opening', sourceId: m.id, lines: [...totals].filter(([, v]) => v !== 0).map(([a, v]) => side(a, v)) });
+  // Each uncleared item gets its own entry, so its bank line can be matched when it arrives.
+  for (const u of d.uncleared) await post(sys, { date: m.cutover, description: `${u.ref}, not yet cleared at ${showDate(m.cutover)}`, source: 'opening_item', sourceId: m.id, lines: [side(target(u.account)!, u.amount), side(suspense.id, -u.amount)] });
+  for (const b of await ctx.db.q('select id, account_id from bank_accounts where org_id = $1', [ctx.org.id])) await ctx.db.q('update bank_accounts set opening_balance = $2 where id = $1', [b.id, totals.get(b.account_id) ?? 0]);
+
+  const other = (await ctx.db.q<{ id: string }>("select id from accounts where org_id = $1 and code = '7600'", [ctx.org.id]))[0].id, income = (await ctx.db.q<{ id: string }>("select id from accounts where org_id = $1 and type = 'income' order by code limit 1", [ctx.org.id]))[0].id;
+  for (const i of d.ap) {
+    const s = suppliers.get(key(i.party))!, credit = i.type !== 'invoice', number = await nextNumber(ctx, 'ap');
+    const [r] = await ctx.db.q("insert into ap_invoices (org_id, number, kind, supplier_id, supplier_ref, invoice_date, due_date, received_date, net, vat, gross, status, source, journal_id, posted_at, opening) values ($1,$2,$3,$4,$5,$6,$7,$6,$8,0,$8,'posted','import',$9,nb_now(),true) returning id", [ctx.org.id, number, credit ? 'credit_note' : 'invoice', s, i.ref, i.date, i.due ?? (credit ? i.date : addDays(i.date, 30)), i.amount, j.id]);
+    await ctx.db.q("insert into ap_invoice_lines (org_id, invoice_id, line_no, description, qty, unit_price, net, vat, tax_code, account_id, match_status, match_note) values ($1,$2,1,$3,1,$4,$4,0,'O',$5,'matched','Brought forward')", [ctx.org.id, r.id, i.type === 'cash' ? `Payment on account from ${m.source_system}` : `Balance brought forward from ${m.source_system}`, i.amount, other]);
+  }
+  for (const i of d.ar) {
+    const c = customers.get(key(i.party))!;
+    if (i.type === 'cash') { await ctx.db.q('insert into receipts (org_id, number, customer_id, date, amount, reference, journal_id) values ($1,$2,$3,$4,$5,$6,$7)', [ctx.org.id, await nextNumber(ctx, 'receipt'), c, i.date, i.amount, i.ref, j.id]); continue; }
+    const [r] = await ctx.db.q("insert into ar_invoices (org_id, number, kind, customer_id, invoice_date, due_date, reference, net, vat, gross, status, journal_id, opening) values ($1,$2,$3,$4,$5,$6,$7,$8,0,$8,'issued',$9,true) returning id", [ctx.org.id, i.ref, i.type === 'credit' ? 'credit_note' : 'invoice', c, i.date, i.due ?? addDays(i.date, i.type === 'credit' ? 0 : 30), 'Brought forward', i.amount, j.id]);
+    await ctx.db.q("insert into ar_invoice_lines (org_id, invoice_id, line_no, description, qty, unit_price, net, vat, tax_code, account_id) values ($1,$2,1,$3,1,$4,$4,0,'O',$5)", [ctx.org.id, r.id, `Balance brought forward from ${m.source_system}`, i.amount, income]);
+  }
+
+  const depts = await ctx.db.q<{ id: string; code: string; name: string }>('select id, code, name from departments where org_id = $1 order by code', [ctx.org.id]);
+  const orders = new Map<string, Order[]>();
+  for (const o of d.orders) if (remaining(o).qty > 0) orders.set(o.order, [...(orders.get(o.order) ?? []), o]);
+  for (const [number, ls] of orders) {
+    const f = ls[0];
+    let dept = depts.find((x) => key(x.code) === key(f.department) || key(x.name) === key(f.department));
+    if (!dept && f.department.trim()) { [dept] = await ctx.db.q('insert into departments (org_id, code, name) values ($1,$2,$3) returning id, code, name', [ctx.org.id, f.department.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12), f.department.trim()]); depts.push(dept!); }
+    dept ??= depts[0];
+    const all = ls.every((o) => remaining(o).received >= remaining(o).qty), some = ls.some((o) => remaining(o).received > 0);
+    const [po] = await ctx.db.q('insert into purchase_orders (org_id, number, date, supplier_id, department_id, title, status) values ($1,$2,$3,$4,$5,$6,$7) returning id', [ctx.org.id, number, f.date, suppliers.get(key(f.supplier)), dept.id, ls.map((o) => o.description).join(', ').slice(0, 200), all ? 'received' : some ? 'part_received' : 'open']);
+    let grn: string | null = null, ln = 0;
+    for (const o of ls) {
+      const r = remaining(o);
+      const [l] = await ctx.db.q('insert into po_lines (org_id, po_id, line_no, description, qty, unit_price, tax_code, account_id) values ($1,$2,$3,$4,$5,$6,$7,$8) returning id', [ctx.org.id, po.id, ++ln, o.description, r.qty, o.price, o.tax, target(o.account)]);
+      if (r.received > 0) {
+        grn ??= (await ctx.db.q('insert into grns (org_id, number, po_id, date, note) values ($1,$2,$3,$4,$5) returning id', [ctx.org.id, await nextNumber(ctx, 'grn'), po.id, m.cutover, `Received before the move from ${m.source_system}. The accrual is in the opening balances.`]))[0].id;
+        await ctx.db.q('insert into grn_lines (org_id, grn_id, po_line_id, qty) values ($1,$2,$3,$4)', [ctx.org.id, grn, l.id, r.received]);
+      }
+    }
+    await audit(sys, 'po', po.id, 'brought_forward', `${number} brought forward: ${ls.map((o) => `${o.description}, ${qtyText(o.ordered)} ordered, ${qtyText(o.received)} received, ${qtyText(o.invoiced)} invoiced`).join('; ')}. Only the part still open is shown.`);
+  }
+  for (const a of d.assets) {
+    const cost = m.mapping[a.account] ?? a.account;
+    await ctx.db.q('insert into assets (org_id, number, name, serial, location, cost_account_id, dep_account_id, acquired, cost, life_months, accumulated) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)', [ctx.org.id, await nextNumber(ctx, 'asset'), a.name, a.serial, a.location, code.get(cost), code.get(String(Number(cost) + 1).padStart(4, '0')), a.acquired, a.cost, Math.round(a.life), a.dep]);
+  }
+  for (const c of d.contracts) await ctx.db.q('insert into contracts (org_id, number, title, supplier_id, start_date, end_date, notice_days, auto_renews, annual_value, licences_bought, licences_used) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)', [ctx.org.id, await nextNumber(ctx, 'contract'), c.title, suppliers.get(key(c.supplier)), c.start, c.end, Math.round(c.notice), c.renews, c.value, c.bought, c.used]);
+  for (let i = 0; i < d.history.length; i += 1000)
+    await ctx.db.q('insert into archive_lines (org_id, migration_id, date, reference, account, party, description, amount) select $1, $2, * from unnest($3::date[], $4::text[], $5::text[], $6::text[], $7::text[], $8::bigint[])', [ctx.org.id, m.id, ...(['date', 'ref', 'account', 'party', 'description', 'amount'] as const).map((f) => d.history.slice(i, i + 1000).map((h) => h[f]))]);
+  const value = (i: Item) => (i.type === 'invoice' ? i.amount : -i.amount);
+  return [
+    { what: 'Accounts with a balance', count: d.tb.filter((t) => t.balance).length, value: null }, { what: 'Suppliers', count: d.suppliers.length, value: null }, { what: 'Customers', count: d.customers.length, value: null },
+    { what: 'Unpaid supplier items', count: d.ap.length, value: sum(d.ap, value) }, { what: 'Unpaid customer items', count: d.ar.length, value: sum(d.ar, value) },
+    { what: 'Open orders', count: orders.size, value: sum(d.orders, (o) => lineTotal(remaining(o).qty, o.price)) }, { what: 'Uncleared bank items', count: d.uncleared.length, value: late },
+    { what: 'Fixed assets', count: d.assets.length, value: sum(d.assets, (a) => a.cost - a.dep) }, { what: 'Contracts', count: d.contracts.length, value: sum(d.contracts, (c) => c.value) }, { what: 'Past transactions', count: d.history.length, value: null },
+  ].filter((x) => x.count);
+}
+
+const fingerprint = async (ctx: Ctx, m: Project) => createHash('sha256').update(JSON.stringify([m.cutover, m.mapping, (await files(ctx, m.id))])).digest('hex');
+class Undo extends Error {}
+/**
+ * The rehearsal is the real thing. It loads everything, compares the resulting ledger with the old one,
+ * account by account, and then rolls the whole transaction back, so what is tested is exactly what will run.
+ */
+async function run(ctx: Ctx, m: Project, keep: boolean): Promise<MigrationReport> {
+  const { data, checks } = await inspect(ctx, m);
+  const report: MigrationReport = { at: new Date().toISOString(), passed: false, fingerprint: await fingerprint(ctx, m), checks, compared: [], loaded: [] };
+  if (checks.some((c) => c.state === 'fail')) return report;
+  const work = async (c: Ctx) => {
+    report.loaded = await load(c, m, data);
+    const want = new Map<string, number>();
+    for (const t of data.tb) { const v = m.mapping[t.code] ?? '', to = v.startsWith('new:') ? t.code : v; if (t.balance) want.set(to, (want.get(to) ?? 0) + t.balance); }
+    const got = await trialBalance(c, m.cutover);
+    // Read before the year-end roll-forward, so income and expense are compared as they were supplied.
+    report.compared = got.map((a) => ({ code: a.code, name: a.name, source: want.get(a.code) ?? 0, result: a.balance })).filter((x) => x.source || x.result);
+    const bad = report.compared.filter((x) => x.source !== x.result);
+    checks.push({ key: 'compared', title: 'The new ledger matches the old one', state: bad.length ? 'fail' : 'pass', detail: bad.length ? `${bad.length} accounts differ.` : `All ${report.compared.length} accounts match to the penny.`, rows: bad.map((x) => `${x.code} ${x.name}: ${money(x.source)} before, ${money(x.result)} after`) });
+    // Totals can agree while an account sits in the wrong statement, and only the old system's own reports can show that.
+    const of = (...types: string[]) => sum(got.filter((a) => types.includes(a.type)), (a) => a.balance), profit = -of('income', 'expense');
+    checks.push({ key: 'profit', title: `Compare the profit with ${m.source_system}`, state: 'note', detail: `With this mapping the year so far shows a ${profit < 0 ? 'loss' : 'profit'} of ${money(Math.abs(profit))} and net assets of ${money(of('asset', 'liability'))}. Check both against the old reports, because matching totals can't reveal an account mapped to the wrong place.` });
+    const ctl = await controlChecks(c, m.cutover);
+    const off = ctl.filter((k) => k.difference);
+    checks.push({ key: 'controls', title: 'Suppliers, customers and deliveries agree in NewBooks', state: off.length ? 'fail' : 'pass', detail: off.length ? off.map((o) => `${o.name} differs by ${money(Math.abs(o.difference))}`).join('. ') : ctl.map((k) => `${k.name} ${money(k.ledger)}`).join(', ') + '.' });
+    report.passed = !checks.some((k) => k.state === 'fail');
+    if (!keep || !report.passed) throw new Undo();
+    const last = await periodFor(c, m.cutover);
+    await c.db.q("update periods set status = 'closed', closed_at = nb_now(), closed_by = $3 where org_id = $1 and end_date <= $2", [c.org.id, m.cutover, c.userId]);
+    await audit(asSystem(c), 'period', last.id, 'closed', `Months up to ${showDate(m.cutover)} closed, because their detail is in ${m.source_system}`);
+  };
+  try { await ctx.db.tx((db) => work({ ...ctx, db })); } catch (e) { if (!(e instanceof Undo)) throw e; }
+  return report;
+}
+
+export async function rehearse(ctx: Ctx, id: string): Promise<MigrationReport> {
+  need(ctx, 'migration.run');
+  return inTx(ctx, async (c) => {
+    const m = await project(c, id, true);
+    if (m.status === 'committed') throw new UserError('This move is finished.');
+    const r = await run(c, m, false);
+    await c.db.q('update migrations_in set last_report = $2, status = $3, rehearsals = rehearsals + 1 where id = $1', [id, JSON.stringify(r), r.passed ? 'rehearsed' : 'preparing']);
+    await audit(c, 'migration', id, 'rehearsed', `Rehearsal ${m.rehearsals + 1} ${r.passed ? 'passed. Nothing was kept.' : `found ${r.checks.filter((k) => k.state === 'fail').length} problems. Nothing was kept.`}`);
+    return r;
+  });
+}
+export async function commitMigration(ctx: Ctx, id: string): Promise<MigrationReport> {
+  need(ctx, 'migration.run');
+  return inTx(ctx, async (c) => {
+    const m = await project(c, id, true);
+    if (m.status === 'committed') throw new UserError('This move is finished.');
+    if (m.status !== 'rehearsed' || m.last_report?.fingerprint !== (await fingerprint(c, m))) throw new UserError('Something has changed since the last rehearsal, so rehearse again first.');
+    const r = await run(c, m, true);
+    if (!r.passed) throw new UserError('The checks no longer pass. Rehearse again to see why. Nothing has been loaded.');
+    await c.db.q("update migrations_in set last_report = $2, status = 'committed', committed_at = nb_now() where id = $1", [id, JSON.stringify(r)]);
+    await audit(c, 'migration', id, 'committed', `Opening balances from ${m.source_system} loaded at ${showDate(m.cutover)}`);
+    return r;
+  });
+}
+
+/** Links scanned evidence from the old system to the open items it belongs to, by the reference in the file name or its text. */
+export async function attachEvidence(ctx: Ctx, id: string, upload: { name: string; bytes: Uint8Array }[]): Promise<{ linked: number; loose: string[] }> {
+  need(ctx, 'migration.run');
+  const out = { linked: 0, loose: [] as string[] };
+  await inTx(ctx, async (c) => {
+    const m = await project(c, id);
+    if (m.status !== 'committed') throw new UserError('Load the opening balances first, so there is something to link the documents to.');
+    const refs = await c.db.q<{ type: string; id: string; ref: string }>("select 'ap_invoice' as type, id, supplier_ref as ref from ap_invoices where org_id = $1 and opening union all select 'ar_invoice', id, number from ar_invoices where org_id = $1 and opening union all select 'po', id, number from purchase_orders where org_id = $1 and requisition_id is null", [c.org.id]);
+    for (const f of upload) {
+      const doc = await store(c, f, [{ type: 'migration', id }]);
+      const hay = [key(f.name), key(doc.text)];
+      const hit = refs.filter((r) => key(r.ref).length >= 3 && hay.some((h) => h.includes(key(r.ref))));
+      for (const h of hit) await c.db.q('insert into document_links (org_id, document_id, entity_type, entity_id) values ($1,$2,$3,$4) on conflict do nothing', [c.org.id, doc.id, h.type, h.id]);
+      if (hit.length) out.linked++; else out.loose.push(f.name);
+    }
+    await audit(c, 'migration', id, 'evidence', `${upload.length} documents added, ${out.linked} linked to open items`);
+  });
+  return out;
+}
+/** Kept with its original reference, and never mixed into the live ledger. */
+export async function searchArchive(ctx: Ctx, text: string, limit = 200) {
+  const words = text.trim().split(/\s+/).filter(Boolean).slice(0, 6).map((w) => `%${w.replace(/[\\%_]/g, (m) => `\\${m}`)}%`);
+  return ctx.db.q<{ id: number; date: Day; reference: string; account: string; party: string | null; description: string; amount: number }>("select * from archive_lines where org_id = $1 and ($2::text[] = '{}' or (reference || ' ' || account || ' ' || coalesce(party,'') || ' ' || description) ilike all($2::text[])) order by date desc, id limit $3", [ctx.org.id, words, limit]);
+}
+export const projects = (ctx: Ctx): Promise<Project[]> => ctx.db.q<Project>('select * from migrations_in where org_id = $1 order by cutover desc', [ctx.org.id]);
+export const getProject = (ctx: Ctx, id: string): Promise<Project> => project(ctx, id);
+export const migrationMaybe = (ctx: Ctx) => maybe<Project>(ctx, "select * from migrations_in where org_id = $1 and status = 'committed' limit 1", [ctx.org.id]);
+
+/** A second organisation holding the same verified balances, to try NewBooks with real figures before moving. */
+export async function trialCopy(ctx: Ctx, id: string): Promise<string> {
+  need(ctx, 'migration.run');
+  const { createOrganisation, ctxFor } = await import('../org');
+  return inTx(ctx, async (c) => {
+    const m = await project(c, id);
+    if (!m.last_report?.passed || m.last_report.fingerprint !== (await fingerprint(c, m))) throw new UserError('Pass a rehearsal first. The trial then uses the same figures.');
+    const org = await createOrganisation(c.db, { name: `${c.org.name} trial`, sector: c.org.sector, yearStartMonth: c.org.year_start_month, vatNumber: c.org.vat_number, companyNumber: c.org.company_number, modules: c.org.modules as any, settings: { ...c.org.settings, trial: true } }, c.today);
+    await c.db.q('insert into memberships (org_id, user_id, role, approval_limit) values ($1,$2,$3,$4)', [org.id, c.userId, c.role, c.approvalLimit]);
+    const t = (await ctxFor(c.db, org.id, c.userId!, c.today))!;
+    const [p] = await c.db.q("insert into migrations_in (org_id, name, source_system, cutover, mapping, created_by) values ($1,$2,$3,$4,$5,$6) returning id", [org.id, m.name, m.source_system, m.cutover, JSON.stringify(m.mapping), c.userId]);
+    await c.db.q('insert into migration_files (org_id, migration_id, kind, filename, rows) select $1, $2, kind, filename, rows from migration_files where org_id = $3 and migration_id = $4', [org.id, p.id, c.org.id, id]);
+    if (!(await rehearse(t, p.id)).passed) throw new UserError('The trial could not be loaded. Rehearse again to see why.');
+    await commitMigration(t, p.id);
+    await audit(c, 'migration', id, 'trial', `Trial organisation "${org.name}" created with these balances`);
+    return org.id;
+  });
+}

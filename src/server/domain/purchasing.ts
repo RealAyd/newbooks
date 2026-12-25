@@ -1,0 +1,218 @@
+import { Ctx, UserError, asSystem, inTx, need, allowed } from '../context';
+import { audit, automated, finishTasks, maybe, nextNumber, one, raiseTask, sendMessage } from '../core';
+import { control, post, postingDate } from './ledger';
+import { position } from './budgets';
+import { rematch } from './payables';
+import { addDays, Day, isDay, showDate } from '@/lib/dates';
+import { lineTotal, money, qtyText, sum } from '@/lib/money';
+import { isTaxCode } from './tax-codes';
+
+export interface ReqLine { description: string; qty: number; unitPrice: number; taxCode: string; accountId: string; fundId?: string | null }
+export interface NewRequisition { title: string; justification?: string; neededBy?: Day | null; departmentId: string; supplierId: string; receiverId?: string | null; lines: ReqLine[] }
+const DIRECTOR_LIMIT = 2_500_000;
+
+export interface BudgetCheck { accountId: string; account: string; asked: number; available: number; enough: boolean }
+export async function checkBudget(ctx: Ctx, departmentId: string, lines: { accountId: string; qty: number; unitPrice: number }[], exceptRequisition?: string): Promise<BudgetCheck[]> {
+  const by = new Map<string, number>();
+  for (const l of lines) by.set(l.accountId, (by.get(l.accountId) ?? 0) + lineTotal(l.qty, l.unitPrice));
+  const out: BudgetCheck[] = [];
+  for (const [accountId, asked] of by) {
+    const a = await one(ctx, 'select code, name, type from accounts where org_id = $1 and id = $2', [ctx.org.id, accountId], 'Choose an account for every line.');
+    const p = await position(ctx, accountId, departmentId, ctx.today, exceptRequisition);
+    // Capital purchases have no revenue budget to test, so they always go to finance instead.
+    out.push({ accountId, account: `${a.code} ${a.name}`, asked, available: a.type === 'expense' ? p.available : 0, enough: a.type === 'expense' && p.available >= asked });
+  }
+  return out;
+}
+
+export async function createRequisition(ctx: Ctx, r: NewRequisition): Promise<{ id: string; number: string; status: string }> {
+  need(ctx, 'req.create');
+  if (!r.title.trim()) throw new UserError('Give the request a short title.');
+  if (!r.lines.length) throw new UserError('Add at least one item.');
+  for (const l of r.lines) {
+    if (!l.description.trim()) throw new UserError('Every line needs a description.');
+    if (!(l.qty > 0) || !Number.isFinite(l.qty)) throw new UserError(`Enter a quantity for ${l.description}.`);
+    if (!Number.isSafeInteger(l.unitPrice) || l.unitPrice < 0) throw new UserError(`Enter a unit price for ${l.description}.`);
+    if (!isTaxCode(l.taxCode)) throw new UserError('Choose a VAT rate for every line.');
+  }
+  if (r.neededBy && !isDay(r.neededBy)) throw new UserError('Enter a valid date for when you need it.');
+  return inTx(ctx, async (c) => {
+    const s = await one(c, 'select name, active from suppliers where org_id = $1 and id = $2', [c.org.id, r.supplierId], 'Choose a supplier.');
+    if (!s.active) throw new UserError(`${s.name} is no longer an active supplier.`);
+    const dept = await one(c, 'select * from departments where org_id = $1 and id = $2', [c.org.id, r.departmentId], 'Choose a department.');
+    const checks = await checkBudget(c, r.departmentId, r.lines);
+    const over = checks.some((k) => !k.enough);
+    const number = await nextNumber(c, 'requisition');
+    const [row] = await c.db.q(
+      `insert into requisitions (org_id, number, title, justification, date, needed_by, requester_id, receiver_id, department_id, supplier_id, status, over_budget)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'submitted',$11) returning id`,
+      [c.org.id, number, r.title.trim(), r.justification ?? null, c.today, r.neededBy ?? null, c.userId, r.receiverId ?? c.userId, r.departmentId, r.supplierId, over]);
+    let n = 0;
+    for (const l of r.lines)
+      await c.db.q('insert into requisition_lines (org_id, requisition_id, line_no, description, qty, unit_price, tax_code, account_id, fund_id) values ($1,$2,$3,$4,$5,$6,$7,$8,$9)', [c.org.id, row.id, ++n, l.description.trim(), l.qty, l.unitPrice, l.taxCode, l.accountId, l.fundId || null]);
+    const total = sum(r.lines, (l) => lineTotal(l.qty, l.unitPrice));
+    await audit(c, 'requisition', row.id, 'submitted', `${number} submitted for ${money(total)}: ${r.title}`);
+    const sys = asSystem(c);
+    await audit(sys, 'requisition', row.id, 'budget_checked', over
+      ? `Budget check: ${checks.filter((k) => !k.enough).map((k) => `${k.account} has ${money(k.available)} left against ${money(k.asked)} requested`).join('; ')}. Sent to finance as well.`
+      : `Budget check passed. ${checks.map((k) => `${k.account}: ${money(k.available)} left before this request`).join('; ')}.`, { checks });
+    await automated(sys, 'budget_check', 'requisition', row.id);
+    await route(sys, row.id, number, total, over, dept, c.userId!);
+    return { id: row.id, number, status: 'submitted' };
+  });
+}
+
+/** Who needs to approve, and why. Written down as steps so the reason is visible to everyone. */
+async function route(ctx: Ctx, id: string, number: string, total: number, over: boolean, dept: any, requester: string): Promise<void> {
+  const steps: { approver?: string; role?: string; reason: string }[] = [];
+  const mgr = dept.manager_user_id ? await maybe(ctx, 'select user_id, approval_limit from memberships where org_id = $1 and user_id = $2 and active', [ctx.org.id, dept.manager_user_id]) : null;
+  const ownRequest = mgr?.user_id === requester;
+  if (mgr && !ownRequest) steps.push({ approver: mgr.user_id, reason: `${dept.name} budget holder` });
+  if (!mgr || ownRequest) steps.push({ role: 'finance_manager', reason: ownRequest ? 'Requested by the budget holder, so finance approves' : `${dept.name} has no budget holder` });
+  else if (over) steps.push({ role: 'finance_manager', reason: 'More than the budget available' });
+  else if (total > mgr.approval_limit) steps.push({ role: 'finance_manager', reason: `Above the budget holder's ${money(mgr.approval_limit, { round: true })} limit` });
+  const dl = Number(ctx.org.settings?.directorLimit ?? DIRECTOR_LIMIT);
+  if (total > dl) steps.push({ role: 'finance_director', reason: `Above ${money(dl, { round: true })}` });
+  let n = 0;
+  for (const s of steps) await ctx.db.q('insert into approvals (org_id, entity_type, entity_id, step, reason, approver_id, approver_role) values ($1,$2,$3,$4,$5,$6,$7)', [ctx.org.id, 'requisition', id, ++n, s.reason, s.approver ?? null, s.role ?? null]);
+  await askNext(ctx, id, number, total);
+}
+async function askNext(ctx: Ctx, id: string, number: string, total: number): Promise<boolean> {
+  const next = await maybe(ctx, "select * from approvals where org_id = $1 and entity_type = 'requisition' and entity_id = $2 and status = 'waiting' order by step limit 1", [ctx.org.id, id]);
+  if (!next) return false;
+  const r = await one(ctx, 'select r.title, u.name from requisitions r join users u on u.id = r.requester_id where r.org_id = $1 and r.id = $2', [ctx.org.id, id]);
+  await raiseTask(ctx, { kind: 'approve_requisition', title: `Approve ${number}: ${r.title}`, detail: `${money(total)} requested by ${r.name}. ${next.reason}.`, entity: 'requisition', entityId: id, assignee: next.approver_id, role: next.approver_role, due: addDays(ctx.today, 2) });
+  return true;
+}
+
+export async function canDecide(ctx: Ctx, requisitionId: string): Promise<{ ok: boolean; why?: string; step?: any }> {
+  const r = await one(ctx, 'select * from requisitions where org_id = $1 and id = $2', [ctx.org.id, requisitionId]);
+  if (r.status !== 'submitted') return { ok: false };
+  const steps = await ctx.db.q("select * from approvals where org_id = $1 and entity_type = 'requisition' and entity_id = $2 order by step", [ctx.org.id, requisitionId]);
+  const step = steps.find((s) => s.status === 'waiting');
+  if (!step) return { ok: false };
+  const mine = step.approver_id ? step.approver_id === ctx.userId : step.approver_role === ctx.role || (step.approver_role === 'finance_manager' && ctx.role === 'finance_director');
+  if (!mine || !allowed(ctx, 'req.approve')) return { ok: false, step };
+  if (r.requester_id === ctx.userId) return { ok: false, step, why: 'You raised this request, so someone else needs to approve it.' };
+  if (steps.some((s) => s.decided_by === ctx.userId)) return { ok: false, step, why: 'You approved an earlier step, so a different person needs to approve this one.' };
+  return { ok: true, step };
+}
+
+export async function decideRequisition(ctx: Ctx, id: string, approve: boolean, comment = ''): Promise<{ poId?: string; poNumber?: string }> {
+  need(ctx, 'req.approve');
+  return inTx(ctx, async (c) => {
+    const r = await one(c, 'select * from requisitions where org_id = $1 and id = $2 for update', [c.org.id, id]);
+    const d = await canDecide(c, id);
+    if (!d.ok) throw new UserError(d.why ?? 'This request is not waiting for you.');
+    if (!approve && !comment.trim()) throw new UserError('Say why you are turning it down, so the requester knows what to change.');
+    await c.db.q('update approvals set status = $2, decided_by = $3, decided_at = nb_now(), comment = $4 where id = $1', [d.step.id, approve ? 'approved' : 'rejected', c.userId, comment || null]);
+    await audit(c, 'requisition', id, approve ? 'approved' : 'rejected', `${r.number} ${approve ? 'approved' : 'turned down'}${comment ? `: ${comment}` : ''}`);
+    await finishTasks(c, 'approve_requisition', id);
+    const sys = asSystem(c);
+    if (!approve) {
+      await c.db.q("update requisitions set status = 'rejected' where id = $1", [id]);
+      await raiseTask(sys, { kind: 'requisition_declined', title: `${r.number} was turned down`, detail: comment, entity: 'requisition', entityId: id, assignee: r.requester_id });
+      return {};
+    }
+    const [{ total }] = await c.db.q<{ total: number }>('select coalesce(sum(round(qty * unit_price)),0) as total from requisition_lines where requisition_id = $1', [id]);
+    if (await askNext(sys, id, r.number, total)) return {};
+    await c.db.q("update requisitions set status = 'approved' where id = $1", [id]);
+    return raiseOrder(sys, id);
+  });
+}
+
+async function raiseOrder(ctx: Ctx, requisitionId: string): Promise<{ poId: string; poNumber: string }> {
+  const r = await one(ctx, 'select r.*, s.name as supplier, s.email as supplier_email from requisitions r join suppliers s on s.id = r.supplier_id where r.org_id = $1 and r.id = $2', [ctx.org.id, requisitionId]);
+  const lines = await ctx.db.q('select * from requisition_lines where requisition_id = $1 order by line_no', [requisitionId]);
+  const number = await nextNumber(ctx, 'po');
+  const [po] = await ctx.db.q('insert into purchase_orders (org_id, number, date, requisition_id, supplier_id, department_id, receiver_id, title, needed_by) values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning id',
+    [ctx.org.id, number, ctx.today, requisitionId, r.supplier_id, r.department_id, r.receiver_id, r.title, r.needed_by]);
+  for (const l of lines) await ctx.db.q('insert into po_lines (org_id, po_id, line_no, description, qty, unit_price, tax_code, account_id, fund_id) values ($1,$2,$3,$4,$5,$6,$7,$8,$9)', [ctx.org.id, po.id, l.line_no, l.description, l.qty, l.unit_price, l.tax_code, l.account_id, l.fund_id]);
+  await ctx.db.q("update requisitions set status = 'ordered' where id = $1", [requisitionId]);
+  const total = sum(lines, (l: any) => lineTotal(l.qty, l.unit_price));
+  await audit(ctx, 'po', po.id, 'raised', `${number} raised from ${r.number}. ${money(total)} of budget is now committed.`);
+  await automated(ctx, 'po_raised', 'po', po.id);
+  await sendMessage(ctx, {
+    kind: 'purchase_order', to: r.supplier_email, status: 'queued', entity: 'po', entityId: po.id, supplierId: r.supplier_id, subject: `Purchase order ${number} from ${ctx.org.name}`,
+    body: `Please supply the following and quote ${number} on your delivery note and invoice.\n\n${lines.map((l: any) => `${qtyText(l.qty)} x ${l.description} at ${money(l.unit_price)} each`).join('\n')}\n\nTotal ${money(total)} excluding VAT.${r.needed_by ? `\nDelivery needed by ${showDate(r.needed_by)}.` : ''}\n\n${ctx.org.name}`,
+  });
+  await askReceiver(ctx, po.id);
+  return { poId: po.id, poNumber: number };
+}
+
+/** Keeps the receiver's task in step with what is still outstanding, and says who is waiting for it. */
+export async function askReceiver(ctx: Ctx, poId: string): Promise<void> {
+  const po = await one(ctx, 'select o.*, s.name as supplier from purchase_orders o join suppliers s on s.id = o.supplier_id where o.org_id = $1 and o.id = $2', [ctx.org.id, poId]);
+  const pos = await ctx.db.q('select * from po_line_position where org_id = $1 and po_id = $2 order by line_no', [ctx.org.id, poId]);
+  const out = pos.filter((l) => l.received < l.qty);
+  if (!out.length || ['closed', 'cancelled'].includes(po.status)) { await finishTasks(ctx, 'confirm_receipt', poId); return; }
+  const held = await ctx.db.q("select number, supplier_ref from ap_invoices where org_id = $1 and po_id = $2 and status = 'on_hold' and kind = 'invoice'", [ctx.org.id, poId]);
+  const items = out.map((l) => `${qtyText(l.qty - l.received)} of ${qtyText(l.qty)} ${l.description}`).join(', ');
+  const existed = await maybe(ctx, "select 1 from tasks where org_id = $1 and kind = 'confirm_receipt' and entity_id = $2 and status = 'open'", [ctx.org.id, poId]);
+  await raiseTask(ctx, {
+    kind: 'confirm_receipt', entity: 'po', entityId: poId, assignee: po.receiver_id, role: po.receiver_id ? null : 'finance_assistant', high: held.length > 0, due: po.needed_by ?? addDays(ctx.today, 14),
+    title: `Confirm what has arrived on ${po.number}`,
+    detail: `Still to confirm from ${po.supplier}: ${items}.${held.length ? ` Invoice ${held.map((h) => h.supplier_ref).join(', ')} can't be paid until you do.` : ''}`,
+  });
+  if (!existed) await automated(ctx, 'receipt_request', 'po', poId);
+}
+
+export async function recordReceipt(ctx: Ctx, poId: string, lines: { poLineId: string; qty: number }[], date: Day = ctx.today, note = ''): Promise<{ id: string; number: string; released: string[] }> {
+  need(ctx, 'grn.record');
+  const got = lines.filter((l) => l.qty !== 0);
+  if (!got.length) throw new UserError('Enter how many arrived for at least one item.');
+  if (!isDay(date)) throw new UserError('Enter the date the goods arrived.');
+  if (date > ctx.today) throw new UserError('Goods can only be recorded once they have arrived. Choose today or earlier.');
+  return inTx(ctx, async (c) => {
+    const po = await one(c, 'select o.*, s.name as supplier from purchase_orders o join suppliers s on s.id = o.supplier_id where o.org_id = $1 and o.id = $2 for update of o', [c.org.id, poId]);
+    if (!['open', 'part_received'].includes(po.status)) throw new UserError(`${po.number} is ${po.status === 'received' ? 'already fully received' : po.status}.`);
+    if (date < po.date) throw new UserError(`${po.number} was raised on ${showDate(po.date)}, so goods can't have arrived before that.`);
+    if (!allowed(c, 'ap.process') && po.receiver_id !== c.userId && po.department_id !== c.departmentId) throw new UserError('Only the named receiver, their department or finance can confirm this delivery.');
+    const pos = await c.db.q('select * from po_line_position where org_id = $1 and po_id = $2', [c.org.id, poId]);
+    const number = await nextNumber(c, 'grn');
+    const [grn] = await c.db.q('insert into grns (org_id, number, po_id, date, received_by, note) values ($1,$2,$3,$4,$5,$6) returning id', [c.org.id, number, poId, date, c.userId, note || null]);
+    const debits: any[] = [];
+    let total = 0;
+    const said: string[] = [];
+    for (const l of got) {
+      const p = pos.find((x) => x.po_line_id === l.poLineId);
+      if (!p) throw new UserError('One of those items is not on this order.');
+      if (!(l.qty > 0)) throw new UserError(`Enter a positive quantity for ${p.description}.`);
+      if (l.qty > p.qty - p.received + 1e-9) throw new UserError(`Only ${qtyText(p.qty - p.received)} of ${p.description} ${p.qty - p.received === 1 ? 'is' : 'are'} still outstanding on ${po.number}.`);
+      await c.db.q('insert into grn_lines (org_id, grn_id, po_line_id, qty) values ($1,$2,$3,$4)', [c.org.id, grn.id, l.poLineId, l.qty]);
+      // Cumulative less previous, so part deliveries always add back to the order value to the penny.
+      const value = lineTotal(p.received + l.qty, p.unit_price) - lineTotal(p.received, p.unit_price);
+      total += value;
+      if (value) debits.push({ accountId: p.account_id, debit: value, departmentId: po.department_id, fundId: p.fund_id, supplierId: po.supplier_id, description: `${qtyText(l.qty)} x ${p.description}` });
+      said.push(`${qtyText(l.qty)} x ${p.description}`);
+    }
+    await audit(c, 'grn', grn.id, 'recorded', `${number}: ${said.join(', ')} received on ${po.number}`, { poId });
+    const sys = asSystem(c);
+    if (total) {
+      const grni = await control(c, 'grni');
+      const j = await post(sys, { date: await postingDate(c, date), description: `Goods received ${number}, ${po.supplier}, ${po.number}`, source: 'grn', sourceId: grn.id, lines: [...debits, { accountId: grni.id, credit: total, supplierId: po.supplier_id }] });
+      await audit(sys, 'grn', grn.id, 'accrued', `${money(total)} accrued by ${j.number}. The same amount has left commitments.`);
+      await automated(sys, 'accrual', 'grn', grn.id);
+    }
+    const [{ left }] = await c.db.q<{ left: number }>('select coalesce(sum(qty - received),0) as left from po_line_position where org_id = $1 and po_id = $2', [c.org.id, poId]);
+    await c.db.q('update purchase_orders set status = $2 where id = $1', [poId, left > 0 ? 'part_received' : 'received']);
+    const released = await rematch(sys, poId);
+    await askReceiver(sys, poId);
+    return { id: grn.id, number, released };
+  });
+}
+
+/** Closes an order that will never be completed, releasing whatever budget it still holds. */
+export async function closeOrder(ctx: Ctx, poId: string, reason: string): Promise<void> {
+  need(ctx, 'ap.process');
+  if (!reason.trim()) throw new UserError('Say why the rest of this order is no longer needed.');
+  await inTx(ctx, async (c) => {
+    const po = await one(c, 'select * from purchase_orders where org_id = $1 and id = $2 for update', [c.org.id, poId]);
+    if (!['open', 'part_received', 'received'].includes(po.status)) throw new UserError(`${po.number} is already ${po.status}.`);
+    const held = await maybe(c, "select supplier_ref from ap_invoices where org_id = $1 and po_id = $2 and status = 'on_hold' limit 1", [c.org.id, poId]);
+    if (held) throw new UserError(`Invoice ${held.supplier_ref} is still on hold against this order. Resolve that first.`);
+    await c.db.q("update purchase_orders set status = 'closed' where id = $1", [poId]);
+    await audit(c, 'po', poId, 'closed', `${po.number} closed: ${reason}`);
+    await finishTasks(asSystem(c), 'confirm_receipt', poId, 'cancelled');
+  });
+}

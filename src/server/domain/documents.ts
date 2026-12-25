@@ -1,0 +1,83 @@
+import { createHash } from 'node:crypto';
+import { Ctx, UserError, need } from '../context';
+import { audit, maybe } from '../core';
+
+export const MAX_BYTES = 10 * 1024 * 1024;
+const KINDS: Record<string, { mime: string; magic?: (b: Uint8Array) => boolean }> = {
+  pdf: { mime: 'application/pdf', magic: (b) => b[0] === 0x25 && b[1] === 0x50 && b[2] === 0x44 && b[3] === 0x46 },
+  png: { mime: 'image/png', magic: (b) => b[0] === 0x89 && b[1] === 0x50 }, jpg: { mime: 'image/jpeg', magic: (b) => b[0] === 0xff && b[1] === 0xd8 }, jpeg: { mime: 'image/jpeg', magic: (b) => b[0] === 0xff && b[1] === 0xd8 },
+  csv: { mime: 'text/csv' }, txt: { mime: 'text/plain' }, docx: { mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', magic: (b) => b[0] === 0x50 && b[1] === 0x4b }, xlsx: { mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', magic: (b) => b[0] === 0x50 && b[1] === 0x4b },
+};
+export const ACCEPT = '.pdf,.png,.jpg,.jpeg,.csv,.txt,.docx,.xlsx';
+
+/** Rebuilds the visual lines of each page, so that a table row stays a row. Wide gaps become two spaces. */
+export async function pdfText(bytes: Uint8Array): Promise<string> {
+  const { getDocumentProxy } = await import('unpdf');
+  const pdf = await getDocumentProxy(new Uint8Array(bytes));
+  const pages: string[] = [];
+  for (let n = 1; n <= Math.min(pdf.numPages, 50); n++) {
+    const items = (await (await pdf.getPage(n)).getTextContent()).items as { str: string; transform: number[]; width: number; height: number }[];
+    const rows: { y: number; cells: { x: number; end: number; s: string }[] }[] = [];
+    for (const it of items) {
+      if (!it.str?.trim()) continue;
+      const x = it.transform[4], y = it.transform[5];
+      let row = rows.find((r) => Math.abs(r.y - y) < 3);
+      if (!row) rows.push(row = { y, cells: [] });
+      row.cells.push({ x, end: x + it.width, s: it.str });
+    }
+    pages.push(rows.sort((a, b) => b.y - a.y).map((r) => {
+      let out = '', end = 0;
+      for (const c of r.cells.sort((a, b) => a.x - b.x)) { if (out) out += c.x - end > 8 ? '  ' : c.x - end > 1 && !out.endsWith(' ') ? ' ' : ''; out += c.s; end = c.end; }
+      return out.trim();
+    }).join('\n'));
+  }
+  return pages.join('\n\n');
+}
+
+export async function store(ctx: Ctx, file: { name: string; bytes: Uint8Array }, links: { type: string; id: string }[] = []): Promise<{ id: string; text: string; mime: string; duplicate: boolean }> {
+  need(ctx, 'documents.add');
+  const name = file.name.replace(/[\u0000-\u001f\\/:*?"<>|]+/g, ' ').trim().slice(0, 160) || 'Document';
+  const kind = KINDS[name.split('.').pop()!.toLowerCase()];
+  if (!kind) throw new UserError('Use a PDF, an image, a Word document, a spreadsheet, a CSV or a text file.');
+  if (!file.bytes.length) throw new UserError(`${name} is empty.`);
+  if (file.bytes.length > MAX_BYTES) throw new UserError(`${name} is larger than 10 MB.`);
+  if (kind.magic && !kind.magic(file.bytes)) throw new UserError(`${name} doesn't look like the kind of file its name says it is.`);
+  const sha = createHash('sha256').update(file.bytes).digest('hex');
+  let doc = await maybe<{ id: string; text_content: string; mime: string }>(ctx, 'select id, text_content, mime from documents where org_id = $1 and sha256 = $2 limit 1', [ctx.org.id, sha]);
+  const duplicate = !!doc;
+  if (!doc) {
+    let text = '';
+    if (kind.mime === 'application/pdf') try { text = await pdfText(file.bytes); } catch { text = ''; }
+    else if (kind.mime.startsWith('text/')) text = new TextDecoder().decode(file.bytes);
+    text = text.replace(/\u0000/g, '').slice(0, 200_000);
+    [doc] = await ctx.db.q('insert into documents (org_id, filename, mime, size, sha256, content, text_content, uploaded_by, on_date) values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning id, text_content, mime', [ctx.org.id, name, kind.mime, file.bytes.length, sha, Buffer.from(file.bytes), text, ctx.userId, ctx.today]);
+    await audit(ctx, 'document', doc!.id, 'stored', `${name} stored`, { sha256: sha });
+  }
+  for (const l of links) await ctx.db.q('insert into document_links (org_id, document_id, entity_type, entity_id) values ($1,$2,$3,$4) on conflict do nothing', [ctx.org.id, doc!.id, l.type, l.id]);
+  return { id: doc!.id, text: doc!.text_content, mime: doc!.mime, duplicate };
+}
+
+export interface Doc { id: string; filename: string; mime: string; size: number; on_date: string; sha256: string }
+export const docsFor = (ctx: Ctx, type: string, id: string): Promise<Doc[]> => ctx.db.q<Doc>('select d.id, d.filename, d.mime, d.size, d.on_date, d.sha256 from documents d join document_links l on l.document_id = d.id where d.org_id = $1 and l.entity_type = $2 and l.entity_id = $3 order by d.uploaded_at', [ctx.org.id, type, id]);
+
+export interface Found { type: string; id: string; title: string; detail: string; date: string; amount: number | null; href: string }
+/** One search over records and the text inside stored files. */
+export async function search(ctx: Ctx, query: string, limit = 60): Promise<Found[]> {
+  const words = query.trim().toLowerCase().split(/\s+/).filter((w) => w.length > 1).slice(0, 8);
+  if (!words.length) return [];
+  const like = words.map((w) => `%${w.replace(/[\\%_]/g, (m) => `\\${m}`)}%`);
+  const all = (expr: string) => `(${expr}) ilike all($2::text[])`;
+  return ctx.db.q<Found>(
+    `select * from (
+      select 'Purchase invoice' as type, i.id::text, s.name || ' ' || i.supplier_ref as title, i.number || ', ' || coalesce((select string_agg(description, ', ') from ap_invoice_lines where invoice_id = i.id),'') as detail, i.invoice_date as date, i.gross as amount, '/payables/' || i.id as href
+        from ap_invoices i join suppliers s on s.id = i.supplier_id left join purchase_orders o on o.id = i.po_id where i.org_id = $1 and ${all("s.name || ' ' || i.supplier_ref || ' ' || i.number || ' ' || coalesce(o.number,'') || ' ' || coalesce((select string_agg(l.description || ' ' || a.name, ' ') from ap_invoice_lines l join accounts a on a.id = l.account_id where l.invoice_id = i.id),'')")}
+      union all select 'Purchase order', o.id::text, o.number || ' ' || s.name, o.title, o.date, (select sum(round(qty*unit_price))::bigint from po_lines where po_id = o.id), '/purchasing/orders/' || o.id
+        from purchase_orders o join suppliers s on s.id = o.supplier_id where o.org_id = $1 and ${all("o.number || ' ' || s.name || ' ' || o.title || ' ' || coalesce((select string_agg(description,' ') from po_lines where po_id = o.id),'')")}
+      union all select 'Sales invoice', i.id::text, i.number || ' ' || c.name, coalesce((select string_agg(description, ', ') from ar_invoice_lines where invoice_id = i.id),''), i.invoice_date, i.gross, '/receivables/' || i.id
+        from ar_invoices i join customers c on c.id = i.customer_id where i.org_id = $1 and ${all("i.number || ' ' || c.name || ' ' || coalesce(i.reference,'') || ' ' || coalesce((select string_agg(description,' ') from ar_invoice_lines where invoice_id = i.id),'')")}
+      union all select 'Payment', p.id::text, p.number || ' ' || s.name, 'Paid to supplier', p.date, p.amount, '/trail/payment/' || p.id from payments p join suppliers s on s.id = p.supplier_id where p.org_id = $1 and ${all("p.number || ' ' || s.name")}
+      union all select 'Contract', k.id::text, k.title, s.name, k.end_date, k.annual_value, '/contracts/' || k.id from contracts k join suppliers s on s.id = k.supplier_id where k.org_id = $1 and ${all("k.number || ' ' || k.title || ' ' || s.name || ' ' || coalesce(k.notes,'')")}
+      union all select 'Journal', j.id::text, j.number, j.description, j.date, (select sum(debit)::bigint from journal_lines where journal_id = j.id), '/ledger/journals/' || j.id from journals j where j.org_id = $1 and j.source in ('manual','accrual','opening') and ${all("j.number || ' ' || j.description")}
+      union all select 'Document', d.id::text, d.filename, left(regexp_replace(d.text_content, '\\s+', ' ', 'g'), 140), d.on_date, null, '/documents/' || d.id from documents d where d.org_id = $1 and ${all("d.filename || ' ' || d.text_content")}
+     ) x order by date desc limit ${Math.min(200, Math.max(1, Math.trunc(limit)))}`, [ctx.org.id, like]);
+}

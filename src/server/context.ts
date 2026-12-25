@@ -1,0 +1,64 @@
+import type { Db } from './db/client';
+import type { Day } from '@/lib/dates';
+
+export const ROLES = {
+  finance_assistant: 'Finance assistant', management_accountant: 'Management accountant', finance_manager: 'Finance manager',
+  finance_director: 'Finance director', ceo: 'Chief executive', practice_accountant: 'Accountant in practice',
+  budget_holder: 'Budget holder', staff: 'Staff', auditor: 'Auditor', supplier: 'Supplier',
+} as const;
+export type Role = keyof typeof ROLES;
+
+const FINANCE_VIEW = ['ledger.view', 'purchasing.view', 'ap.view', 'ar.view', 'bank.view', 'budget.view', 'contracts.view', 'assets.view', 'tax.view', 'reports.view', 'documents.view', 'education.view', 'assistant.use'] as const;
+const REQUEST = ['req.create', 'grn.record'] as const;
+
+const GRANTS = {
+  finance_assistant: [...FINANCE_VIEW, ...REQUEST, 'ap.process', 'ar.process', 'bank.process', 'pay.prepare', 'messages.manage', 'journal.draft', 'documents.add'],
+  management_accountant: [...FINANCE_VIEW, ...REQUEST, 'ap.process', 'ar.process', 'bank.process', 'pay.prepare', 'messages.manage', 'journal.draft', 'documents.add', 'budget.edit', 'contracts.edit', 'assets.edit', 'tax.edit', 'packs.edit', 'education.edit', 'migration.run', 'audit.view'],
+  finance_manager: [...FINANCE_VIEW, ...REQUEST, 'req.approve', 'ap.process', 'ap.override', 'ar.process', 'bank.process', 'pay.prepare', 'pay.approve', 'messages.manage', 'journal.draft', 'journal.approve', 'documents.add', 'budget.edit', 'budget.approve', 'contracts.edit', 'assets.edit', 'tax.edit', 'packs.edit', 'education.edit', 'education.approve', 'migration.run', 'period.close', 'audit.view', 'audit.answer', 'suppliers.bank', 'settings.manage'],
+  finance_director: [...FINANCE_VIEW, ...REQUEST, 'req.approve', 'ap.process', 'ap.override', 'ar.process', 'bank.process', 'pay.prepare', 'pay.approve', 'messages.manage', 'journal.draft', 'journal.approve', 'documents.add', 'budget.edit', 'budget.approve', 'contracts.edit', 'assets.edit', 'tax.edit', 'packs.edit', 'education.edit', 'education.approve', 'migration.run', 'period.close', 'audit.view', 'audit.answer', 'suppliers.bank', 'settings.manage'],
+  ceo: [...FINANCE_VIEW, ...REQUEST, 'req.approve', 'pay.approve', 'budget.approve'],
+  practice_accountant: [...FINANCE_VIEW, 'journal.draft', 'documents.add', 'tax.edit', 'assets.edit', 'packs.edit', 'migration.run', 'audit.view', 'audit.answer'],
+  budget_holder: [...REQUEST, 'req.approve', 'purchasing.view', 'budget.own'],
+  staff: [...REQUEST, 'purchasing.view'],
+  auditor: [...FINANCE_VIEW, 'audit.view', 'audit.request'],
+  supplier: ['portal.view'],
+} as const satisfies Record<Role, readonly string[]>;
+export type Permission = (typeof GRANTS)[Role][number];
+export const can = (role: Role, p: Permission): boolean => (GRANTS[role] as readonly string[]).includes(p);
+
+export interface Org { id: string; name: string; sector: 'business' | 'academy' | 'charity'; year_start_month: number; modules: string[]; vat_number: string | null; company_number: string | null; address: string | null; email: string | null; settings: Record<string, any> }
+export interface Ctx {
+  db: Db; org: Org; today: Day;
+  userId: string | null; userName: string; role: Role;
+  departmentId: string | null; supplierId: string | null; approvalLimit: number;
+  /** Set when NewBooks acts by itself. The audit log then names NewBooks, not the person whose click set it off. */
+  system?: boolean;
+}
+
+/** A problem the user can understand and fix. Anything else is a bug and is not shown to them. */
+export class UserError extends Error { override name = 'UserError'; }
+export class Forbidden extends UserError { override name = 'Forbidden'; }
+
+export function need(ctx: Ctx, p: Permission): void {
+  if (!can(ctx.role, p)) throw new Forbidden(`Your role (${ROLES[ctx.role]}) doesn't allow this.`);
+}
+export const allowed = (ctx: Ctx, p: Permission): boolean => can(ctx.role, p);
+export const withDb = (ctx: Ctx, db: Db): Ctx => ({ ...ctx, db });
+export const asSystem = (ctx: Ctx): Ctx => ({ ...ctx, system: true });
+export const inTx = <T>(ctx: Ctx, fn: (c: Ctx) => Promise<T>): Promise<T> => ctx.db.tx((d) => fn(withDb(ctx, d)));
+
+export const MODULES = {
+  purchasing: { name: 'Purchasing', what: 'Requisitions, approvals, purchase orders, goods received and commitments' },
+  payables: { name: 'Accounts payable', what: 'Invoice capture, matching, payment runs, remittances and supplier enquiries' },
+  receivables: { name: 'Accounts receivable', what: 'Invoicing, collection, chasing, disputes and receipt allocation' },
+  banking: { name: 'Banking', what: 'Statement import, reconciliation and cash forecast' },
+  budgeting: { name: 'Budgeting', what: 'Budgets, transfers, commitments, forecast and scenarios' },
+  contracts: { name: 'Contracts', what: 'Register, notice dates, renewal decisions and licence use' },
+  assets: { name: 'Assets', what: 'Register, depreciation, verification and disposal' },
+  tax: { name: 'Tax', what: 'VAT return workings and corporation tax estimate' },
+  education: { name: 'Education', what: 'Restricted funds and individually assessed bursaries' },
+  audit: { name: 'Audit', what: 'Evidence retrieval, sampling and audit requests' },
+  migration: { name: 'Migration', what: 'Opening balances and open items, rehearsed before they are committed' },
+} as const;
+export type Module = keyof typeof MODULES;
+export const hasModule = (org: Org, m: Module): boolean => org.modules.includes(m);

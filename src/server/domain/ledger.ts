@@ -1,0 +1,228 @@
+import { Ctx, UserError, inTx, need, asSystem } from '../context';
+import { audit, maybe, nextNumber, one, raiseTask, finishTasks } from '../core';
+import { addDays, addMonths, Day, endOfMonth, fyLabel, fyOf, fyStart, isDay, showDate, showMonth } from '@/lib/dates';
+import { money, sum } from '@/lib/money';
+
+export interface Account { id: string; code: string; name: string; type: 'asset' | 'liability' | 'equity' | 'income' | 'expense'; fs_line: string; control: string | null; ct_treatment: string; active: boolean }
+export interface Line { accountId: string; debit?: number; credit?: number; description?: string; departmentId?: string | null; fundId?: string | null; supplierId?: string | null; customerId?: string | null }
+
+/** Financial statement lines, in presentation order. */
+export const FS = {
+  turnover: { label: 'Turnover', side: 'pl' }, cost_of_sales: { label: 'Cost of sales', side: 'pl' }, other_income: { label: 'Other income', side: 'pl' },
+  staff_costs: { label: 'Staff costs', side: 'pl' }, premises: { label: 'Premises', side: 'pl' }, it: { label: 'IT and software', side: 'pl' },
+  admin: { label: 'Administration', side: 'pl' }, depreciation: { label: 'Depreciation', side: 'pl' }, tax: { label: 'Corporation tax', side: 'pl' },
+  fixed_assets: { label: 'Fixed assets', side: 'bs' }, debtors: { label: 'Debtors and prepayments', side: 'bs' }, cash: { label: 'Cash at bank', side: 'bs' },
+  creditors: { label: 'Creditors due within one year', side: 'bs' }, long_term: { label: 'Creditors due after one year', side: 'bs' }, equity: { label: 'Capital and reserves', side: 'bs' },
+} as const;
+export type FsLine = keyof typeof FS;
+
+type Seed = [string, string, Account['type'], FsLine, string?, string?];
+export const CHART: Seed[] = [
+  ['0010', 'Leasehold improvements: cost', 'asset', 'fixed_assets', undefined, 'capital'], ['0011', 'Leasehold improvements: depreciation', 'asset', 'fixed_assets'],
+  ['0020', 'Computer equipment: cost', 'asset', 'fixed_assets', undefined, 'capital'], ['0021', 'Computer equipment: depreciation', 'asset', 'fixed_assets', 'acc_dep'],
+  ['0030', 'Furniture and fittings: cost', 'asset', 'fixed_assets', undefined, 'capital'], ['0031', 'Furniture and fittings: depreciation', 'asset', 'fixed_assets'],
+  ['0040', 'Plant and machinery: cost', 'asset', 'fixed_assets', undefined, 'capital'], ['0041', 'Plant and machinery: depreciation', 'asset', 'fixed_assets'],
+  ['1100', 'Trade debtors', 'asset', 'debtors', 'ar'], ['1150', 'Prepayments', 'asset', 'debtors', 'prepayments'],
+  ['1200', 'Current account', 'asset', 'cash', 'bank'], ['1210', 'Reserve account', 'asset', 'cash', 'bank'],
+  ['2100', 'Trade creditors', 'liability', 'creditors', 'ap'], ['2110', 'Goods received not invoiced', 'liability', 'creditors', 'grni'], ['2120', 'Accruals', 'liability', 'creditors', 'accruals'], ['2130', 'Deferred income', 'liability', 'creditors'],
+  ['2200', 'VAT on sales', 'liability', 'creditors', 'vat_out'], ['2201', 'VAT on purchases', 'liability', 'creditors', 'vat_in'], ['2202', 'VAT owed to HMRC', 'liability', 'creditors', 'vat_hmrc'],
+  ['2210', 'PAYE and National Insurance', 'liability', 'creditors'], ['2220', 'Pension contributions', 'liability', 'creditors'], ['2230', 'Net wages', 'liability', 'creditors'], ['2240', 'Corporation tax', 'liability', 'creditors', 'ct_liability'],
+  ['2300', 'Bank loan', 'liability', 'long_term'],
+  ['2900', 'Suspense', 'liability', 'creditors', 'suspense'],
+  ['3000', 'Share capital', 'equity', 'equity'], ['3100', 'Retained earnings', 'equity', 'equity', 'retained'],
+  ['4000', 'Project income', 'income', 'turnover'], ['4010', 'Design fees', 'income', 'turnover'], ['4020', 'Maintenance contracts', 'income', 'turnover'],
+  ['4900', 'Other income', 'income', 'other_income'], ['4910', 'Bank interest', 'income', 'other_income'], ['4920', 'Profit or loss on disposal', 'income', 'other_income', 'disposal', 'depreciation'],
+  ['5000', 'Materials', 'expense', 'cost_of_sales'], ['5010', 'Subcontractors', 'expense', 'cost_of_sales'], ['5020', 'Tool and plant hire', 'expense', 'cost_of_sales'],
+  ['6000', 'Salaries', 'expense', 'staff_costs'], ['6010', 'Employer National Insurance', 'expense', 'staff_costs'], ['6020', 'Employer pension', 'expense', 'staff_costs'], ['6030', 'Recruitment', 'expense', 'staff_costs'], ['6040', 'Training', 'expense', 'staff_costs'], ['6050', 'Agency staff', 'expense', 'staff_costs'],
+  ['7000', 'Rent', 'expense', 'premises'], ['7010', 'Business rates', 'expense', 'premises'], ['7020', 'Light and heat', 'expense', 'premises'], ['7030', 'Building maintenance', 'expense', 'premises'], ['7040', 'Cleaning', 'expense', 'premises'],
+  ['7100', 'IT equipment under £500', 'expense', 'it'], ['7110', 'Software licences', 'expense', 'it'], ['7120', 'Telephone and internet', 'expense', 'it'],
+  ['7200', 'Travel', 'expense', 'admin'], ['7210', 'Client entertaining', 'expense', 'admin', undefined, 'disallowable'], ['7300', 'Legal and professional', 'expense', 'admin'], ['7310', 'Audit and accountancy', 'expense', 'admin'], ['7320', 'Insurance', 'expense', 'admin'],
+  ['7400', 'Marketing', 'expense', 'admin'], ['7500', 'Bank charges', 'expense', 'admin'], ['7600', 'Office supplies', 'expense', 'admin'], ['7700', 'Bad debts', 'expense', 'admin', 'bad_debt'], ['7710', 'Fines and penalties', 'expense', 'admin', undefined, 'disallowable'],
+  ['8000', 'Depreciation', 'expense', 'depreciation', 'depreciation', 'depreciation'], ['9000', 'Corporation tax charge', 'expense', 'tax', 'ct_charge', 'tax'],
+];
+/** Business entertainment: HMRC does not allow the VAT to be reclaimed. */
+const VAT_BLOCKED = new Set(['7210']);
+const EDUCATION: Seed[] = [
+  ['4100', 'General annual grant', 'income', 'turnover'], ['4110', 'Pupil premium', 'income', 'turnover'], ['4120', '16 to 19 bursary fund', 'income', 'turnover'], ['4130', 'Lettings and catering', 'income', 'other_income'],
+  ['5100', 'Educational supplies', 'expense', 'cost_of_sales'], ['5110', 'Examination fees', 'expense', 'cost_of_sales'], ['5120', 'Student bursary support', 'expense', 'cost_of_sales'], ['5130', 'Catering', 'expense', 'cost_of_sales'],
+];
+
+export async function createChart(ctx: Ctx): Promise<void> {
+  const rows = ctx.org.sector === 'academy' ? [...CHART.filter((c) => !['4000', '4010', '4020', '5000', '5010', '5020', '3000'].includes(c[0])), ...EDUCATION] : CHART;
+  for (const [code, name, type, fs, control, ct] of rows)
+    await ctx.db.q('insert into accounts (org_id, code, name, type, fs_line, control, ct_treatment, vat_blocked) values ($1,$2,$3,$4,$5,$6,$7,$8)', [ctx.org.id, code, name, type, fs, control ?? null, ct ?? 'allowable', VAT_BLOCKED.has(code)]);
+}
+
+export async function createYear(ctx: Ctx, fy: number): Promise<void> {
+  const start = fyStart(fy, ctx.org.year_start_month);
+  for (let i = 0; i < 12; i++) {
+    const s = addMonths(start, i);
+    await ctx.db.q('insert into periods (org_id, fy, number, name, start_date, end_date) values ($1,$2,$3,$4,$5,$6) on conflict do nothing', [ctx.org.id, fy, i + 1, showMonth(s), s, endOfMonth(s)]);
+  }
+}
+
+export const accounts = (ctx: Ctx, where = ''): Promise<Account[]> => ctx.db.q<Account>(`select * from accounts where org_id = $1 ${where} order by code`, [ctx.org.id]);
+export const control = (ctx: Ctx, c: string): Promise<Account> => one<Account>(ctx, 'select * from accounts where org_id = $1 and control = $2 order by code limit 1', [ctx.org.id, c], `This organisation has no "${c}" control account.`);
+
+export interface Period { id: string; fy: number; number: number; name: string; start_date: Day; end_date: Day; status: 'open' | 'closed' }
+export async function periodFor(ctx: Ctx, date: Day): Promise<Period> {
+  if (!isDay(date)) throw new UserError('Enter a valid date.');
+  let p = await maybe<Period>(ctx, 'select * from periods where org_id = $1 and $2::date between start_date and end_date', [ctx.org.id, date]);
+  if (!p) {
+    const fy = fyOf(date, ctx.org.year_start_month), now = fyOf(ctx.today, ctx.org.year_start_month);
+    // Years are opened as they are needed, but a typo like 2062 should not create one.
+    if (fy < now - 7 || fy > now + 1) throw new UserError(`${showDate(date)} is too far from today to post to.`);
+    await createYear(ctx, fy);
+    p = await one<Period>(ctx, 'select * from periods where org_id = $1 and $2::date between start_date and end_date', [ctx.org.id, date]);
+  }
+  return p;
+}
+export const periods = (ctx: Ctx): Promise<Period[]> => ctx.db.q<Period>('select * from periods where org_id = $1 order by start_date', [ctx.org.id]);
+/** If a date falls in a closed period, the transaction belongs in the first open one after it. */
+export async function postingDate(ctx: Ctx, date: Day): Promise<Day> {
+  const p = await periodFor(ctx, date);
+  if (p.status === 'open') return date;
+  const n = await maybe<{ start_date: Day }>(ctx, "select start_date from periods where org_id = $1 and status = 'open' and start_date > $2 order by start_date limit 1", [ctx.org.id, date]);
+  if (n) return n.start_date;
+  throw new UserError(`${p.name} is closed and no later period is open.`);
+}
+
+export interface NewJournal { date: Day; description: string; source: string; sourceId?: string | null; lines: Line[]; reversalOf?: string; autoReverseOn?: Day | null }
+
+/** Writes the header and lines without posting. */
+export async function draft(ctx: Ctx, j: NewJournal, status: 'draft' | 'pending' = 'draft'): Promise<{ id: string; number: string }> {
+  const lines = j.lines.filter((l) => (l.debit ?? 0) !== 0 || (l.credit ?? 0) !== 0);
+  if (lines.length < 2) throw new UserError('A journal needs at least two lines with amounts.');
+  const d = sum(lines, (l) => l.debit ?? 0), c = sum(lines, (l) => l.credit ?? 0);
+  if (d !== c) throw new UserError(`The journal does not balance. Debits are ${money(d)} and credits are ${money(c)}, a difference of ${money(Math.abs(d - c))}.`);
+  const p = await periodFor(ctx, j.date);
+  if (p.status !== 'open') throw new UserError(`${p.name} is closed. Use a date in an open period.`);
+  const number = await nextNumber(ctx, 'journal');
+  const [row] = await ctx.db.q<{ id: string }>('insert into journals (org_id, number, date, period_id, description, source, source_id, status, created_by, reversal_of, auto_reverse_on) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) returning id',
+    [ctx.org.id, number, j.date, p.id, j.description, j.source, j.sourceId ?? null, status, ctx.userId, j.reversalOf ?? null, j.autoReverseOn ?? null]);
+  let n = 0;
+  for (const l of lines)
+    await ctx.db.q('insert into journal_lines (org_id, journal_id, line_no, account_id, department_id, fund_id, supplier_id, customer_id, description, debit, credit) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)',
+      [ctx.org.id, row.id, ++n, l.accountId, l.departmentId ?? null, l.fundId ?? null, l.supplierId ?? null, l.customerId ?? null, l.description ?? j.description, l.debit ?? 0, l.credit ?? 0]);
+  return { id: row.id, number };
+}
+
+/** Posts a journal raised by a tested accounting rule. People go through submitJournal and approveJournal. */
+export async function post(ctx: Ctx, j: NewJournal): Promise<{ id: string; number: string }> {
+  const r = await draft(ctx, j);
+  await ctx.db.q("update journals set status = 'posted', posted_by = $2, posted_at = nb_now() where id = $1", [r.id, ctx.userId]);
+  await audit(asSystem(ctx), 'journal', r.id, 'posted', `${r.number} posted: ${j.description}`, { source: j.source });
+  return r;
+}
+
+export async function submitJournal(ctx: Ctx, j: Omit<NewJournal, 'source'>): Promise<{ id: string; number: string }> {
+  need(ctx, 'journal.draft');
+  return inTx(ctx, async (c) => {
+    if (!j.description.trim()) throw new UserError('Say what the journal is for.');
+    const ids = [...new Set(j.lines.map((l) => l.accountId))];
+    const locked = await c.db.q<Account>("select * from accounts where org_id = $1 and id = any($2::uuid[]) and control in ('ap','ar','grni')", [c.org.id, ids]);
+    if (locked.length) throw new UserError(`${locked[0].code} ${locked[0].name} is kept in step with its own ledger, so journals can't be posted to it. Raise an invoice or credit note instead.`);
+    const r = await draft(c, { ...j, source: 'manual' }, 'pending');
+    await audit(c, 'journal', r.id, 'submitted', `${r.number} submitted for approval: ${j.description}`);
+    await raiseTask(c, { kind: 'approve_journal', title: `Approve journal ${r.number}`, detail: `${j.description}, ${money(sum(j.lines, (l) => l.debit ?? 0))}. Prepared by ${c.userName}.`, entity: 'journal', entityId: r.id, role: 'finance_manager', due: addDays(c.today, 2) });
+    return r;
+  });
+}
+
+export async function decideJournal(ctx: Ctx, id: string, approve: boolean, comment = ''): Promise<void> {
+  need(ctx, 'journal.approve');
+  await inTx(ctx, async (c) => {
+    const j = await one(c, "select * from journals where org_id = $1 and id = $2 for update", [c.org.id, id]);
+    if (j.status !== 'pending') throw new UserError(`${j.number} is not waiting for approval.`);
+    if (j.created_by === c.userId) throw new UserError('You prepared this journal, so someone else needs to approve it.');
+    if (approve) await c.db.q("update journals set status = 'posted', posted_by = $2, posted_at = nb_now() where id = $1", [id, c.userId]);
+    else {
+      if (!comment.trim()) throw new UserError('Say why you are rejecting it, so the preparer can correct it.');
+      await c.db.q("update journals set status = 'rejected' where id = $1", [id]);
+    }
+    await audit(c, 'journal', id, approve ? 'approved' : 'rejected', `${j.number} ${approve ? 'approved and posted' : 'rejected'}${comment ? `: ${comment}` : ''}`);
+    await finishTasks(c, 'approve_journal', id);
+  });
+}
+
+/** Reverses by exchanging debits and credits. The original stays exactly as it was. */
+export async function reverse(ctx: Ctx, id: string, date: Day, reason: string): Promise<{ id: string; number: string }> {
+  const j = await one(ctx, 'select * from journals where org_id = $1 and id = $2 for update', [ctx.org.id, id]);
+  if (j.status !== 'posted') throw new UserError('Only a posted journal can be reversed.');
+  if (j.reversed_by) throw new UserError(`${j.number} has already been reversed.`);
+  const lines = await ctx.db.q('select * from journal_lines where journal_id = $1 order by line_no', [id]);
+  const r = await post(ctx, {
+    date, description: `Reversal of ${j.number}: ${reason}`, source: 'reversal', sourceId: id, reversalOf: id,
+    lines: lines.map((l) => ({ accountId: l.account_id, debit: l.credit, credit: l.debit, description: l.description, departmentId: l.department_id, fundId: l.fund_id, supplierId: l.supplier_id, customerId: l.customer_id })),
+  });
+  await ctx.db.q('update journals set reversed_by = $2 where id = $1', [id, r.id]);
+  return r;
+}
+export async function reverseManual(ctx: Ctx, id: string, date: Day, reason: string) {
+  need(ctx, 'journal.approve');
+  if (!reason.trim()) throw new UserError('Give a reason for the reversal.');
+  return inTx(ctx, async (c) => {
+    const j = await one(c, 'select * from journals where org_id = $1 and id = $2', [c.org.id, id]);
+    if (!['manual', 'accrual', 'prepayment'].includes(j.source)) throw new UserError('This journal came from another document. Correct that document instead, so the ledgers stay in step.');
+    const r = await reverse(c, id, date, reason);
+    await audit(c, 'journal', id, 'reversed', `${j.number} reversed by ${r.number}: ${reason}`);
+    return r;
+  });
+}
+
+// Balances ------------------------------------------------------------------------------------
+
+export interface Balance extends Account { balance: number }
+/** Debit-positive balances at a date. Income and expense are for the financial year containing the date; earlier years sit in retained earnings. */
+export async function trialBalance(ctx: Ctx, at: Day): Promise<Balance[]> {
+  const start = fyStart(fyOf(at, ctx.org.year_start_month), ctx.org.year_start_month);
+  const rows = await ctx.db.q<Balance>(
+    `select a.*, coalesce(sum(l.amount) filter (where a.type in ('asset','liability','equity') or l.date >= $3), 0) as balance
+     from accounts a left join ledger_lines l on l.account_id = a.id and l.date <= $2 where a.org_id = $1 group by a.id order by a.code`, [ctx.org.id, at, start]);
+  const [{ prior }] = await ctx.db.q<{ prior: number }>("select coalesce(sum(amount),0) as prior from ledger_lines where org_id = $1 and account_type in ('income','expense') and date < $2", [ctx.org.id, start]);
+  const re = rows.find((r) => r.control === 'retained');
+  if (re) re.balance += prior;
+  return rows;
+}
+export const balanceOf = async (ctx: Ctx, accountId: string, at: Day): Promise<number> =>
+  (await ctx.db.q<{ b: number }>('select coalesce(sum(amount),0) as b from ledger_lines where org_id = $1 and account_id = $2 and date <= $3', [ctx.org.id, accountId, at]))[0].b;
+
+/** Income and expense by account between two dates. Income is positive and expenses are positive. */
+export async function activity(ctx: Ctx, from: Day, to: Day, departmentId?: string | null): Promise<(Account & { amount: number })[]> {
+  return ctx.db.q(
+    `select a.*, coalesce(sum(case when a.type = 'income' then -l.amount else l.amount end), 0) as amount
+     from accounts a left join ledger_lines l on l.account_id = a.id and l.date between $2 and $3 and ($4::uuid is null or l.department_id = $4)
+     where a.org_id = $1 and a.type in ('income','expense') group by a.id order by a.code`, [ctx.org.id, from, to, departmentId ?? null]);
+}
+
+export interface Statement { rows: { line: FsLine; label: string; amount: number; accounts: { id: string; code: string; name: string; amount: number }[] }[]; turnover: number; gross: number; operating: number; beforeTax: number; afterTax: number }
+/** Profit and loss. Amounts are signed by their effect on profit: income positive, costs negative. */
+export function profitAndLoss(acts: (Account & { amount: number })[]): Statement {
+  const rows = (Object.keys(FS) as FsLine[]).filter((k) => FS[k].side === 'pl').map((line) => {
+    const as = acts.filter((a) => a.fs_line === line && a.amount !== 0).map((a) => ({ id: a.id, code: a.code, name: a.name, amount: a.type === 'income' ? a.amount : -a.amount }));
+    return { line, label: FS[line].label, amount: sum(as, (a) => a.amount), accounts: as };
+  });
+  const v = (l: FsLine) => rows.find((r) => r.line === l)!.amount;
+  const turnover = v('turnover'), gross = turnover + v('cost_of_sales');
+  const operating = gross + v('other_income') + v('staff_costs') + v('premises') + v('it') + v('admin') + v('depreciation');
+  return { rows, turnover, gross, operating, beforeTax: operating, afterTax: operating + v('tax') };
+}
+export interface BalanceSheet { rows: { line: FsLine; label: string; amount: number; accounts: { id: string; code: string; name: string; amount: number }[] }[]; netAssets: number; equity: number; profit: number; balances: boolean }
+export async function balanceSheet(ctx: Ctx, at: Day): Promise<BalanceSheet> {
+  const tb = await trialBalance(ctx, at);
+  const profit = -sum(tb.filter((a) => a.type === 'income' || a.type === 'expense'), (a) => a.balance);
+  const rows = (Object.keys(FS) as FsLine[]).filter((k) => FS[k].side === 'bs').map((line) => {
+    const sign = line === 'equity' ? -1 : 1;
+    const as = tb.filter((a) => a.fs_line === line && a.balance !== 0).map((a) => ({ id: a.id, code: a.code, name: a.name, amount: sign * a.balance }));
+    if (line === 'equity') as.push({ id: '', code: '', name: 'Profit for the year to date', amount: profit });
+    return { line, label: FS[line].label, amount: sum(as, (a) => a.amount), accounts: as };
+  });
+  const equity = rows.find((r) => r.line === 'equity')!.amount;
+  const netAssets = sum(rows.filter((r) => r.line !== 'equity'), (r) => r.amount);
+  return { rows, netAssets, equity, profit, balances: netAssets === equity };
+}
+
+export function yearOf(ctx: Ctx, d: Day) {
+  const m = ctx.org.year_start_month, fy = fyOf(d, m), start = fyStart(fy, m);
+  return { fy, start, end: addDays(addMonths(start, 12), -1), label: fyLabel(fy, m) };
+}

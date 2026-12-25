@@ -1,0 +1,68 @@
+import { Ctx, UserError, asSystem, inTx, need } from '../context';
+import { audit, automated, finishTasks, nextNumber, one, raiseTask } from '../core';
+import { addDays, Day, daysBetween, isDay, showDate } from '@/lib/dates';
+import { money, mulDiv } from '@/lib/money';
+
+export interface Contract { id: string; number: string; title: string; supplier_id: string; supplier?: string; owner_id: string | null; owner?: string; department_id: string | null; start_date: Day; end_date: Day; notice_days: number; auto_renews: boolean; annual_value: number; licences_bought: number | null; licences_used: number | null; usage_checked_on: Day | null; decision: 'undecided' | 'renew' | 'renegotiate' | 'end'; decision_note: string | null; notes: string | null }
+export const noticeBy = (c: Pick<Contract, 'end_date' | 'notice_days'>): Day => addDays(c.end_date, -c.notice_days);
+/** What is being paid each year for licences nobody uses, at the average price per licence. */
+export const unusedCost = (c: Pick<Contract, 'licences_bought' | 'licences_used' | 'annual_value'>): number =>
+  c.licences_bought && c.licences_used !== null && c.licences_used < c.licences_bought ? mulDiv(c.annual_value, c.licences_bought - c.licences_used, c.licences_bought) : 0;
+
+export const contracts = (ctx: Ctx): Promise<Contract[]> => ctx.db.q<Contract>('select c.*, s.name as supplier, u.name as owner from contracts c join suppliers s on s.id = c.supplier_id left join users u on u.id = c.owner_id where c.org_id = $1 order by c.end_date - c.notice_days', [ctx.org.id]);
+
+export interface ContractIn { title: string; supplierId: string; ownerId?: string | null; departmentId?: string | null; start: Day; end: Day; noticeDays: number; autoRenews: boolean; annualValue: number; bought?: number | null; used?: number | null; notes?: string }
+export async function saveContract(ctx: Ctx, k: ContractIn, id?: string): Promise<string> {
+  need(ctx, 'contracts.edit');
+  if (!k.title.trim()) throw new UserError('Give the contract a title.');
+  if (!isDay(k.start) || !isDay(k.end) || k.end <= k.start) throw new UserError('The end date must be after the start date.');
+  if (!Number.isInteger(k.noticeDays) || k.noticeDays < 0 || k.noticeDays > 730) throw new UserError('Notice must be between 0 and 730 days.');
+  if (!(k.annualValue >= 0)) throw new UserError('Enter the cost per year.');
+  if (k.used != null && k.bought == null) throw new UserError('Enter how many licences you pay for as well as how many are used.');
+  return inTx(ctx, async (c) => {
+    await one(c, 'select id from suppliers where org_id = $1 and id = $2', [c.org.id, k.supplierId], 'Choose a supplier.');
+    const v = [k.title.trim(), k.supplierId, k.ownerId || null, k.departmentId || null, k.start, k.end, k.noticeDays, k.autoRenews, k.annualValue, k.bought ?? null, k.used ?? null, k.used != null ? c.today : null, k.notes || null];
+    if (id) {
+      const old = await one<Contract>(c, 'select * from contracts where org_id = $1 and id = $2 for update', [c.org.id, id]);
+      // New dates mean a new term, so an old renewal decision no longer applies.
+      const renewed = old.end_date !== k.end;
+      await c.db.q(`update contracts set title=$2, supplier_id=$3, owner_id=$4, department_id=$5, start_date=$6, end_date=$7, notice_days=$8, auto_renews=$9, annual_value=$10, licences_bought=$11, licences_used=$12, usage_checked_on=$13, notes=$14${renewed ? ", decision='undecided', decision_note=null, decided_by=null" : ''} where id = $1`, [id, ...v]);
+      await audit(c, 'contract', id, 'updated', `${old.number} updated${renewed ? `, now ending ${showDate(k.end)}` : ''}`);
+      if (renewed) await finishTasks(c, 'contract_decision', id, 'cancelled');
+      return id;
+    }
+    const number = await nextNumber(c, 'contract');
+    const [r] = await c.db.q('insert into contracts (org_id, number, title, supplier_id, owner_id, department_id, start_date, end_date, notice_days, auto_renews, annual_value, licences_bought, licences_used, usage_checked_on, notes) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) returning id', [c.org.id, number, ...v]);
+    await audit(c, 'contract', r.id, 'created', `${number} added: ${k.title}`);
+    return r.id as string;
+  });
+}
+
+export async function decideContract(ctx: Ctx, id: string, decision: Contract['decision'], note: string): Promise<void> {
+  need(ctx, 'contracts.edit');
+  if (!['renew', 'renegotiate', 'end'].includes(decision)) throw new UserError('Choose what should happen to this contract.');
+  if (!note.trim()) throw new UserError('Record the reason for the decision.');
+  await inTx(ctx, async (c) => {
+    const k = await one<Contract>(c, 'select * from contracts where org_id = $1 and id = $2 for update', [c.org.id, id]);
+    await c.db.q('update contracts set decision = $2, decision_note = $3, decided_by = $4 where id = $1', [id, decision, note, c.userId]);
+    await finishTasks(c, 'contract_decision', id);
+    const words = { renew: 'renew', renegotiate: 'renegotiate', end: 'end' }[decision as 'renew'];
+    await audit(c, 'contract', id, 'decided', `${k.number}: decided to ${words} it. ${note}`);
+    if (decision !== 'renew' && noticeBy(k) >= c.today) await raiseTask(asSystem(c), { kind: 'serve_notice', title: `${decision === 'end' ? 'Give notice on' : 'Open negotiations on'} ${k.title}`, detail: `${k.auto_renews ? 'It renews by itself if nobody acts. ' : ''}The last day to give notice is ${showDate(noticeBy(k))}.`, entity: 'contract', entityId: id, assignee: k.owner_id, role: 'finance_manager', due: noticeBy(k), high: true });
+  });
+}
+
+/** Raised early enough to act: 60 days before the last day for notice. */
+export async function raiseNotices(ctx: Ctx, ahead = 60): Promise<number> {
+  const rows = await ctx.db.q<Contract>("select c.*, s.name as supplier from contracts c join suppliers s on s.id = c.supplier_id where c.org_id = $1 and c.decision = 'undecided' and c.end_date >= $2 and c.end_date - c.notice_days <= $3 and not exists (select 1 from tasks t where t.org_id = c.org_id and t.kind = 'contract_decision' and t.entity_id = c.id and t.status = 'open')", [ctx.org.id, ctx.today, addDays(ctx.today, ahead)]);
+  for (const k of rows) {
+    const by = noticeBy(k), left = daysBetween(ctx.today, by), waste = unusedCost(k);
+    await raiseTask(ctx, {
+      kind: 'contract_decision', title: `Decide on ${k.title} before ${showDate(by)}`, entity: 'contract', entityId: k.id, assignee: k.owner_id, role: 'finance_manager', due: by > ctx.today ? by : ctx.today, high: left <= 14,
+      detail: `${money(k.annual_value, { round: true })} a year with ${k.supplier}. ${left < 0 ? 'The notice date has passed.' : `Notice must be given within ${left} day${left === 1 ? '' : 's'}.`}${k.auto_renews ? ' It renews by itself.' : ''}${waste ? ` ${k.licences_bought! - k.licences_used!} of ${k.licences_bought} licences are unused, worth ${money(waste, { round: true })} a year.` : ''}`,
+    });
+    await audit(ctx, 'contract', k.id, 'notice_raised', `${k.number}: decision needed before ${showDate(by)}`);
+    await automated(ctx, 'notice_alert', 'contract', k.id);
+  }
+  return rows.length;
+}

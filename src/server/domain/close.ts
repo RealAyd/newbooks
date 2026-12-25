@@ -1,0 +1,124 @@
+import { Ctx, UserError, asSystem, inTx, need } from '../context';
+import { audit, maybe, one } from '../core';
+import { balanceOf, control, post, reverse, Period, balanceSheet, periodFor } from './ledger';
+import { bankAccounts, reconcile } from './banking';
+import { depreciationDue } from './assets';
+import { openPurchases, openSales } from './receivables';
+import { addDays, addMonths, Day, showDate } from '@/lib/dates';
+import { lineTotal, money, sum } from '@/lib/money';
+
+export interface Check { key: string; title: string; state: 'done' | 'todo' | 'note'; detail: string; href?: string; action?: 'depreciation' | 'accruals' }
+
+/** Goods received and not invoiced, line by line. It must always equal the accrual account. */
+export async function grniSchedule(ctx: Ctx) {
+  const rows = await ctx.db.q<any>("select p.*, s.name as supplier from po_line_position p join suppliers s on s.id = p.supplier_id where p.org_id = $1 and p.received <> p.invoiced order by p.po_number, p.line_no", [ctx.org.id]);
+  return rows.map((r) => ({ ...r, value: lineTotal(r.received, r.unit_price) - lineTotal(r.invoiced, r.unit_price) })) as (typeof rows[number] & { value: number })[];
+}
+export async function controlChecks(ctx: Ctx, at: Day): Promise<{ name: string; ledger: number; detail: number; difference: number; href: string }[]> {
+  const bal = async (c: string, d: Day | null) => (await ctx.db.q<{ b: number }>('select coalesce(sum(amount),0) as b from ledger_lines where org_id = $1 and control = $2 and ($3::date is null or date <= $3)', [ctx.org.id, c, d]))[0].b;
+  const ap = -(await bal('ap', at)), apl = sum(await openPurchases(ctx, at), (i) => i.outstanding);
+  const ar = await bal('ar', at), arl = sum(await openSales(ctx, at), (i) => i.outstanding);
+  // Quantities are held as they stand now, so this one is compared across the whole ledger.
+  const gr = -(await bal('grni', null)), grl = sum(await grniSchedule(ctx), (g) => g.value);
+  return [
+    { name: 'Trade creditors', ledger: ap, detail: apl, difference: ap - apl, href: '/reports/aged-creditors' },
+    { name: 'Trade debtors', ledger: ar, detail: arl, difference: ar - arl, href: '/reports/aged-debtors' },
+    { name: 'Goods received not invoiced', ledger: gr, detail: grl, difference: gr - grl, href: '/reports/grni' },
+  ];
+}
+
+export interface Accrual { key: string; why: string; description: string; accountId: string; account: string; departmentId: string | null; supplierId: string; supplier: string; amount: number }
+/** Costs that belong to the month but have no entry yet: unposted invoices, and suppliers who billed every one of the last three months. */
+export async function suggestAccruals(ctx: Ctx, p: Period): Promise<Accrual[]> {
+  const out: Accrual[] = [];
+  const done = new Set((await ctx.db.q<{ description: string }>("select l.description from ledger_lines l where l.org_id = $1 and l.source = 'accrual' and l.date = $2 and l.debit > 0", [ctx.org.id, p.end_date])).map((r) => r.description));
+  const unposted = await ctx.db.q<any>("select l.id, l.description, l.net, l.account_id, l.department_id, a.code, a.name, i.supplier_ref, i.supplier_id, s.name as supplier, i.status from ap_invoice_lines l join ap_invoices i on i.id = l.invoice_id join accounts a on a.id = l.account_id join suppliers s on s.id = i.supplier_id where l.org_id = $1 and i.kind = 'invoice' and i.po_id is null and i.status in ('captured','on_hold','approval') and i.invoice_date between $2 and $3 and a.type = 'expense' and l.net > 0", [ctx.org.id, p.start_date, p.end_date]);
+  for (const u of unposted) out.push({ key: `inv:${u.id}`, why: `Invoice ${u.supplier_ref} has arrived and is waiting for approval`, description: `${u.supplier} ${u.supplier_ref}: ${u.description}`, accountId: u.account_id, account: `${u.code} ${u.name}`, departmentId: u.department_id, supplierId: u.supplier_id, supplier: u.supplier, amount: u.net });
+  const months = [1, 2, 3].map((n) => addMonths(p.start_date, -n));
+  const regular = await ctx.db.q<any>(
+    `select l.supplier_id, s.name as supplier, l.account_id, l.account_code as code, l.account_name as name, l.department_id, count(distinct l.period_id) as months, sum(l.amount) as total
+     from ledger_lines l join suppliers s on s.id = l.supplier_id where l.org_id = $1 and l.source in ('ap_invoice','ap_credit') and l.account_type = 'expense' and l.date >= $2 and l.date < $3
+     group by l.supplier_id, s.name, l.account_id, l.account_code, l.account_name, l.department_id having count(distinct l.period_id) = 3 and sum(l.amount) > 0`, [ctx.org.id, months[2], p.start_date]);
+  for (const r of regular) {
+    const now = await maybe(ctx, "select 1 from ledger_lines where org_id = $1 and supplier_id = $2 and account_id = $3 and department_id is not distinct from $4 and date between $5 and $6 and source in ('ap_invoice','ap_credit') limit 1", [ctx.org.id, r.supplier_id, r.account_id, r.department_id, p.start_date, p.end_date]);
+    if (now || unposted.some((u) => u.supplier_id === r.supplier_id && u.account_id === r.account_id)) continue;
+    out.push({ key: `reg:${r.supplier_id}:${r.account_id}:${r.department_id ?? ''}`, why: 'Billed in each of the last three months and nothing has arrived for this one. The amount is their average.', description: `${r.supplier}: ${r.name} for ${p.name}`, accountId: r.account_id, account: `${r.code} ${r.name}`, departmentId: r.department_id, supplierId: r.supplier_id, supplier: r.supplier, amount: Math.round(r.total / 3) });
+  }
+  return out.filter((a) => !done.has(a.description));
+}
+
+/** Posts the accrual on the last day of the month and its reversal on the first day of the next. */
+export async function postAccrual(ctx: Ctx, periodId: string, key: string, amount?: number): Promise<string> {
+  need(ctx, 'journal.draft');
+  return inTx(ctx, async (c) => {
+    const p = await one<Period>(c, 'select * from periods where org_id = $1 and id = $2', [c.org.id, periodId]);
+    const s = (await suggestAccruals(c, p)).find((x) => x.key === key);
+    if (!s) throw new UserError('That accrual is no longer needed. It may already have been posted.');
+    const value = amount ?? s.amount;
+    if (!(value > 0)) throw new UserError('Enter an amount to accrue.');
+    const acc = await control(c, 'accruals');
+    const j = await post(c, { date: p.end_date, description: `Accrual: ${s.description}`, source: 'accrual', lines: [{ accountId: s.accountId, debit: value, departmentId: s.departmentId, supplierId: s.supplierId, description: s.description }, { accountId: acc.id, credit: value, supplierId: s.supplierId, description: s.description }] });
+    const next = await periodFor(c, addDays(p.end_date, 1));
+    await reverse(asSystem(c), j.id, next.start_date, 'the accrual ends with the month');
+    await audit(c, 'period', p.id, 'accrued', `${money(value)} accrued for ${s.description}. It reverses on ${showDate(next.start_date)}.`);
+    return j.number;
+  });
+}
+
+export async function closeChecks(ctx: Ctx, p: Period): Promise<Check[]> {
+  const out: Check[] = [];
+  const at = p.end_date;
+  const earlier = await maybe<{ name: string }>(ctx, "select name from periods where org_id = $1 and status = 'open' and end_date < $2 and exists (select 1 from journals j where j.period_id = periods.id and j.status = 'posted') order by start_date limit 1", [ctx.org.id, p.start_date]);
+  out.push({ key: 'order', title: 'Earlier months are closed', state: earlier ? 'todo' : 'done', detail: earlier ? `${earlier.name} is still open. Close it first.` : 'Nothing earlier is open.', href: '/close' });
+  const jn = await ctx.db.q<{ number: string }>("select number from journals where org_id = $1 and period_id = $2 and status in ('draft','pending')", [ctx.org.id, p.id]);
+  out.push({ key: 'journals', title: 'Journals are approved', state: jn.length ? 'todo' : 'done', detail: jn.length ? `${jn.map((j) => j.number).join(', ')} ${jn.length === 1 ? 'is' : 'are'} waiting for approval.` : 'No journals are waiting.', href: '/ledger/journals' });
+  for (const b of await bankAccounts(ctx)) {
+    const r = await reconcile(ctx, b.id, at);
+    const lines = r.notInLedger.length;
+    const bad = r.difference !== 0;
+    // An account with no movement in its statement or ledger has nothing to reconcile.
+    const idle = !r.lastLine && r.ledger === r.statement;
+    const stale = !idle && (!r.lastLine || r.lastLine < p.start_date) && r.notAtBank.length > 0;
+    out.push({ key: `bank:${b.id}`, title: `${b.name} is reconciled`, state: bad || lines || stale ? 'todo' : 'done', href: `/banking?account=${b.id}`,
+      detail: bad ? `There is an unexplained difference of ${money(Math.abs(r.difference))}.` : lines ? `${lines} statement line${lines === 1 ? '' : 's'} still to match.` : stale ? 'No statement has been imported for this month.' : r.notAtBank.length ? `Agreed. ${r.notAtBank.length} entr${r.notAtBank.length === 1 ? 'y has' : 'ies have'} not reached the bank yet, ${money(sum(r.notAtBank, (x) => x.amount))} in total.` : `Agreed at ${money(r.statement)}.` });
+  }
+  for (const c of await controlChecks(ctx, at)) out.push({ key: `control:${c.name}`, title: `${c.name} agrees to its detail`, state: c.difference ? 'todo' : 'done', detail: c.difference ? `The ledger says ${money(c.ledger)} and the detail adds up to ${money(c.detail)}.` : `Both are ${money(c.ledger)}.`, href: c.href });
+  const sus = await control(ctx, 'suspense'), held = await balanceOf(ctx, sus.id, at);
+  out.push({ key: 'suspense', title: 'Suspense is clear', state: held ? 'todo' : 'done', detail: held ? `${money(Math.abs(held))} is in suspense and needs its proper account.` : 'Nothing is in suspense.', href: `/ledger/accounts/${sus.id}` });
+  const dep = await depreciationDue(ctx, p);
+  out.push({ key: 'depreciation', title: 'Depreciation is posted', state: dep.length ? 'todo' : 'done', detail: dep.length ? `${money(sum(dep, (d) => d.amount))} to post on ${dep.length} asset${dep.length === 1 ? '' : 's'}.` : 'Nothing left to post.', href: '/assets', action: dep.length ? 'depreciation' : undefined });
+  const acc = await suggestAccruals(ctx, p);
+  out.push({ key: 'accruals', title: 'Missing costs are accrued', state: acc.length ? 'note' : 'done', detail: acc.length ? `${acc.length} cost${acc.length === 1 ? '' : 's'} may be missing, about ${money(sum(acc, (a) => a.amount))}.` : 'No missing costs were found.', action: acc.length ? 'accruals' : undefined });
+  const wait = await ctx.db.q<{ n: number }>("select count(*) as n from tasks where org_id = $1 and kind = 'confirm_receipt' and status = 'open' and due_on <= $2", [ctx.org.id, at]);
+  out.push({ key: 'receipts', title: 'Deliveries are confirmed', state: wait[0].n ? 'note' : 'done', detail: wait[0].n ? `${wait[0].n} deliver${wait[0].n === 1 ? 'y was' : 'ies were'} due by month end and ${wait[0].n === 1 ? 'has' : 'have'} not been confirmed. Reminders are going out.` : 'Nothing due by month end is unconfirmed.', href: '/work' });
+  const bs = await balanceSheet(ctx, at);
+  out.push({ key: 'balance', title: 'The balance sheet balances', state: bs.balances ? 'done' : 'todo', detail: `Net assets ${money(bs.netAssets)}, capital and reserves ${money(bs.equity)}.`, href: '/reports/balance-sheet' });
+  return out;
+}
+
+export async function closePeriod(ctx: Ctx, periodId: string): Promise<void> {
+  need(ctx, 'period.close');
+  await inTx(ctx, async (c) => {
+    const p = await one<Period>(c, 'select * from periods where org_id = $1 and id = $2 for update', [c.org.id, periodId]);
+    if (p.status === 'closed') throw new UserError(`${p.name} is already closed.`);
+    if (p.end_date >= c.today) throw new UserError(`${p.name} hasn't finished yet.`);
+    const todo = (await closeChecks(c, p)).filter((k) => k.state === 'todo');
+    if (todo.length) throw new UserError(`${todo.length === 1 ? 'One check needs' : `${todo.length} checks need`} attention first: ${todo.map((t) => t.title.toLowerCase()).join(', ')}.`);
+    await c.db.q("update periods set status = 'closed', closed_at = nb_now(), closed_by = $2 where id = $1", [p.id, c.userId]);
+    // Months before the first transaction hold nothing, so they close with it.
+    await c.db.q("update periods set status = 'closed', closed_at = nb_now(), closed_by = $3 where org_id = $1 and status = 'open' and end_date < $2", [c.org.id, p.start_date, c.userId]);
+    await audit(c, 'period', p.id, 'closed', `${p.name} closed`);
+  });
+}
+export async function reopenPeriod(ctx: Ctx, periodId: string, reason: string): Promise<void> {
+  need(ctx, 'period.close');
+  if (!reason.trim()) throw new UserError('Say why the month needs to be reopened.');
+  await inTx(ctx, async (c) => {
+    const p = await one<Period>(c, 'select * from periods where org_id = $1 and id = $2 for update', [c.org.id, periodId]);
+    if (p.status !== 'closed') throw new UserError(`${p.name} is already open.`);
+    const later = await maybe<{ name: string }>(c, "select name from periods where org_id = $1 and status = 'closed' and start_date > $2 order by start_date desc limit 1", [c.org.id, p.end_date]);
+    if (later) throw new UserError(`Reopen ${later.name} first. Months are reopened in reverse order.`);
+    await c.db.q("update periods set status = 'open', closed_at = null, closed_by = null where id = $1", [p.id]);
+    await audit(c, 'period', p.id, 'reopened', `${p.name} reopened: ${reason}`);
+  });
+}

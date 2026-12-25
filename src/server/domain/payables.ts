@@ -1,0 +1,646 @@
+import { Ctx, UserError, asSystem, inTx, need, allowed } from '../context';
+import { audit, automated, finishTasks, maybe, nextNumber, one, raiseTask, sendMessage } from '../core';
+import { control, post, postingDate, Line } from './ledger';
+import { similarity, suggestAccount } from './coding';
+import { isTaxCode, vatOn } from './tax-codes';
+import { askReceiver } from './purchasing';
+import { addDays, Day, isDay, relative, showDate } from '@/lib/dates';
+import { lineTotal, money, qtyText, sum } from '@/lib/money';
+
+export interface InvoiceLineIn { description: string; qty: number; unitPrice: number; net?: number; vat?: number; taxCode: string; accountId?: string | null; departmentId?: string | null; fundId?: string | null }
+export interface InvoiceIn {
+  kind?: 'invoice' | 'credit_note'; supplierId: string; supplierRef: string; invoiceDate: Day; dueDate?: Day | null;
+  poNumber?: string | null; creditsRef?: string | null; departmentId?: string | null;
+  lines: InvoiceLineIn[]; vat?: number | null; gross?: number | null; source?: 'manual' | 'upload' | 'email' | 'import'; extraction?: object; documentId?: string | null;
+}
+export interface ApInvoice {
+  id: string; number: string; kind: 'invoice' | 'credit_note'; supplier_id: string; supplier_ref: string; invoice_date: Day; due_date: Day; received_date: Day;
+  net: number; vat: number; gross: number; paid: number; status: 'captured' | 'on_hold' | 'approval' | 'posted' | 'paid' | 'rejected'; hold_reason: string | null; disputed: boolean;
+  po_id: string | null; credits_invoice_id: string | null; department_id: string | null; journal_id: string | null; override_reason: string | null; extraction: any;
+}
+
+const getInvoice = (ctx: Ctx, id: string, lock = false): Promise<ApInvoice> => one<ApInvoice>(ctx, `select * from ap_invoices where org_id = $1 and id = $2${lock ? ' for update' : ''}`, [ctx.org.id, id], 'That invoice was not found.');
+const plural = (n: number, w: string) => `${qtyText(n)} ${w}${n === 1 ? '' : 's'}`;
+
+/** Registers an invoice or credit note, links it to its order, and runs the match. */
+export async function captureInvoice(ctx: Ctx, i: InvoiceIn): Promise<{ id: string; number: string; status: string }> {
+  need(ctx, 'ap.process');
+  const kind = i.kind ?? 'invoice';
+  const what = kind === 'invoice' ? 'invoice' : 'credit note';
+  if (!i.supplierRef.trim()) throw new UserError(`Enter the supplier's ${what} number.`);
+  if (!isDay(i.invoiceDate)) throw new UserError(`Enter the ${what} date.`);
+  if (i.invoiceDate > addDays(ctx.today, 31)) throw new UserError(`${showDate(i.invoiceDate)} is more than a month away. Check the ${what} date.`);
+  if (i.dueDate && !isDay(i.dueDate)) throw new UserError('Enter a valid due date.');
+  if (!i.lines.length) throw new UserError('Add at least one line.');
+  return inTx(ctx, async (c) => {
+    const s = await one(c, 'select * from suppliers where org_id = $1 and id = $2', [c.org.id, i.supplierId], 'Choose a supplier.');
+    const dup = await maybe<{ number: string }>(c, "select number from ap_invoices where org_id = $1 and supplier_id = $2 and kind = $3 and status <> 'rejected' and upper(regexp_replace(supplier_ref, '[^A-Za-z0-9]', '', 'g')) = upper(regexp_replace($4, '[^A-Za-z0-9]', '', 'g'))", [c.org.id, i.supplierId, kind, i.supplierRef]);
+    if (dup) throw new UserError(`${s.name} ${what} ${i.supplierRef} is already recorded as ${dup.number}. It has not been entered again.`);
+
+    const credits = i.creditsRef ? await maybe<ApInvoice>(c, "select * from ap_invoices where org_id = $1 and supplier_id = $2 and kind = 'invoice' and status <> 'rejected' and upper(regexp_replace(supplier_ref, '[^A-Za-z0-9]', '', 'g')) = upper(regexp_replace($3, '[^A-Za-z0-9]', '', 'g'))", [c.org.id, i.supplierId, i.creditsRef]) : null;
+    if (i.creditsRef && !credits) throw new UserError(`No invoice ${i.creditsRef} is recorded for ${s.name}.`);
+
+    const lines = i.lines.map((l) => {
+      if (!l.description.trim()) throw new UserError('Every line needs a description.');
+      if (!(l.qty > 0)) throw new UserError(`Enter a quantity for ${l.description}.`);
+      if (!isTaxCode(l.taxCode)) throw new UserError(`Choose a VAT rate for ${l.description}.`);
+      const net = l.net ?? lineTotal(l.qty, l.unitPrice);
+      if (Math.abs(net - lineTotal(l.qty, l.unitPrice)) > 1) throw new UserError(`${l.description}: ${qtyText(l.qty)} at ${money(l.unitPrice)} is ${money(lineTotal(l.qty, l.unitPrice))}, but the line says ${money(net)}.`);
+      return { ...l, net, vat: l.vat ?? vatOn(net, l.taxCode) };
+    });
+    const net = sum(lines, (l) => l.net);
+    let vat = sum(lines, (l) => l.vat);
+    if (i.vat !== null && i.vat !== undefined && i.vat !== vat) {
+      // Suppliers may round VAT on the total rather than by line. Allow a penny a line and carry it on the largest line.
+      if (Math.abs(i.vat - vat) > Math.max(1, lines.length)) throw new UserError(`VAT on the lines comes to ${money(vat)}, but the ${what} says ${money(i.vat)}. Check the VAT rates.`);
+      const big = lines.filter((l) => l.vat > 0).sort((a, b) => b.net - a.net)[0] ?? lines[0];
+      big.vat += i.vat - vat; vat = i.vat;
+    }
+    const gross = net + vat;
+    if (i.gross !== null && i.gross !== undefined && i.gross !== gross) throw new UserError(`The lines and VAT add up to ${money(gross)}, but the ${what} total is ${money(i.gross)}. Check the amounts.`);
+    if (gross <= 0) throw new UserError(`The ${what} total must be more than zero.`);
+
+    let po = i.poNumber ? await maybe(c, 'select * from purchase_orders where org_id = $1 and upper(number) = upper($2)', [c.org.id, i.poNumber.trim()]) : null;
+    if (i.poNumber && !po) throw new UserError(`There is no purchase order ${i.poNumber}.`);
+    if (po && po.supplier_id !== i.supplierId) throw new UserError(`${po.number} was raised to a different supplier.`);
+    const heldCredit = credits && ['captured', 'on_hold'].includes(credits.status);
+    if (!po && heldCredit && credits.po_id) po = await maybe(c, 'select * from purchase_orders where org_id = $1 and id = $2', [c.org.id, credits.po_id]);
+    let inferred = false;
+    if (!po && kind === 'invoice') { po = await inferOrder(c, i.supplierId, lines); inferred = !!po; }
+    // A credit against an invoice that is already in the ledger adjusts cost. It does not reopen the order.
+    const linkLines = !!po && (kind === 'invoice' || !!heldCredit);
+
+    const number = await nextNumber(c, 'ap');
+    const due = kind === 'credit_note' ? i.invoiceDate : i.dueDate ?? addDays(i.invoiceDate, s.terms_days);
+    const department = po?.department_id ?? (i.departmentId || null) ?? credits?.department_id ?? (await usualDepartment(c, i.supplierId, i.invoiceDate));
+    const [row] = await c.db.q(
+      `insert into ap_invoices (org_id, number, kind, supplier_id, supplier_ref, invoice_date, due_date, received_date, net, vat, gross, po_id, credits_invoice_id, department_id, source, extraction)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) returning id`,
+      [c.org.id, number, kind, i.supplierId, i.supplierRef.trim(), i.invoiceDate, due, c.today, net, vat, gross, po?.id ?? null, credits?.id ?? null, department, i.source ?? 'manual', JSON.stringify(i.extraction ?? {})]);
+
+    const position = po && linkLines ? await c.db.q('select * from po_line_position where org_id = $1 and po_id = $2 order by line_no', [c.org.id, po.id]) : [];
+    const pairs = pairLines(lines, position);
+    const original = credits && !linkLines ? (await c.db.q('select description, unit_price, qty, account_id, department_id, fund_id from ap_invoice_lines where invoice_id = $1 order by line_no', [credits.id])).map((l) => ({ ...l, invoiced: 0 })) : [];
+    const originals = pairLines(lines, original);
+    const sys = asSystem(c);
+    const usual = po || credits ? null : await usualFund(c, i.supplierId);
+    let n = 0;
+    for (const [idx, l] of lines.entries()) {
+      const p = pairs[idx], o = originals[idx];
+      const known = p?.account_id ?? l.accountId ?? o?.account_id;
+      // An unordered item on an order still has to be recorded, so it borrows the order's account until someone decides.
+      const accountId = known ?? (await suggestAccount(c, l.description, i.supplierId))?.accountId ?? (linkLines ? position[0]?.account_id : undefined);
+      if (!accountId) throw new UserError(`Choose an account for ${l.description}.`);
+      await c.db.q('insert into ap_invoice_lines (org_id, invoice_id, line_no, description, qty, unit_price, net, vat, tax_code, account_id, department_id, fund_id, po_line_id) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)',
+        [c.org.id, row.id, ++n, l.description.trim(), l.qty, l.unitPrice, l.net, l.vat, l.taxCode, accountId, l.departmentId ?? o?.department_id ?? department, l.fundId ?? p?.fund_id ?? o?.fund_id ?? usual, p?.po_line_id ?? null]);
+    }
+    if (i.documentId) await c.db.q("insert into document_links (org_id, document_id, entity_type, entity_id) values ($1,$2,'ap_invoice',$3) on conflict do nothing", [c.org.id, i.documentId, row.id]);
+    await audit(c, 'ap_invoice', row.id, 'captured', `${s.name} ${what} ${i.supplierRef} recorded as ${number}, ${money(gross)}`, { source: i.source ?? 'manual' });
+    if (i.source === 'upload' || i.source === 'email') await automated(sys, 'invoice_read', 'ap_invoice', row.id);
+    if (inferred) await audit(sys, 'ap_invoice', row.id, 'linked', `No order number was given. The items and prices match ${po!.number}, so it was linked to that order.`);
+
+    if (kind === 'credit_note' && heldCredit) {
+      const status = await evaluate(sys, credits!.id);
+      const mine = await getInvoice(c, row.id);
+      if (mine.status === 'captured') await hold(sys, mine, `Waiting for invoice ${credits!.supplier_ref}, which is ${status === 'on_hold' ? 'still on hold' : status}.`);
+    } else await evaluate(sys, row.id);
+    return { id: row.id, number, status: (await getInvoice(c, row.id)).status };
+  });
+}
+
+/** The department on the supplier's contract, or the one its last invoices all went to. */
+async function usualDepartment(ctx: Ctx, supplierId: string, date: Day): Promise<string | null> {
+  const k = await maybe<{ department_id: string }>(ctx, 'select department_id from contracts where org_id = $1 and supplier_id = $2 and department_id is not null and $3::date between start_date and end_date order by start_date desc limit 1', [ctx.org.id, supplierId, date]);
+  if (k) return k.department_id;
+  const last = await ctx.db.q<{ department_id: string | null }>("select department_id from ap_invoices where org_id = $1 and supplier_id = $2 and po_id is null and status in ('posted','paid') and not opening order by invoice_date desc, number desc limit 3", [ctx.org.id, supplierId]);
+  return last.length && last.every((l) => l.department_id === last[0].department_id) ? last[0].department_id : null;
+}
+
+/** The fund this supplier's recent bills were all charged to. If they differ, someone has to choose. */
+async function usualFund(ctx: Ctx, supplierId: string): Promise<string | null> {
+  const last = await ctx.db.q<{ fund_id: string | null }>("select distinct l.fund_id from ap_invoice_lines l where l.org_id = $1 and l.invoice_id in (select id from ap_invoices where org_id = $1 and supplier_id = $2 and po_id is null and status in ('posted','paid') and not opening order by invoice_date desc, number desc limit 3)", [ctx.org.id, supplierId]);
+  return last.length === 1 ? last[0].fund_id : null;
+}
+
+/** Corrects the coding of anything not bought on an order, before it reaches the ledger. A new department sends the approval to that budget holder. */
+export async function recodeInvoice(ctx: Ctx, id: string, lines: { id: string; accountId: string; departmentId?: string | null; fundId?: string | null }[]): Promise<void> {
+  await inTx(ctx, async (c) => {
+    const inv = await getInvoice(c, id, true);
+    const t = await maybe(c, "select assignee_id from tasks where org_id = $1 and kind = 'approve_invoice' and entity_id = $2 and status = 'open'", [c.org.id, id]);
+    if (!(t && t.assignee_id === c.userId)) need(c, 'ap.process');
+    if (!['captured', 'on_hold', 'approval'].includes(inv.status)) throw new UserError(`${inv.number} is ${inv.status === 'rejected' ? 'rejected' : 'already in the ledger'}. ${inv.status === 'rejected' ? '' : 'Use a journal to move the cost.'}`.trim());
+    const said: string[] = [];
+    for (const l of lines) {
+      const old = await one(c, 'select l.*, a.code from ap_invoice_lines l join accounts a on a.id = l.account_id where l.org_id = $1 and l.invoice_id = $2 and l.id = $3', [c.org.id, id, l.id]);
+      if (old.po_line_id) throw new UserError(`${old.description} was bought on an order, so it keeps the order's coding.`);
+      const a = await one(c, 'select id, code, name, control from accounts where org_id = $1 and id = $2 and active', [c.org.id, l.accountId], `Choose an account for ${old.description}.`);
+      if (['ap', 'ar', 'grni', 'bank', 'vat_in', 'vat_out'].includes(a.control)) throw new UserError(`${a.code} ${a.name} is kept up to date by NewBooks. Choose a cost or asset account.`);
+      if (old.account_id === a.id && old.department_id === (l.departmentId || null) && old.fund_id === (l.fundId || null)) continue;
+      await c.db.q('update ap_invoice_lines set account_id = $2, department_id = $3, fund_id = $4 where id = $1', [l.id, a.id, l.departmentId || null, l.fundId || null]);
+      said.push(`${old.description} to ${a.code} ${a.name}`);
+    }
+    if (!said.length) return;
+    await audit(c, 'ap_invoice', id, 'recoded', `${inv.number}: ${said.join('; ')}`);
+    const now = await c.db.q('select department_id, sum(net) as net from ap_invoice_lines where invoice_id = $1 group by department_id order by net desc', [id]);
+    if (!inv.po_id && now[0].department_id !== inv.department_id) {
+      await c.db.q('update ap_invoices set department_id = $2 where id = $1', [id, now[0].department_id]);
+      if (inv.status === 'approval') await route(asSystem(c), await getInvoice(c, id), await c.db.q('select * from ap_invoice_lines where invoice_id = $1 order by line_no', [id]));
+    }
+  });
+}
+
+/** Finds the one open order whose lines carry these items at these prices. Anything ambiguous is left to a person. */
+async function inferOrder(ctx: Ctx, supplierId: string, lines: { description: string; unitPrice: number }[]): Promise<any | null> {
+  const open = await ctx.db.q("select p.* from po_line_position p where p.org_id = $1 and p.supplier_id = $2 and p.po_status in ('open','part_received','received') and p.invoiced < p.qty", [ctx.org.id, supplierId]);
+  const orders = [...new Set(open.map((l) => l.po_id))];
+  const fits = orders.filter((o) => lines.every((l) => open.some((p) => p.po_id === o && p.unit_price === l.unitPrice && similarity(p.description, l.description) >= 0.6)));
+  if (fits.length !== 1) return null;
+  return one(ctx, 'select * from purchase_orders where org_id = $1 and id = $2', [ctx.org.id, fits[0]]);
+}
+
+/** Pairs invoice lines with order lines: best description and price first, each order line used once. */
+export function pairLines<P extends { description: string; unit_price: number; qty: number; invoiced: number }>(lines: { description: string; unitPrice: number }[], order: P[]): (P | null)[] {
+  const out: (P | null)[] = lines.map(() => null);
+  const scores: { i: number; j: number; s: number }[] = [];
+  lines.forEach((l, i) => order.forEach((p, j) => {
+    const text = similarity(l.description, p.description);
+    let s = text + (l.unitPrice === p.unit_price ? 0.5 : 0) + (p.invoiced < p.qty ? 0.1 : 0);
+    if (lines.length === 1 && order.length === 1 && text > 0) s += 0.5;
+    if (text >= 0.5 || (text > 0 && l.unitPrice === p.unit_price)) scores.push({ i, j, s });
+  }));
+  const used = new Set<number>();
+  for (const { i, j } of scores.sort((a, b) => b.s - a.s)) if (!out[i] && !used.has(j)) { out[i] = order[j]; used.add(j); }
+  return out;
+}
+
+async function hold(ctx: Ctx, inv: ApInvoice, reason: string): Promise<void> {
+  if (inv.status === 'on_hold' && inv.hold_reason === reason) return;
+  await ctx.db.q("update ap_invoices set status = 'on_hold', hold_reason = $2 where id = $1", [inv.id, reason]);
+  await audit(ctx, 'ap_invoice', inv.id, 'held', `${inv.number} held: ${reason}`);
+}
+
+const tolerance = (ctx: Ctx) => ({ percent: Number(ctx.org.settings?.priceTolerancePercent ?? 1), pence: Number(ctx.org.settings?.priceTolerancePence ?? 1000) });
+
+/**
+ * The match. An invoice line is payable when, counting what has already been invoiced and any credit
+ * note waiting alongside it, no more is being charged for than has been received, at the ordered price.
+ * It posts the invoice when every line passes, and otherwise holds it and gives the job to one person.
+ */
+export async function evaluate(ctx: Ctx, invoiceId: string): Promise<ApInvoice['status']> {
+  const inv = await getInvoice(ctx, invoiceId, true);
+  if (!['captured', 'on_hold'].includes(inv.status)) return inv.status;
+  if (inv.disputed) { await hold(ctx, inv, inv.hold_reason ?? 'Disputed with the supplier.'); return 'on_hold'; }
+  const lines = await ctx.db.q('select * from ap_invoice_lines where invoice_id = $1 order by line_no', [invoiceId]);
+  const linked = inv.po_id && (inv.kind === 'invoice' || lines.some((l) => l.po_line_id));
+  if (!linked) return route(ctx, inv, lines);
+  if (inv.kind === 'credit_note') { if (inv.credits_invoice_id) await evaluate(ctx, inv.credits_invoice_id); return (await getInvoice(ctx, invoiceId)).status; }
+
+  const po = await one(ctx, 'select o.*, u.name as receiver from purchase_orders o left join users u on u.id = o.receiver_id where o.org_id = $1 and o.id = $2', [ctx.org.id, inv.po_id]);
+  const pos = await ctx.db.q('select * from po_line_position where org_id = $1 and po_id = $2', [ctx.org.id, inv.po_id]);
+  const credits = await ctx.db.q<{ id: string; po_line_id: string; qty: number }>(
+    "select i.id, l.po_line_id, l.qty from ap_invoices i join ap_invoice_lines l on l.invoice_id = i.id where i.org_id = $1 and i.credits_invoice_id = $2 and i.kind = 'credit_note' and i.status in ('captured','on_hold') and l.po_line_id is not null", [ctx.org.id, invoiceId]);
+  const tol = tolerance(ctx);
+  const problems: { status: string; note: string }[] = [];
+  for (const l of lines) {
+    const p = pos.find((x) => x.po_line_id === l.po_line_id);
+    let status = 'matched', note = '';
+    if (!p) { status = 'no_line'; note = `"${l.description}" is not on ${po.number}`; }
+    else {
+      const credited = sum(credits.filter((k) => k.po_line_id === p.po_line_id), (k) => k.qty);
+      const charged = l.qty - credited, free = p.received - p.invoiced;
+      const diff = l.unit_price - p.unit_price;
+      const total = Math.abs(lineTotal(l.qty, diff));
+      const within = diff <= 0 || (total <= tol.pence && diff * 100 <= p.unit_price * tol.percent);
+      const priceNote = `${p.description} was ordered at ${money(p.unit_price)} and invoiced at ${money(l.unit_price)}, ${money(total)} more in total`;
+      if (charged > free + 1e-9) {
+        status = p.received === 0 ? 'no_receipt' : 'qty';
+        note = p.received === 0 ? `Nothing has been confirmed as received for ${qtyText(l.qty)} x ${p.description}` : `Invoiced for ${qtyText(l.qty)} x ${p.description}, ${qtyText(p.received)} received${p.invoiced > 0 ? `, ${qtyText(p.invoiced)} already invoiced` : ''}${credited > 0 ? `, ${qtyText(credited)} credited` : ''}`;
+        if (!within) { note += `. ${priceNote}`; problems.push({ status: 'price', note: priceNote }); }
+      } else if (!within) { status = 'price'; note = priceNote; }
+      else note = `${qtyText(charged)} received at ${money(p.unit_price)}${diff ? `, small price difference of ${money(total)} accepted` : ''}`;
+    }
+    await ctx.db.q('update ap_invoice_lines set match_status = $2, match_note = $3 where id = $1', [l.id, status, note]);
+    if (status !== 'matched') problems.push({ status, note });
+  }
+  await automated(ctx, 'invoice_match', 'ap_invoice', invoiceId);
+  const has = (...s: string[]) => problems.some((p) => s.includes(p.status));
+  if (!problems.length) {
+    await audit(ctx, 'ap_invoice', invoiceId, 'matched', `${inv.number} matched to ${po.number}: every line received at the ordered price`);
+    await postInvoice(ctx, invoiceId);
+    for (const id of new Set(credits.map((k) => k.id))) await postInvoice(ctx, id);
+    await finishTasks(ctx, ['price_query', 'line_query'], invoiceId);
+    await askReceiver(ctx, inv.po_id!);
+    return 'posted';
+  }
+  await hold(ctx, inv, [...new Set(problems.filter((p) => !(p.status === 'price' && problems.some((q) => q !== p && q.note.includes(p.note)))).map((p) => p.note))].join('. ') + '.');
+  if (has('qty', 'no_receipt')) { await askReceiver(ctx, inv.po_id!); }
+  const sup = await one(ctx, 'select name from suppliers where id = $1', [inv.supplier_id]);
+  if (has('price')) await raiseTask(ctx, { kind: 'price_query', title: `Price difference on ${sup.name} invoice ${inv.supplier_ref}`, detail: problems.filter((p) => p.status === 'price').map((p) => p.note).join('. ') + '.', entity: 'ap_invoice', entityId: invoiceId, role: 'finance_manager', due: addDays(ctx.today, 2) });
+  else await finishTasks(ctx, 'price_query', invoiceId);
+  if (has('no_line')) await raiseTask(ctx, { kind: 'line_query', title: `Unordered item on ${sup.name} invoice ${inv.supplier_ref}`, detail: problems.filter((p) => p.status === 'no_line').map((p) => p.note).join('. ') + '.', entity: 'ap_invoice', entityId: invoiceId, role: 'finance_assistant', due: addDays(ctx.today, 2) });
+  return 'on_hold';
+}
+
+/** Invoices without an order: agreed contract charges post themselves, everything else goes to the budget holder. */
+async function route(ctx: Ctx, inv: ApInvoice, lines: any[]): Promise<ApInvoice['status']> {
+  if (inv.kind === 'credit_note') { await postInvoice(ctx, inv.id); return 'posted'; }
+  const contract = await maybe(ctx, "select * from contracts where org_id = $1 and supplier_id = $2 and $3::date between start_date and end_date and decision <> 'end' order by start_date desc limit 1", [ctx.org.id, inv.supplier_id, inv.invoice_date]);
+  if (contract) {
+    const parts: [number, string][] = [[12, 'monthly'], [4, 'quarterly'], [2, 'half-yearly'], [1, 'annual']];
+    const hit = parts.find(([n]) => Math.abs(inv.net * n - contract.annual_value) <= Math.max(n * 100, contract.annual_value * 0.005));
+    const [{ billed }] = await ctx.db.q<{ billed: number }>("select coalesce(sum(case when kind = 'credit_note' then -net else net end),0) as billed from ap_invoices where org_id = $1 and supplier_id = $2 and status in ('posted','paid') and po_id is null and invoice_date between $3 and $4", [ctx.org.id, inv.supplier_id, contract.start_date, contract.end_date]);
+    const years = Math.max(1, Math.round((Date.parse(contract.end_date) - Date.parse(contract.start_date)) / 31_557_600_000));
+    if (hit && billed + inv.net <= contract.annual_value * years * 1.005) {
+      await ctx.db.q("update ap_invoice_lines set match_status = 'matched', match_note = $2 where invoice_id = $1", [inv.id, `Agreed ${hit[1]} charge under ${contract.number}`]);
+      await audit(ctx, 'ap_invoice', inv.id, 'matched', `${inv.number} is the agreed ${hit[1]} charge under contract ${contract.number}, so it needed no separate approval`);
+      await automated(ctx, 'invoice_match', 'ap_invoice', inv.id);
+      await postInvoice(ctx, inv.id);
+      return 'posted';
+    }
+  }
+  const dept = inv.department_id ? await maybe(ctx, 'select * from departments where org_id = $1 and id = $2', [ctx.org.id, inv.department_id]) : null;
+  const sup = await one(ctx, 'select name from suppliers where id = $1', [inv.supplier_id]);
+  await ctx.db.q("update ap_invoices set status = 'approval', hold_reason = $2 where id = $1", [inv.id, `Waiting for ${dept?.manager_user_id ? `the ${dept.name} budget holder` : 'finance'} to approve. There is no purchase order.`]);
+  await raiseTask(ctx, { kind: 'approve_invoice', title: `Approve ${sup.name} invoice ${inv.supplier_ref}`, detail: `${money(inv.gross)} for ${lines.map((l) => l.description).join(', ')}. No purchase order was raised.`, entity: 'ap_invoice', entityId: inv.id, assignee: dept?.manager_user_id, role: 'finance_manager', due: addDays(ctx.today, 3) });
+  await audit(ctx, 'ap_invoice', inv.id, 'routed', `${inv.number} sent to ${dept?.manager_user_id ? `the ${dept.name} budget holder` : 'the finance manager'} because there is no purchase order`);
+  return 'approval';
+}
+
+export async function decideInvoice(ctx: Ctx, id: string, approve: boolean, comment = ''): Promise<void> {
+  await inTx(ctx, async (c) => {
+    const inv = await getInvoice(c, id, true);
+    if (inv.status !== 'approval') throw new UserError(`${inv.number} is not waiting for approval.`);
+    const t = await maybe(c, "select * from tasks where org_id = $1 and kind = 'approve_invoice' and entity_id = $2 and status = 'open'", [c.org.id, id]);
+    if (t?.assignee_id !== c.userId && !allowed(c, 'ap.override')) throw new UserError('This invoice is waiting for someone else to approve.');
+    const by = await maybe<{ user_id: string }>(c, "select user_id from audit_log where org_id = $1 and entity_id = $2 and action = 'captured' and actor = 'user' order by id limit 1", [c.org.id, id]);
+    if (by?.user_id === c.userId) throw new UserError('You entered this invoice, so someone else needs to approve it.');
+    if (!approve && !comment.trim()) throw new UserError('Say why the invoice should not be paid.');
+    if (approve && t?.assignee_id === c.userId && c.approvalLimit > 0 && inv.net > c.approvalLimit && !allowed(c, 'ap.override')) {
+      await c.db.q("update ap_invoices set hold_reason = $2 where id = $1", [id, `Approved by ${c.userName}. Above their limit, so finance approves as well.`]);
+      await audit(c, 'ap_invoice', id, 'approved', `${inv.number} approved by the budget holder, above their ${money(c.approvalLimit, { round: true })} limit`);
+      await raiseTask(asSystem(c), { kind: 'approve_invoice', title: t.title, detail: `${t.detail} Already approved by ${c.userName}, above their limit.`, entity: 'ap_invoice', entityId: id, role: 'finance_manager', due: addDays(c.today, 2) });
+      return;
+    }
+    await finishTasks(c, 'approve_invoice', id);
+    if (!approve) {
+      await c.db.q("update ap_invoices set status = 'rejected', hold_reason = $2 where id = $1", [id, comment]);
+      await audit(c, 'ap_invoice', id, 'rejected', `${inv.number} rejected: ${comment}`);
+      return;
+    }
+    await audit(c, 'ap_invoice', id, 'approved', `${inv.number} approved for payment${comment ? `: ${comment}` : ''}`);
+    await postInvoice(asSystem(c), id);
+  });
+}
+
+/** Accepts a higher price or an unordered charge. Quantities can only be settled by a receipt or a credit note. */
+export async function acceptDifference(ctx: Ctx, id: string, reason: string, accounts: Record<string, string> = {}): Promise<void> {
+  need(ctx, 'ap.override');
+  if (!reason.trim()) throw new UserError('Give a reason. It will appear in the exceptions report.');
+  await inTx(ctx, async (c) => {
+    const inv = await getInvoice(c, id, true);
+    if (inv.status !== 'on_hold') throw new UserError(`${inv.number} is not on hold.`);
+    if (inv.disputed) throw new UserError('Settle the dispute first.');
+    const lines = await c.db.q('select id, description, net, match_status, match_note from ap_invoice_lines where invoice_id = $1 order by line_no', [id]);
+    const bad = lines.find((l) => !['matched', 'price', 'no_line'].includes(l.match_status));
+    if (bad) throw new UserError(`${bad.match_note}. That needs a delivery or a credit note, not an approval.`);
+    const by = await maybe<{ user_id: string }>(c, "select user_id from audit_log where org_id = $1 and entity_id = $2 and action = 'captured' and actor = 'user' order by id limit 1", [c.org.id, id]);
+    if (by?.user_id === c.userId) throw new UserError('You entered this invoice, so someone else needs to accept the difference.');
+    const extra = lines.filter((l) => l.match_status === 'no_line');
+    for (const l of extra) if (accounts[l.id]) {
+      await one(c, 'select id from accounts where org_id = $1 and id = $2 and active', [c.org.id, accounts[l.id]], 'Choose an account for the unordered item.');
+      await c.db.q('update ap_invoice_lines set account_id = $2 where id = $1', [l.id, accounts[l.id]]);
+    }
+    await c.db.q('update ap_invoices set override_reason = $2, override_by = $3 where id = $1', [id, reason, c.userId]);
+    await audit(c, 'ap_invoice', id, 'difference_accepted', `${inv.number}: ${[lines.some((l) => l.match_status === 'price') ? 'price difference' : '', ...extra.map((l) => `unordered ${l.description}, ${money(l.net)},`)].filter(Boolean).join(' and ')} accepted. ${reason}`);
+    await finishTasks(c, ['price_query', 'line_query'], id);
+    await postInvoice(asSystem(c), id);
+  });
+}
+
+export async function setDispute(ctx: Ctx, id: string, disputed: boolean, reason = ''): Promise<void> {
+  need(ctx, 'ap.process');
+  if (disputed && !reason.trim()) throw new UserError('Say what is in dispute.');
+  await inTx(ctx, async (c) => {
+    const inv = await getInvoice(c, id, true);
+    if (['paid', 'rejected'].includes(inv.status)) throw new UserError(`${inv.number} is already ${inv.status}.`);
+    await c.db.q('update ap_invoices set disputed = $2, hold_reason = $3 where id = $1', [id, disputed, disputed ? `In dispute: ${reason}` : null]);
+    await audit(c, 'ap_invoice', id, disputed ? 'disputed' : 'dispute_settled', `${inv.number} ${disputed ? `marked as disputed: ${reason}` : 'is no longer disputed'}`);
+    if (!disputed) await evaluate(asSystem(c), id);
+  });
+}
+
+export async function rejectInvoice(ctx: Ctx, id: string, reason: string): Promise<void> {
+  need(ctx, 'ap.process');
+  if (!reason.trim()) throw new UserError('Say why this invoice is being rejected.');
+  await inTx(ctx, async (c) => {
+    const inv = await getInvoice(c, id, true);
+    if (['posted', 'paid'].includes(inv.status)) throw new UserError(`${inv.number} is already in the ledger. Ask the supplier for a credit note.`);
+    if (inv.status === 'rejected') throw new UserError(`${inv.number} is already rejected.`);
+    await c.db.q("update ap_invoices set status = 'rejected', hold_reason = $2 where id = $1", [id, reason]);
+    await finishTasks(c, ['price_query', 'line_query', 'approve_invoice'], id, 'cancelled');
+    await audit(c, 'ap_invoice', id, 'rejected', `${inv.number} rejected: ${reason}`);
+    if (inv.po_id) { await askReceiver(asSystem(c), inv.po_id); }
+  });
+}
+
+/** The accounting for a purchase invoice or credit note. Goods already accrued are cleared from the accrual, not expensed twice. */
+async function postInvoice(ctx: Ctx, id: string): Promise<void> {
+  const inv = await getInvoice(ctx, id, true);
+  if (inv.journal_id) return;
+  const sup = await one(ctx, 'select name from suppliers where id = $1', [inv.supplier_id]);
+  const lines = await ctx.db.q('select l.*, a.ct_treatment, a.vat_blocked from ap_invoice_lines l join accounts a on a.id = l.account_id where l.invoice_id = $1 order by l.line_no', [id]);
+  const credit = inv.kind === 'credit_note';
+  const pos = inv.po_id ? await ctx.db.q('select * from po_line_position where org_id = $1 and po_id = $2', [ctx.org.id, inv.po_id]) : [];
+  const out: Line[] = [];
+  const add = (accountId: string, amount: number, extra: Partial<Line>) => { const v = credit ? -amount : amount; if (v) out.push({ accountId, ...(v > 0 ? { debit: v } : { credit: -v }), ...extra }); };
+  const grni = await control(ctx, 'grni');
+  let blocked = 0;
+  for (const l of lines) {
+    const common = { departmentId: l.department_id, fundId: l.fund_id, supplierId: inv.supplier_id, description: l.description };
+    const p = pos.find((x) => x.po_line_id === l.po_line_id);
+    if (p) {
+      // Clears exactly what the receipts accrued, to the penny, however the order was split up.
+      const before = p.invoiced, after = credit ? before - l.qty : before + l.qty;
+      const cleared = Math.abs(lineTotal(after, p.unit_price) - lineTotal(before, p.unit_price));
+      add(grni.id, cleared, { ...common, departmentId: null, fundId: null });
+      add(l.account_id, l.net - cleared, { ...common, description: `Price difference: ${l.description}` });
+    } else add(l.account_id, l.net, common);
+    if (l.vat_blocked) { blocked += l.vat; add(l.account_id, l.vat, { ...common, description: `VAT that can't be reclaimed: ${l.description}` }); }
+  }
+  const vatIn = await control(ctx, 'vat_in');
+  add(vatIn.id, inv.vat - blocked, { supplierId: inv.supplier_id, description: `VAT on ${inv.supplier_ref}` });
+  const ap = await control(ctx, 'ap');
+  add(ap.id, -inv.gross, { supplierId: inv.supplier_id, description: `${sup.name} ${inv.supplier_ref}` });
+  const date = await postingDate(ctx, inv.invoice_date);
+  const j = await post(ctx, { date, description: `${sup.name} ${credit ? 'credit note' : 'invoice'} ${inv.supplier_ref}`, source: credit ? 'ap_credit' : 'ap_invoice', sourceId: id, lines: out });
+  await ctx.db.q("update ap_invoices set status = 'posted', hold_reason = case when disputed then hold_reason else null end, journal_id = $2, posted_at = nb_now() where id = $1", [id, j.id]);
+  await audit(ctx, 'ap_invoice', id, 'posted', `${inv.number} posted by ${j.number}${date !== inv.invoice_date ? `, dated ${showDate(date)} because the invoice month is closed` : ''}`);
+  await automated(ctx, 'invoice_post', 'ap_invoice', id);
+  const capital = lines.filter((l) => l.ct_treatment === 'capital' && l.net > 0);
+  if (!credit && capital.length) await raiseTask(ctx, { kind: 'register_asset', title: `Add ${capital[0].description} to the asset register`, detail: `${money(sum(capital, (l) => l.net))} from ${sup.name} was posted to fixed assets.`, entity: 'ap_invoice', entityId: id, role: 'management_accountant', due: addDays(ctx.today, 14) });
+}
+
+/** After a delivery: every invoice held against the order is matched again. Returns the ones now payable. */
+export async function rematch(ctx: Ctx, poId: string): Promise<string[]> {
+  const held = await ctx.db.q<{ id: string; number: string; supplier_ref: string }>("select id, number, supplier_ref from ap_invoices where org_id = $1 and po_id = $2 and kind = 'invoice' and status in ('captured','on_hold') order by invoice_date, number", [ctx.org.id, poId]);
+  const out: string[] = [];
+  for (const h of held) if ((await evaluate(ctx, h.id)) === 'posted') out.push(h.supplier_ref);
+  return out;
+}
+
+// Payment runs ---------------------------------------------------------------------------------
+
+export interface Eligible { id: string; number: string; kind: string; supplier_id: string; supplier: string; supplier_ref: string; due_date: Day; outstanding: number; reason: string | null }
+/** Every unpaid invoice, with either a clear run to payment or the one reason it can't be paid yet. */
+export async function eligibility(ctx: Ctx, payDate: Day): Promise<Eligible[]> {
+  const rows = await ctx.db.q(
+    `select i.id, i.number, i.kind, i.supplier_id, s.name as supplier, i.supplier_ref, i.due_date, i.gross - i.paid as outstanding, i.status, i.hold_reason, i.disputed, s.active, s.bank_verified, s.bank_account, s.bank_sort_code,
+       exists (select 1 from payment_run_items x join payment_runs r on r.id = x.run_id where x.invoice_id = i.id and x.included and r.status in ('proposed','approved')) as in_run
+     from ap_invoices i join suppliers s on s.id = i.supplier_id
+     where i.org_id = $1 and i.status in ('captured','on_hold','approval','posted') and i.gross > i.paid order by s.name, i.due_date`, [ctx.org.id]);
+  const net = new Map<string, number>();
+  const out: Eligible[] = rows.map((r) => {
+    let reason: string | null = null;
+    if (r.status !== 'posted') reason = r.hold_reason ?? 'Not matched yet.';
+    else if (r.disputed) reason = r.hold_reason ?? 'In dispute.';
+    else if (r.in_run) reason = 'Already in another payment run.';
+    else if (!r.bank_account || !r.bank_sort_code) reason = 'No bank details are held for this supplier.';
+    else if (!r.bank_verified) reason = 'The supplier\'s bank details have not been verified.';
+    else if (r.kind === 'invoice' && r.due_date > payDate) reason = `Not due until ${showDate(r.due_date)}.`;
+    if (!reason) net.set(r.supplier_id, (net.get(r.supplier_id) ?? 0) + (r.kind === 'credit_note' ? -r.outstanding : r.outstanding));
+    return { id: r.id, number: r.number, kind: r.kind, supplier_id: r.supplier_id, supplier: r.supplier, supplier_ref: r.supplier_ref, due_date: r.due_date, outstanding: r.outstanding, reason };
+  });
+  for (const e of out) if (!e.reason && (net.get(e.supplier_id) ?? 0) <= 0) e.reason = 'Credits are at least as much as the invoices due, so there is nothing to pay.';
+  return out;
+}
+
+export async function proposeRun(ctx: Ctx, payDate: Day, bankAccountId: string, upTo: Day = payDate): Promise<{ id: string; number: string; count: number; total: number }> {
+  need(ctx, 'pay.prepare');
+  if (!isDay(payDate) || payDate < ctx.today) throw new UserError('Choose a payment date of today or later.');
+  return inTx(ctx, async (c) => {
+    await one(c, 'select id from bank_accounts where org_id = $1 and id = $2', [c.org.id, bankAccountId], 'Choose the account to pay from.');
+    const all = await eligibility(c, upTo);
+    const ok = all.filter((e) => !e.reason);
+    if (!ok.length) throw new UserError(all.length ? `Nothing can be paid by then. ${all.length} unpaid invoice${all.length === 1 ? ' is' : 's are'} listed under Payables with the reason.` : 'There are no unpaid invoices.');
+    const number = await nextNumber(c, 'run');
+    const [r] = await c.db.q('insert into payment_runs (org_id, number, pay_date, bank_account_id, prepared_by, exclusions) values ($1,$2,$3,$4,$5,$6) returning id',
+      [c.org.id, number, payDate, bankAccountId, c.userId, JSON.stringify(all.filter((e) => e.reason).map(({ id, supplier, supplier_ref, outstanding, reason }) => ({ id, supplier, supplier_ref, outstanding, reason })))]);
+    const sys = asSystem(c);
+    for (const e of ok) {
+      await c.db.q('insert into payment_run_items (org_id, run_id, invoice_id, amount) values ($1,$2,$3,$4)', [c.org.id, r.id, e.id, e.kind === 'credit_note' ? -e.outstanding : e.outstanding]);
+      await automated(sys, 'payment_select', 'ap_invoice', e.id);
+    }
+    const total = sum(ok, (e) => (e.kind === 'credit_note' ? -e.outstanding : e.outstanding));
+    await audit(c, 'payment_run', r.id, 'proposed', `${number} proposed: ${plural(ok.length, 'item')}, ${money(total)}, to pay on ${showDate(payDate)}`);
+    await raiseTask(sys, { kind: 'approve_run', title: `Approve payment run ${number}`, detail: `${plural(ok.length, 'item')}, ${money(total)}, to pay on ${showDate(payDate)}. Prepared by ${c.userName}.`, entity: 'payment_run', entityId: r.id, role: 'finance_manager', due: payDate, high: true });
+    return { id: r.id, number, count: ok.length, total };
+  });
+}
+
+export async function toggleRunItem(ctx: Ctx, runId: string, itemId: string, included: boolean): Promise<void> {
+  need(ctx, 'pay.prepare');
+  await inTx(ctx, async (c) => {
+    const run = await one(c, 'select * from payment_runs where org_id = $1 and id = $2 for update', [c.org.id, runId]);
+    if (run.status !== 'proposed') throw new UserError(`${run.number} has already been ${run.status}, so it can't be changed.`);
+    const it = await one(c, 'select x.*, i.supplier_ref from payment_run_items x join ap_invoices i on i.id = x.invoice_id where x.org_id = $1 and x.run_id = $2 and x.id = $3', [c.org.id, runId, itemId]);
+    await c.db.q('update payment_run_items set included = $2 where id = $1', [itemId, included]);
+    await audit(c, 'payment_run', runId, included ? 'item_added' : 'item_removed', `${it.supplier_ref} ${included ? 'put back into' : 'taken out of'} ${run.number}`);
+  });
+}
+
+async function runTotals(ctx: Ctx, runId: string): Promise<{ supplier_id: string; name: string; email: string | null; total: number; verified: boolean }[]> {
+  return ctx.db.q('select s.id as supplier_id, s.name, s.email, s.bank_verified as verified, sum(x.amount) as total from payment_run_items x join ap_invoices i on i.id = x.invoice_id join suppliers s on s.id = i.supplier_id where x.org_id = $1 and x.run_id = $2 and x.included group by s.id order by s.name', [ctx.org.id, runId]);
+}
+
+export async function approveRun(ctx: Ctx, runId: string): Promise<void> {
+  need(ctx, 'pay.approve');
+  await inTx(ctx, async (c) => {
+    const run = await one(c, 'select * from payment_runs where org_id = $1 and id = $2 for update', [c.org.id, runId]);
+    if (run.status !== 'proposed') throw new UserError(`${run.number} is not waiting for approval.`);
+    if (run.prepared_by === c.userId) throw new UserError('You prepared this payment run, so someone else needs to approve it.');
+    const totals = await runTotals(c, runId);
+    const total = sum(totals, (t) => t.total);
+    if (!totals.length) throw new UserError('Every item has been taken out of this run.');
+    const neg = totals.find((t) => t.total <= 0);
+    if (neg) throw new UserError(`${neg.name} comes to ${money(neg.total)} once credits are counted. Take its credit note out or cancel the run.`);
+    const unverified = totals.find((t) => !t.verified);
+    if (unverified) throw new UserError(`${unverified.name}'s bank details changed after this run was prepared and have not been verified.`);
+    if (total > c.approvalLimit) throw new UserError(`This run is ${money(total)}, above your ${money(c.approvalLimit)} limit. A finance director or chief executive with a higher limit needs to approve it.`);
+    await c.db.q("update payment_runs set status = 'approved', approved_by = $2, approved_at = nb_now() where id = $1", [runId, c.userId]);
+    await finishTasks(c, 'approve_run', runId);
+    await audit(c, 'payment_run', runId, 'approved', `${run.number} approved: ${money(total)} to ${plural(totals.length, 'supplier')}`);
+  });
+}
+
+/** Records the payments once they have been sent from the bank: ledger entries, allocations and remittances. */
+export async function releaseRun(ctx: Ctx, runId: string): Promise<{ payments: number; total: number }> {
+  need(ctx, 'pay.prepare');
+  return inTx(ctx, async (c) => {
+    const run = await one(c, 'select r.*, b.account_id as bank_gl, b.name as bank from payment_runs r join bank_accounts b on b.id = r.bank_account_id where r.org_id = $1 and r.id = $2 for update of r', [c.org.id, runId]);
+    if (run.status !== 'approved') throw new UserError(`${run.number} must be approved first.`);
+    const ap = await control(c, 'ap');
+    const totals = await runTotals(c, runId);
+    const date = await postingDate(c, run.pay_date < c.today ? c.today : run.pay_date);
+    const sys = asSystem(c);
+    for (const t of totals) {
+      if (!t.verified) throw new UserError(`${t.name}'s bank details changed after approval. Verify them, or cancel the run and prepare a new one.`);
+      const number = await nextNumber(c, 'payment');
+      const [p] = await c.db.q('insert into payments (org_id, number, run_id, supplier_id, date, amount) values ($1,$2,$3,$4,$5,$6) returning id', [c.org.id, number, runId, t.supplier_id, date, t.total]);
+      const j = await post(sys, { date, description: `Payment ${number} to ${t.name}`, source: 'payment', sourceId: p.id, lines: [{ accountId: ap.id, debit: t.total, supplierId: t.supplier_id }, { accountId: run.bank_gl, credit: t.total, supplierId: t.supplier_id }] });
+      await c.db.q('update payments set journal_id = $2 where id = $1', [p.id, j.id]);
+      const items = await c.db.q('select x.amount, i.id, i.number, i.kind, i.supplier_ref, i.invoice_date, i.gross, i.paid, i.status from payment_run_items x join ap_invoices i on i.id = x.invoice_id where x.run_id = $1 and x.included and i.supplier_id = $2 order by i.invoice_date for update of i', [runId, t.supplier_id]);
+      for (const it of items) {
+        if (it.status !== 'posted' || it.gross - it.paid !== Math.abs(it.amount)) throw new UserError(`${it.number} has changed since the run was approved. Cancel the run and prepare a new one.`);
+        await c.db.q('insert into payment_allocations (org_id, payment_id, invoice_id, amount) values ($1,$2,$3,$4)', [c.org.id, p.id, it.id, it.amount]);
+        await c.db.q("update ap_invoices set paid = gross, status = 'paid' where id = $1", [it.id]);
+        await audit(sys, 'ap_invoice', it.id, 'paid', `${it.number} ${it.kind === 'credit_note' ? 'set against' : 'paid by'} ${number}`);
+      }
+      await sendMessage(sys, {
+        kind: 'remittance', to: t.email, status: 'queued', entity: 'payment', entityId: p.id, supplierId: t.supplier_id, subject: `Remittance advice ${number} from ${c.org.name}`,
+        body: `We have paid ${money(t.total)} to your account on ${showDate(date)}.\n\n${items.map((it) => `${it.kind === 'credit_note' ? 'Credit note' : 'Invoice'} ${it.supplier_ref}, ${showDate(it.invoice_date)}: ${money(it.amount)}`).join('\n')}\n\nTotal ${money(t.total)}\nOur reference ${number}\n\n${c.org.name}`,
+      });
+      await automated(sys, 'remittance', 'payment', p.id);
+    }
+    await c.db.q("update payment_runs set status = 'released', released_at = nb_now() where id = $1", [runId]);
+    const total = sum(totals, (t) => t.total);
+    await audit(c, 'payment_run', runId, 'released', `${run.number} recorded as paid from ${run.bank}: ${plural(totals.length, 'payment')}, ${money(total)}`);
+    return { payments: totals.length, total };
+  });
+}
+export async function cancelRun(ctx: Ctx, runId: string): Promise<void> {
+  need(ctx, 'pay.prepare');
+  await inTx(ctx, async (c) => {
+    const run = await one(c, 'select * from payment_runs where org_id = $1 and id = $2 for update', [c.org.id, runId]);
+    if (!['proposed', 'approved'].includes(run.status)) throw new UserError(`${run.number} is already ${run.status}.`);
+    await c.db.q("update payment_runs set status = 'cancelled' where id = $1", [runId]);
+    await finishTasks(c, 'approve_run', runId, 'cancelled');
+    await audit(c, 'payment_run', runId, 'cancelled', `${run.number} cancelled`);
+  });
+}
+
+// Suppliers ------------------------------------------------------------------------------------
+
+export interface SupplierIn { name: string; email?: string; address?: string; vatNumber?: string; termsDays: number; sortCode?: string; accountNumber?: string; defaultAccountId?: string | null }
+const cleanBank = (s?: string) => (s ?? '').replace(/[^0-9]/g, '');
+function checkSupplier(s: SupplierIn) {
+  if (!s.name.trim()) throw new UserError('Enter the supplier\'s name.');
+  if (s.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s.email)) throw new UserError('Enter a valid email address, or leave it empty.');
+  if (!Number.isInteger(s.termsDays) || s.termsDays < 0 || s.termsDays > 365) throw new UserError('Payment terms must be between 0 and 365 days.');
+  const sc = cleanBank(s.sortCode), an = cleanBank(s.accountNumber);
+  if (sc && sc.length !== 6) throw new UserError('A sort code has six digits.');
+  if (an && an.length !== 8) throw new UserError('An account number has eight digits.');
+  if (!!sc !== !!an) throw new UserError('Enter both the sort code and the account number.');
+  return { sc: sc || null, an: an || null };
+}
+export async function saveSupplier(ctx: Ctx, s: SupplierIn, id?: string): Promise<string> {
+  need(ctx, 'ap.process');
+  const { sc, an } = checkSupplier(s);
+  return inTx(ctx, async (c) => {
+    if (!id) {
+      const base = s.name.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6) || 'SUP';
+      const [{ n }] = await c.db.q<{ n: number }>('select count(*) as n from suppliers where org_id = $1 and code like $2', [c.org.id, `${base}%`]);
+      const [r] = await c.db.q('insert into suppliers (org_id, code, name, email, vat_number, terms_days, bank_sort_code, bank_account, default_account_id, address) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) returning id',
+        [c.org.id, `${base}${String(n + 1).padStart(2, '0')}`, s.name.trim(), s.email || null, s.vatNumber || null, s.termsDays, sc, an, s.defaultAccountId || null, s.address?.trim() || null]);
+      await audit(c, 'supplier', r.id, 'created', `${s.name} added`);
+      if (an) await bankChanged(c, r.id, s.name);
+      return r.id as string;
+    }
+    const old = await one(c, 'select * from suppliers where org_id = $1 and id = $2 for update', [c.org.id, id]);
+    const changed = old.bank_sort_code !== sc || old.bank_account !== an;
+    await c.db.q('update suppliers set name=$2, email=$3, vat_number=$4, terms_days=$5, bank_sort_code=$6, bank_account=$7, default_account_id=$8, bank_verified = case when $9 then false else bank_verified end, address=$10 where id = $1',
+      [id, s.name.trim(), s.email || null, s.vatNumber || null, s.termsDays, sc, an, s.defaultAccountId || null, changed, s.address?.trim() || null]);
+    await audit(c, 'supplier', id, 'updated', `${s.name} updated`, { emailWas: old.email });
+    if (changed) await bankChanged(c, id, s.name);
+    return id;
+  });
+}
+/** A changed bank account is the commonest payment fraud, so nothing is paid until a second person has checked it. */
+async function bankChanged(ctx: Ctx, id: string, name: string): Promise<void> {
+  await audit(ctx, 'supplier', id, 'bank_changed', `Bank details entered for ${name}. Payments are stopped until a second person verifies them.`);
+  await raiseTask(asSystem(ctx), { kind: 'verify_bank', title: `Verify new bank details for ${name}`, detail: `Entered by ${ctx.userName}. Call the supplier on a number you already hold, not one from the message that asked for the change.`, entity: 'supplier', entityId: id, role: 'finance_manager', due: addDays(ctx.today, 2), high: true });
+}
+export async function verifyBank(ctx: Ctx, id: string, how: string): Promise<void> {
+  need(ctx, 'suppliers.bank');
+  if (how.trim().length < 5) throw new UserError('Record who you spoke to and the number you called.');
+  await inTx(ctx, async (c) => {
+    const s = await one(c, 'select * from suppliers where org_id = $1 and id = $2 for update', [c.org.id, id]);
+    if (!s.bank_account) throw new UserError('There are no bank details to verify.');
+    if (s.bank_verified) throw new UserError('These bank details are already verified.');
+    const last = await maybe<{ user_id: string }>(c, "select user_id from audit_log where org_id = $1 and entity_id = $2 and action = 'bank_changed' order by id desc limit 1", [c.org.id, id]);
+    if (last?.user_id === c.userId) throw new UserError('You entered these bank details, so someone else needs to verify them.');
+    await c.db.q('update suppliers set bank_verified = true where id = $1', [id]);
+    await audit(c, 'supplier', id, 'bank_verified', `Bank details for ${s.name} verified: ${how}`);
+    await finishTasks(c, 'verify_bank', id);
+  });
+}
+
+// Supplier enquiries -----------------------------------------------------------------------------
+
+export interface Explanation { stage: string; internal: string; external: string; waitingFor: { name: string; userId: string | null } | null }
+/** Works out where an invoice has got to, once for colleagues and once in words fit to send to the supplier. */
+export async function explain(ctx: Ctx, id: string): Promise<Explanation> {
+  const i = await getInvoice(ctx, id);
+  const ref = i.supplier_ref, amount = money(i.gross);
+  if (i.status === 'paid') {
+    const p = await maybe(ctx, 'select p.number, p.date from payment_allocations a join payments p on p.id = a.payment_id where a.org_id = $1 and a.invoice_id = $2 order by p.date desc limit 1', [ctx.org.id, id]);
+    const on = p ? ` on ${showDate(p.date)}, reference ${p.number}` : '';
+    return { stage: 'Paid', internal: `Paid${on}.`, external: `Invoice ${ref} for ${amount} was paid${on}. Remittance advice has been sent.`, waitingFor: null };
+  }
+  if (i.status === 'rejected') return { stage: 'Rejected', internal: `Rejected: ${i.hold_reason}`, external: `Invoice ${ref} for ${amount} was not accepted. A colleague will write to you with the reason.`, waitingFor: null };
+  if (i.disputed) return { stage: 'In dispute', internal: i.hold_reason ?? 'In dispute.', external: `Invoice ${ref} for ${amount} is being queried by our team. A colleague will contact you about it.`, waitingFor: null };
+  if (i.status === 'posted') {
+    const run = await maybe(ctx, "select r.number, r.pay_date, r.status from payment_run_items x join payment_runs r on r.id = x.run_id where x.org_id = $1 and x.invoice_id = $2 and x.included and r.status in ('proposed','approved') limit 1", [ctx.org.id, id]);
+    if (run) return { stage: 'In a payment run', internal: `In payment run ${run.number}, to pay on ${showDate(run.pay_date)}.`, external: `Invoice ${ref} for ${amount} is approved and is planned for payment on ${showDate(run.pay_date)}.`, waitingFor: null };
+    const late = i.due_date < ctx.today;
+    return { stage: 'Ready to pay', internal: `Approved. Due ${showDate(i.due_date)}${late ? ` (${relative(i.due_date, ctx.today)})` : ''}, and will be picked up by the next payment run.`, external: `Invoice ${ref} for ${amount} is approved. ${late ? 'It will be included in our next payment run.' : `It is due for payment on ${showDate(i.due_date)}.`}`, waitingFor: null };
+  }
+  if (i.status === 'approval') {
+    const t = await maybe(ctx, "select t.assignee_id, u.name from tasks t left join users u on u.id = t.assignee_id where t.org_id = $1 and t.entity_id = $2 and t.kind = 'approve_invoice' and t.status = 'open'", [ctx.org.id, id]);
+    return { stage: 'Waiting for approval', internal: `Waiting for ${t?.name ?? 'the finance manager'} to approve. There is no purchase order.`, external: `Invoice ${ref} for ${amount} did not quote a purchase order, so it is with the budget holder for approval. Quoting an order number on future invoices will speed up payment.`, waitingFor: { name: t?.name ?? 'the finance manager', userId: t?.assignee_id ?? null } };
+  }
+  const lines = await ctx.db.q('select l.*, p.received, p.qty as ordered, p.invoiced, p.description as item, p.unit_price as agreed from ap_invoice_lines l left join po_line_position p on p.po_line_id = l.po_line_id where l.invoice_id = $1 order by l.line_no', [id]);
+  const po = i.po_id ? await maybe(ctx, 'select o.number, o.receiver_id, u.name as receiver from purchase_orders o left join users u on u.id = o.receiver_id where o.id = $1', [i.po_id]) : null;
+  const short = lines.filter((l) => ['qty', 'no_receipt'].includes(l.match_status));
+  const price = lines.filter((l) => l.match_status === 'price'), extra = lines.filter((l) => l.match_status === 'no_line');
+  const say: string[] = [];
+  if (short.length) say.push(`Our records for order ${po?.number} show ${short.map((l) => `${qtyText(l.received - l.invoiced)} received out of the ${qtyText(l.qty)} you have invoiced (${l.item})`).join(' and ')}. We have asked our team to confirm the remaining ${short.length === 1 ? qtyText(l_short(short[0])) : 'items'}. If they have not been sent yet, please tell us the delivery date, or send a credit note for the difference so that we can pay for what has arrived`);
+  if (price.length) say.push(price.map((l) => `${l.item} was ordered at ${money(l.agreed)} each and invoiced at ${money(l.unit_price)}. Please confirm the price or send a credit note`).join('. '));
+  if (extra.length) say.push(`${extra.map((l) => l.description).join(' and ')} ${extra.length === 1 ? 'does' : 'do'} not appear on our order. Please tell us who asked for ${extra.length === 1 ? 'it' : 'them'}`);
+  return {
+    stage: 'On hold', internal: i.hold_reason ?? 'On hold.',
+    external: `Invoice ${ref} for ${amount} is on hold. ${say.join('. ') || 'We are checking it against our order'}.`,
+    waitingFor: short.length ? { name: po?.receiver ?? 'the receiver', userId: po?.receiver_id ?? null } : price.length ? { name: 'the finance manager', userId: null } : extra.length ? { name: 'accounts payable', userId: null } : null,
+  };
+}
+const l_short = (l: any): number => l.qty - (l.received - l.invoiced);
+
+/** A supplier chases. The reply is prepared from the live position, and whoever is holding things up is reminded. */
+export async function answerEnquiry(ctx: Ctx, messageId: string): Promise<string | null> {
+  const m = await one(ctx, 'select * from messages where org_id = $1 and id = $2', [ctx.org.id, messageId]);
+  if (!m.supplier_id) return null;
+  const sup = await one(ctx, 'select * from suppliers where org_id = $1 and id = $2', [ctx.org.id, m.supplier_id]);
+  const text = `${m.subject}\n${m.body}`.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const all = await ctx.db.q<ApInvoice>("select * from ap_invoices where org_id = $1 and supplier_id = $2 and kind = 'invoice' order by invoice_date desc", [ctx.org.id, m.supplier_id]);
+  const named = all.filter((i) => { const r = i.supplier_ref.toUpperCase().replace(/[^A-Z0-9]/g, ''); return r.length >= 3 && text.includes(r); });
+  const about = named.length ? named : all.filter((i) => !['paid', 'rejected'].includes(i.status));
+  const parts: string[] = [];
+  for (const i of about.slice(0, 10)) {
+    const e = await explain(ctx, i.id);
+    parts.push(e.external);
+    if (e.waitingFor && i.po_id) {
+      const t = await maybe(ctx, "select * from tasks where org_id = $1 and kind = 'confirm_receipt' and entity_id = $2 and status = 'open'", [ctx.org.id, i.po_id]);
+      if (t && t.last_reminded !== ctx.today) {
+        await ctx.db.q('update tasks set reminders = reminders + 1, last_reminded = $2, priority = \'high\' where id = $1', [t.id, ctx.today]);
+        await audit(ctx, 'po', i.po_id, 'reminded', `${e.waitingFor.name} reminded to confirm the delivery, because ${sup.name} asked about ${i.supplier_ref}`);
+        await automated(ctx, 'reminder', 'po', i.po_id);
+      }
+    }
+  }
+  const refs = m.body.match(/\b(?:invoice|inv)[\s#:.no]*([A-Z0-9][A-Z0-9/-]{2,})/i);
+  const body = parts.length ? parts.join('\n\n')
+    : refs ? `We have no record of invoice ${refs[1]}. Please send a copy to this address and quote our purchase order number.` : 'All of the invoices we hold for you have been paid. If you are expecting payment for another, please send a copy and quote our purchase order number.';
+  const id = await sendMessage(ctx, { kind: 'enquiry_reply', to: m.from_addr, status: 'draft', entity: about[0] ? 'ap_invoice' : undefined, entityId: about[0]?.id, supplierId: m.supplier_id, replyTo: messageId, subject: /^re:/i.test(m.subject) ? m.subject : `Re: ${m.subject}`, body: `Thank you for your message.\n\n${body}\n\nAccounts payable\n${ctx.org.name}` });
+  await audit(ctx, 'message', messageId, 'reply_prepared', `Reply prepared for ${sup.name}`, { replyId: id });
+  await automated(ctx, 'enquiry_reply', 'message', messageId);
+  return id;
+}

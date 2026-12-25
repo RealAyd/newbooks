@@ -1,0 +1,76 @@
+import { randomBytes } from 'node:crypto';
+import { Db, migrate, openPglite, openPostgres } from '@/server/db/client';
+import { Ctx, Org, Role } from '@/server/context';
+import { addMember, createOrganisation, ctxFor, departments, saveDepartment, systemCtx } from '@/server/org';
+import { saveSupplier, verifyBank } from '@/server/domain/payables';
+import { saveCustomer } from '@/server/domain/receivables';
+import { controlChecks } from '@/server/domain/close';
+import { balanceSheet, trialBalance } from '@/server/domain/ledger';
+import { setBudget } from '@/server/domain/budgets';
+import { sum } from '@/lib/money';
+import type { Day } from '@/lib/dates';
+
+export const T: Day = '2026-10-14';
+/** Every suite gets its own empty database: in memory by default, or on a real server when TEST_POSTGRES is set. */
+export async function freshDb(): Promise<Db> {
+  const server = process.env.TEST_POSTGRES;
+  if (!server) { const d = await openPglite(); await migrate(d); return d; }
+  const name = `nb_test_${randomBytes(6).toString('hex')}`;
+  const admin = await openPostgres(server);
+  await admin.exec(`create database ${name}`);
+  const url = new URL(server); url.pathname = `/${name}`;
+  const d = await openPostgres(url.toString());
+  await migrate(d);
+  return { ...d, close: async () => { await d.close(); await admin.exec(`drop database ${name}`); await admin.close(); } };
+}
+
+export interface World { db: Db; org: Org; as(who: string): Ctx; acc(code: string): string; dept(code: string): string; supplier: Record<string, string>; customer: Record<string, string>; bank: string; at(d: Day): World }
+const PEOPLE: [string, Role, string | null, number][] = [
+  ['assistant', 'finance_assistant', null, 0], ['accountant', 'management_accountant', null, 0], ['manager', 'finance_manager', null, 5_000_000], ['director', 'finance_director', null, 50_000_000],
+  ['ceo', 'ceo', null, 100_000_000], ['holder', 'budget_holder', 'IT', 500_000], ['staff', 'staff', 'IT', 0], ['auditor', 'auditor', null, 0], ['practice', 'practice_accountant', null, 0],
+];
+export async function world(o: { sector?: Org['sector']; today?: Day; yearStart?: number; db?: Db; name?: string } = {}): Promise<World> {
+  const db = o.db ?? (await freshDb());
+  let today = o.today ?? T;
+  const org = await createOrganisation(db, { name: o.name ?? 'Test Ltd', sector: o.sector ?? 'business', yearStartMonth: o.yearStart ?? 4, vatNumber: 'GB123456789' }, today);
+  const sys = systemCtx(db, org, today);
+  await saveDepartment(sys, { code: 'IT', name: 'IT' }); await saveDepartment(sys, { code: 'OPS', name: 'Operations' });
+  const depts = await departments(sys);
+  const ids = new Map<string, string>();
+  const tag = randomBytes(3).toString('hex');
+  // Hashing real passwords for nine people would dominate the run, so tests insert users directly.
+  for (const [name, role, dept, limit] of PEOPLE) {
+    const [u] = await db.q("insert into users (email, name, password_hash) values ($1,$2,'none') returning id", [`${name}.${tag}@test.example`, name]);
+    await addMember(sys, { name, email: `${name}.${tag}@test.example`, role, departmentId: dept ? depts.find((d) => d.code === dept)!.id : null, approvalLimit: limit });
+    ids.set(name, u.id);
+  }
+  const accs = new Map((await db.q('select id, code from accounts where org_id = $1', [org.id])).map((a) => [a.code, a.id]));
+  const ctxs = new Map<string, Ctx>();
+  for (const [name] of PEOPLE) ctxs.set(name, (await ctxFor(db, org.id, ids.get(name)!, today))!);
+  const w: World = {
+    db, org, supplier: {}, customer: {}, bank: (await db.q("select b.id from bank_accounts b join accounts a on a.id = b.account_id where b.org_id = $1 and a.code = '1200'", [org.id]))[0].id,
+    as: (who) => ({ ...(who === 'system' ? sys : ctxs.get(who)!), today }),
+    acc: (code) => { const a = accs.get(code); if (!a) throw new Error(`No account ${code}`); return a; },
+    dept: (code) => depts.find((d) => d.code === code)!.id,
+    at: (d) => { today = d; return w; },
+  };
+  for (const [key, name, vat] of [['screens', 'Northlight Displays Ltd', 'GB987654321'], ['clean', 'Brightway Cleaning Ltd', 'GB111222333'], ['small', 'Fern Sole Trader', '']] as const) {
+    const id = await saveSupplier(w.as('assistant'), { name, email: `accounts@${key}.example`, vatNumber: vat, termsDays: 30, sortCode: '20-00-00', accountNumber: '12345678' });
+    await verifyBank(w.as('manager'), id, 'Called the number on file');
+    w.supplier[key] = id;
+  }
+  for (const [key, name] of [['harbour', 'Harbour Hotels Ltd'], ['council', 'Eastmere Council']] as const) w.customer[key] = await saveCustomer(w.as('assistant'), { name, email: `pay@${key}.example`, termsDays: 30, chase: true });
+  for (const [code, dept, monthly] of [['7100', 'IT', 200_000], ['7110', 'IT', 150_000], ['7040', 'OPS', 80_000]] as const) await setBudget(w.as('accountant'), today >= '2027-04-01' ? 2028 : 2027, w.acc(code), w.dept(dept), Array(12).fill(monthly));
+  return w;
+}
+
+/** The accounting identities that must hold after anything at all has happened. */
+export async function invariants(w: World): Promise<{ ok: boolean; why: string[] }> {
+  const c = w.as('manager'), why: string[] = [];
+  for (const k of await controlChecks(c, c.today)) if (k.difference) why.push(`${k.name}: ledger ${k.ledger}, detail ${k.detail}`);
+  const tb = await trialBalance(c, c.today);
+  if (sum(tb, (a) => a.balance) !== 0) why.push(`Trial balance is out by ${sum(tb, (a) => a.balance)}`);
+  if (!(await balanceSheet(c, c.today)).balances) why.push('Balance sheet does not balance');
+  return { ok: !why.length, why };
+}
+export const codes = async (w: World, journalId: string) => Object.fromEntries((await w.db.q('select a.code, sum(l.debit - l.credit) as v from journal_lines l join accounts a on a.id = l.account_id where l.journal_id = $1 group by a.code order by a.code', [journalId])).map((r) => [r.code, r.v]));
