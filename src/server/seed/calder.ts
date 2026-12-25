@@ -3,7 +3,7 @@ import { UserError } from '../context';
 import { createOrganisation, departments, saveBank, saveDepartment, systemCtx } from '../org';
 import { addFile, attachEvidence, commitMigration, createProject, FileKind, rehearse, saveMapping } from '../domain/migration';
 import { decideJournal, periodFor, submitJournal } from '../domain/ledger';
-import { decideTransfer, requestTransfer, setBudget } from '../domain/budgets';
+import { decideBudget, decideTransfer, requestTransfer, setBudget, submitBudget } from '../domain/budgets';
 import { createRequisition, decideRequisition, recordReceipt } from '../domain/purchasing';
 import { approveRun, decideInvoice, proposeRun, recodeInvoice, releaseRun, saveSupplier, verifyBank } from '../domain/payables';
 import { createSale, setSaleDispute } from '../domain/receivables';
@@ -109,7 +109,9 @@ export async function calder(db: Db, today: Day, people: People): Promise<void> 
     ['6000', 'FIN', flat(9_900)], ['6010', 'FIN', flat(1_150)], ['6020', 'FIN', flat(300)], ['6030', 'FIN', flat(350)], ['7210', 'FIN', flat(150)], ['7300', 'FIN', flat(350)], ['7310', 'FIN', flat(1_075)], ['7500', 'FIN', flat(230)],
     ['4000', 'PRJ', flat(122_000)], ['4010', 'DES', flat(14_500)], ['4020', 'OPS', flat(4_350)],
   ];
-  s.on(day(0, 1), '09:30', async () => { for (const [a, d, m] of BUDGET) await setBudget(s.as('tom'), +S0.slice(0, 4) + (S0.slice(5, 7) === '01' ? 0 : 1), acc[a], dept[d], m); });
+  const FY = +S0.slice(0, 4) + (S0.slice(5, 7) === '01' ? 0 : 1);
+  s.on(day(0, 1), '09:30', async () => { for (const [a, d, m] of BUDGET) await setBudget(s.as('tom'), FY, acc[a], dept[d], m); await submitBudget(s.as('tom'), FY); });
+  s.on(day(0, 1), '16:20', () => decideBudget(s.as('daniel'), FY, true));
 
   // Moving in -------------------------------------------------------------------------------------
   const kestrelEnd = addDays(today, 80), cleanEnd = addDays(today, 95), insureEnd = addDays(today, 128);

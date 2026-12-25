@@ -53,7 +53,40 @@ const EDUCATION: Seed[] = [
 export async function createChart(ctx: Ctx): Promise<void> {
   const rows = ctx.org.sector === 'academy' ? [...CHART.filter((c) => !['4000', '4010', '4020', '5000', '5010', '5020', '3000'].includes(c[0])), ...EDUCATION] : CHART;
   for (const [code, name, type, fs, control, ct] of rows)
-    await ctx.db.q('insert into accounts (org_id, code, name, type, fs_line, control, ct_treatment, vat_blocked) values ($1,$2,$3,$4,$5,$6,$7,$8)', [ctx.org.id, code, name, type, fs, control ?? null, ct ?? 'allowable', VAT_BLOCKED.has(code)]);
+    await ctx.db.q('insert into accounts (org_id, code, name, type, fs_line, control, ct_treatment, vat_blocked, allowance) values ($1,$2,$3,$4,$5,$6,$7,$8,$9)', [ctx.org.id, code, name, type, fs, control ?? null, ct ?? 'allowable', VAT_BLOCKED.has(code), ['0020', '0030', '0040'].includes(code)]);
+}
+
+/** What sort of account each line of the statements holds, and how corporation tax treats it. */
+export const typeOf = (line: FsLine): Account['type'] => (['turnover', 'other_income'].includes(line) ? 'income' : line === 'equity' ? 'equity' : ['creditors', 'long_term'].includes(line) ? 'liability' : FS[line].side === 'bs' ? 'asset' : 'expense');
+export const treatmentOf = (line: FsLine): string => (line === 'depreciation' ? 'depreciation' : line === 'tax' ? 'tax' : 'allowable');
+/** Adds an account, or renames one. The kind of account and where it appears never change once it exists, so earlier statements still agree. */
+export async function saveAccount(ctx: Ctx, a: { code: string; name: string; line: string; active?: boolean; /** Not allowed as a cost when corporation tax is worked out. */ taxed?: boolean; /** Equipment that can be written off against tax in the year it is bought. */ allowance?: boolean }, id?: string): Promise<string> {
+  need(ctx, 'settings.manage');
+  const name = a.name.trim(), code = a.code.trim();
+  if (!name) throw new UserError('Give the account a name.');
+  return inTx(ctx, async (c) => {
+    if (id) {
+      const old = await one<Account>(c, 'select * from accounts where org_id = $1 and id = $2 for update', [c.org.id, id], 'That account was not found.');
+      const off = a.active === false;
+      if (off && old.control) throw new UserError(`NewBooks posts to ${old.code} ${old.name} itself, so it has to stay in use.`);
+      if (off && (await balanceOf(c, id, '9999-12-31'))) throw new UserError(`${old.code} ${old.name} still has a balance. Clear it with a journal first.`);
+      await c.db.q('update accounts set name = $2, active = $3 where id = $1', [id, name, !off]);
+      await audit(c, 'account', id, 'updated', `${old.code} ${old.name === name ? name : `renamed from ${old.name} to ${name}`}${off === !old.active ? '' : off ? ', no longer in use' : ', back in use'}`);
+      return id;
+    }
+    if (!/^\d{4}$/.test(code)) throw new UserError('Account codes have four digits, like 7030.');
+    if (!(a.line in FS)) throw new UserError('Choose where the account appears in the statements.');
+    if ((await c.db.q('select 1 from accounts where org_id = $1 and code = $2', [c.org.id, code])).length) throw new UserError(`${code} is already in use.`);
+    const line = a.line as FsLine;
+    // Things kept for years need two accounts side by side: what they cost, and how much of that has been used up.
+    const pair = line === 'fixed_assets' ? String(Number(code) + 1).padStart(4, '0') : null;
+    if (pair && (await c.db.q('select 1 from accounts where org_id = $1 and code = $2', [c.org.id, pair])).length) throw new UserError(`Fixed assets need two codes in a row, and ${pair} is already in use.`);
+    const add = async (code: string, name: string, treatment: string) => (await c.db.q<{ id: string }>('insert into accounts (org_id, code, name, type, fs_line, ct_treatment, allowance) values ($1,$2,$3,$4,$5,$6,$7) returning id', [c.org.id, code, name, typeOf(line), line, treatment, treatment === 'capital' && !!a.allowance]))[0].id;
+    const made = await add(code, pair ? `${name}: cost` : name, pair ? 'capital' : a.taxed && typeOf(line) === 'expense' && treatmentOf(line) === 'allowable' ? 'disallowable' : treatmentOf(line));
+    if (pair) await add(pair, `${name}: depreciation`, 'allowable');
+    await audit(c, 'account', made, 'added', `${code} ${name} added under ${FS[line].label.toLowerCase()}`);
+    return made;
+  });
 }
 
 export async function createYear(ctx: Ctx, fy: number): Promise<void> {
@@ -196,6 +229,8 @@ export async function reverseManual(ctx: Ctx, id: string, date: Day, reason: str
 }
 
 // Balances ------------------------------------------------------------------------------------
+/** A balance the way people say it: what is owed, earned or held counts as a plain number, whichever side of the ledger it sits on. */
+export const natural = (a: { type: string }, amount: number): number => (['liability', 'equity', 'income'].includes(a.type) ? -amount : amount) || 0;
 
 export interface Balance extends Account { balance: number }
 /** Debit-positive balances at a date. Income and expense are for the financial year containing the date; earlier years sit in retained earnings. */

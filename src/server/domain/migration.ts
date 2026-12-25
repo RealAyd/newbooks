@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { Ctx, UserError, asSystem, inTx, need } from '../context';
 import { audit, maybe, nextNumber, one } from '../core';
-import { Account, FS, FsLine, accounts, control, post, periodFor, trialBalance } from './ledger';
+import { FS, FsLine, accounts, control, post, periodFor, treatmentOf, trialBalance, typeOf } from './ledger';
 import { tokens } from './coding';
 import { controlChecks } from './close';
 import { store } from './documents';
@@ -68,7 +68,6 @@ export async function files(ctx: Ctx, id: string): Promise<Partial<Record<FileKi
   return Object.fromEntries((await ctx.db.q('select kind, filename, rows from migration_files where org_id = $1 and migration_id = $2', [ctx.org.id, id])).map((f) => [f.kind, { filename: f.filename, rows: f.rows }]));
 }
 
-const TYPE_OF: Record<FsLine, Account['type']> = { turnover: 'income', other_income: 'income', cost_of_sales: 'expense', staff_costs: 'expense', premises: 'expense', it: 'expense', admin: 'expense', depreciation: 'expense', tax: 'expense', fixed_assets: 'asset', debtors: 'asset', cash: 'asset', creditors: 'liability', long_term: 'liability', equity: 'equity' };
 const KNOWN: [RegExp, string][] = [
   [/\b(debtors?|receivables?|sales ledger)\b.*\b(control|trade|ledger)?/i, '1100'], [/\b(goods received|grni|received not invoiced)\b/i, '2110'], [/\b(creditors?|payables?|purchase ledger)\b/i, '2100'],
   [/\b(sales|output) (tax|vat)\b/i, '2200'], [/\b(purchase|input) (tax|vat)\b/i, '2201'], [/\bvat\b|\bvalue added/i, '2202'], [/^(sales|turnover|revenue)\b/i, '4000'], [/\b(paye|national insurance|nic)\b.*(liabil|owed|control|payable)?/i, '2210'], [/\bretained|profit and loss (account|reserve)|reserves?\b/i, '3100'], [/\bsuspense\b/i, '2900'], [/\bprepay/i, '1150'], [/\baccrual/i, '2120'], [/\bdeferred income/i, '2130'],
@@ -209,7 +208,7 @@ async function load(ctx: Ctx, m: Project, d: Data): Promise<MigrationReport['loa
     if (v.startsWith('new:')) {
       const line = v.slice(4) as FsLine;
       if (code.has(t.code)) throw new UserError(`NewBooks already has an account ${t.code}, so ${t.name} can't be added with that code. Map it to an existing account.`);
-      const [a] = await ctx.db.q('insert into accounts (org_id, code, name, type, fs_line) values ($1,$2,$3,$4,$5) returning id', [ctx.org.id, t.code, t.name || t.code, TYPE_OF[line], line]);
+      const [a] = await ctx.db.q('insert into accounts (org_id, code, name, type, fs_line, ct_treatment) values ($1,$2,$3,$4,$5,$6) returning id', [ctx.org.id, t.code, t.name || t.code, typeOf(line), line, treatmentOf(line)]);
       code.set(t.code, a.id); to.set(t.code, a.id);
     } else to.set(t.code, code.get(v)!);
   }

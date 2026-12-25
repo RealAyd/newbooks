@@ -1,8 +1,8 @@
 import { Ctx, UserError, inTx, need, asSystem } from '../context';
-import { audit, finishTasks, nextNumber, one, raiseTask } from '../core';
-import { yearOf } from './ledger';
-import { addDays, Day } from '@/lib/dates';
-import { money } from '@/lib/money';
+import { audit, finishTasks, maybe, nextNumber, one, raiseTask } from '../core';
+import { createYear, yearOf } from './ledger';
+import { addDays, Day, fyLabel } from '@/lib/dates';
+import { bp, money, sum } from '@/lib/money';
 
 export interface Position { budget: number; actual: number; committed: number; reserved: number; available: number }
 /**
@@ -44,12 +44,98 @@ export async function setBudget(ctx: Ctx, fy: number, accountId: string, departm
   need(ctx, 'budget.edit');
   if (months.length !== 12 || months.some((m) => !Number.isSafeInteger(m))) throw new UserError('Enter an amount for each of the twelve months.');
   await inTx(ctx, async (c) => {
+    await changeable(c, fy);
     for (let i = 0; i < 12; i++)
       await c.db.q('insert into budgets (org_id, fy, period_no, account_id, department_id, amount) values ($1,$2,$3,$4,$5,$6) on conflict (org_id, fy, period_no, account_id, department_id) do update set amount = excluded.amount', [c.org.id, fy, i + 1, accountId, departmentId, months[i]]);
     const a = await one(c, 'select code, name from accounts where org_id = $1 and id = $2', [c.org.id, accountId]);
     await audit(c, 'budget', accountId, 'set', `Budget set for ${a.code} ${a.name}: ${money(months.reduce((x, y) => x + y, 0))}`, { fy, departmentId, months });
   });
 }
+
+// Preparing and approving a year ---------------------------------------------------------------
+
+export interface BudgetYear { id: string | null; fy: number; label: string; status: 'draft' | 'submitted' | 'approved'; submitted_by: string | null; submitted: string | null; submitted_on: Day | null; approved: string | null; approved_on: Day | null }
+export async function budgetYear(ctx: Ctx, fy: number): Promise<BudgetYear> {
+  const y = await maybe(ctx, 'select y.*, s.name as submitted, a.name as approved from budget_years y left join users s on s.id = y.submitted_by left join users a on a.id = y.approved_by where y.org_id = $1 and y.fy = $2', [ctx.org.id, fy]);
+  return { id: null, submitted_by: null, submitted: null, submitted_on: null, approved: null, approved_on: null, status: 'draft', ...y, fy, label: fyLabel(fy, ctx.org.year_start_month) } as BudgetYear;
+}
+async function changeable(ctx: Ctx, fy: number): Promise<void> {
+  const y = await budgetYear(ctx, fy);
+  if (y.status === 'approved') throw new UserError(`The ${y.label} budget has been approved. Ask for a transfer to move money between budgets.`);
+  if (y.status === 'submitted') throw new UserError(`The ${y.label} budget is waiting for approval, so it can't change until that is decided.`);
+}
+export interface BudgetLine { account_id: string; code: string; name: string; type: 'income' | 'expense'; department_id: string; department: string; months: number[]; total: number }
+/** The whole budget for a year, income first, with an amount for each month. */
+export async function budgetLines(ctx: Ctx, fy: number, departmentId?: string | null): Promise<BudgetLine[]> {
+  const rows = await ctx.db.q<BudgetLine & { period_no: number; amount: number }>("select b.account_id, a.code, a.name, a.type, b.department_id, d.name as department, b.period_no, b.amount from budgets b join accounts a on a.id = b.account_id join departments d on d.id = b.department_id where b.org_id = $1 and b.fy = $2 and ($3::uuid is null or b.department_id = $3) order by (a.type = 'income') desc, a.code, d.name, b.period_no", [ctx.org.id, fy, departmentId ?? null]);
+  const by = new Map<string, BudgetLine>();
+  for (const { period_no, amount, ...r } of rows) {
+    const k = `${r.account_id}:${r.department_id}`, l = by.get(k) ?? { ...r, months: Array<number>(12).fill(0), total: 0 };
+    l.months[period_no - 1] = amount; l.total += amount; by.set(k, l);
+  }
+  return [...by.values()].filter((l) => l.months.some(Boolean));
+}
+/**
+ * A first draft of a year, from the year before. "budget" carries the budget forward. "actual" uses what really
+ * happened in the months that have finished, and the budget for the rest. Depreciation and tax are left out of "actual"
+ * where there is no department to give them to.
+ */
+export async function prepareBudget(ctx: Ctx, fy: number, from: 'budget' | 'actual', change: { income: number; costs: number }): Promise<number> {
+  need(ctx, 'budget.edit');
+  for (const v of [change.income, change.costs]) if (!Number.isInteger(v) || Math.abs(v) > 10_000) throw new UserError('Enter a change between -100% and 100%.');
+  const now = yearOf(ctx, ctx.today).fy;
+  if (fy < now || fy > now + 1) throw new UserError('A budget can be prepared for this year or next year.');
+  return inTx(ctx, async (c) => {
+    await changeable(c, fy);
+    await createYear(c, fy);
+    const base = new Map((await budgetLines(c, fy - 1)).map((l) => [`${l.account_id}:${l.department_id}`, { account: l.account_id, department: l.department_id, type: l.type as string, months: l.months }]));
+    if (from === 'actual') {
+      const done = (await c.db.q<{ number: number }>('select number from periods where org_id = $1 and fy = $2 and end_date < $3', [c.org.id, fy - 1, c.today])).map((p) => p.number);
+      if (!done.length) throw new UserError('No month of the year before has finished yet. Start from its budget instead.');
+      for (const b of base.values()) for (const n of done) b.months[n - 1] = 0;
+      const acts = await c.db.q<{ account_id: string; department_id: string; type: string; period_no: number; amount: number }>("select account_id, department_id, account_type as type, period_no, sum(case when account_type = 'income' then -amount else amount end) as amount from ledger_lines where org_id = $1 and fy = $2 and period_no = any($3::int[]) and account_type in ('income','expense') and department_id is not null group by 1, 2, 3, 4", [c.org.id, fy - 1, done]);
+      for (const a of acts) { const k = `${a.account_id}:${a.department_id}`, b = base.get(k) ?? { account: a.account_id, department: a.department_id, type: a.type, months: Array<number>(12).fill(0) }; b.months[a.period_no - 1] = a.amount; base.set(k, b); }
+    }
+    if (!base.size) throw new UserError('There is nothing in the year before to start from. Enter the budget a line at a time.');
+    await c.db.q('delete from budgets where org_id = $1 and fy = $2', [c.org.id, fy]);
+    // Whole pounds are easier to discuss, and a plan isn't accurate to the penny.
+    const planned = (v: number, p: number) => Math.round((v + bp(v, p)) / 100) * 100;
+    for (const b of base.values()) await c.db.q('insert into budgets (org_id, fy, period_no, account_id, department_id, amount) select $1, $2, x.n, $3, $4, x.v from unnest($5::int[], $6::bigint[]) as x(n, v)', [c.org.id, fy, b.account, b.department, b.months.map((_, i) => i + 1), b.months.map((v) => planned(v, b.type === 'income' ? change.income : change.costs))]);
+    const y = await yearRow(c, fy);
+    await audit(c, 'budget_year', y.id, 'prepared', `${fyLabel(fy, c.org.year_start_month)} budget drafted from last year's ${from === 'budget' ? 'budget' : 'results so far and budget'}`, { from, change });
+    return base.size;
+  });
+}
+const yearRow = async (ctx: Ctx, fy: number): Promise<{ id: string; status: string; submitted_by: string | null }> => { await ctx.db.q('insert into budget_years (org_id, fy) values ($1,$2) on conflict do nothing', [ctx.org.id, fy]); return one(ctx, 'select * from budget_years where org_id = $1 and fy = $2 for update', [ctx.org.id, fy]); };
+export async function submitBudget(ctx: Ctx, fy: number): Promise<void> {
+  need(ctx, 'budget.edit');
+  await inTx(ctx, async (c) => {
+    await changeable(c, fy);
+    const lines = await budgetLines(c, fy), label = fyLabel(fy, c.org.year_start_month);
+    if (!lines.length) throw new UserError(`Nothing has been entered for ${label} yet.`);
+    const income = sum(lines.filter((l) => l.type === 'income'), (l) => l.total), costs = sum(lines.filter((l) => l.type === 'expense'), (l) => l.total), y = await yearRow(c, fy);
+    await c.db.q("update budget_years set status = 'submitted', submitted_by = $2, submitted_on = $3, approved_by = null, approved_on = null where id = $1", [y.id, c.userId, c.today]);
+    await audit(c, 'budget_year', y.id, 'submitted', `${label} budget sent for approval: income ${money(income)}, costs ${money(costs)}`);
+    await finishTasks(c, 'budget_returned', y.id);
+    await raiseTask(c, { kind: 'approve_budget', title: `Approve the ${label} budget`, detail: `Income ${money(income, { round: true })}, costs ${money(costs, { round: true })}. Prepared by ${c.userName}.`, entity: 'budget_year', entityId: y.id, role: 'finance_director', due: addDays(c.today, 10) });
+  });
+}
+export async function decideBudget(ctx: Ctx, fy: number, approve: boolean, comment = ''): Promise<void> {
+  need(ctx, 'budget.approve');
+  await inTx(ctx, async (c) => {
+    const y = await yearRow(c, fy), label = fyLabel(fy, c.org.year_start_month);
+    if (y.status !== 'submitted') throw new UserError(`The ${label} budget isn't waiting for approval.`);
+    if (y.submitted_by === c.userId) throw new UserError('You sent this budget for approval, so someone else needs to approve it.');
+    if (!approve && !comment.trim()) throw new UserError('Say what needs to change, so it can be corrected.');
+    await c.db.q('update budget_years set status = $2, approved_by = $3, approved_on = $4 where id = $1', [y.id, approve ? 'approved' : 'draft', approve ? c.userId : null, approve ? c.today : null]);
+    await audit(c, 'budget_year', y.id, approve ? 'approved' : 'returned', `${label} budget ${approve ? 'approved' : 'sent back'}${comment.trim() ? `: ${comment.trim()}` : ''}`);
+    await finishTasks(c, 'approve_budget', y.id);
+    if (!approve) await raiseTask(asSystem(c), { kind: 'budget_returned', title: `Change the ${label} budget`, detail: comment.trim(), entity: 'budget_year', entityId: y.id, assignee: y.submitted_by, due: addDays(c.today, 5) });
+    else await finishTasks(c, 'budget_returned', y.id);
+  });
+}
+
+// Moving money between budgets ------------------------------------------------------------------
 
 export interface NewTransfer { amount: number; reason: string; fromAccount: string; fromDepartment: string; toAccount: string; toDepartment: string }
 export async function requestTransfer(ctx: Ctx, t: NewTransfer): Promise<string> {

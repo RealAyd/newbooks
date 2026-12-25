@@ -5,6 +5,8 @@ import { showDate } from '@/lib/dates';
 import { acc, qtyText } from '@/lib/money';
 
 const NUMBER = new Set<Kind>(['money', 'qty', 'pct', 'count']);
+/** A document number such as JNL-00564 is kept on one line. */
+const isCode = (v: unknown): boolean => typeof v === 'string' && /^[A-Z]{2,4}-\d+$/.test(v);
 export function shown(v: Value | undefined, kind?: Kind): string {
   if (v === null || v === undefined || v === '') return '';
   if (typeof v === 'string') return kind === 'date' ? showDate(v) : v;
@@ -22,7 +24,7 @@ export function Table<T extends Record<string, any>>({ cols, rows, href, total, 
     <thead><tr>{cols.map((c) => <th key={c.key} scope="col" className={c.kind && NUMBER.has(c.kind) ? 'n' : undefined}>{c.label || <span className="unseen">Action</span>}</th>)}</tr></thead>
     <tbody>{rows.map((r, i) => { const to = href?.(r); return <tr key={keyOf?.(r, i) ?? r.id ?? i} className={tone?.(r)}>{cols.map((c, j) => {
       const made = c.cell?.(r), body = c.cell ? (made || made === 0 ? <div className="v">{made}</div> : null) : shown(r[c.key], c.kind) || null;
-      return <td key={c.key} data-label={c.label} className={[c.kind && NUMBER.has(c.kind) ? 'n' : c.kind === 'date' ? 'date' : '', c.wide ? 'wide' : ''].join(' ').trim() || undefined}>{to && j === 0 ? <Link href={to}>{body}</Link> : body}</td>;
+      return <td key={c.key} data-label={c.label} className={[c.kind && NUMBER.has(c.kind) ? 'n' : c.kind === 'date' ? 'date' : '', c.wide ? 'wide' : '', isCode(body) ? 'code' : ''].filter(Boolean).join(' ') || undefined}>{to && j === 0 ? <Link href={to}>{body}</Link> : body}</td>;
     })}</tr>; })}</tbody>
     {last && <tfoot><tr>{cols.map((c) => <td key={c.key} data-label={c.label} className={c.kind && NUMBER.has(c.kind) ? 'n' : undefined}>{total![c.key] ?? ''}</td>)}</tr></tfoot>}
   </table></div>;
@@ -36,7 +38,7 @@ export function ResultTable({ result, caption, limit }: { result: Result; captio
   return <div className="scroll"><table className="figures">
     <caption className="unseen">{caption}</caption>
     <thead><tr>{cols.map((c) => <th key={c.key} scope="col" className={num(c)}>{c.label}</th>)}</tr></thead>
-    <tbody>{some.map((r, i) => <tr key={i} className={r.style}>{cols.map((c, j) => { const v = shown(r.cells[c.key], c.kind); return <td key={c.key} className={num(c)}>{r.href && j === at && v ? <Link href={r.href}>{v}</Link> : v}</td>; })}</tr>)}</tbody>
+    <tbody>{some.map((r, i) => <tr key={i} className={r.style}>{cols.map((c, j) => { const v = shown(r.cells[c.key], c.kind); return <td key={c.key} className={isCode(v) ? 'code' : num(c)}>{r.href && j === at && v ? <Link href={r.href}>{v}</Link> : v}</td>; })}</tr>)}</tbody>
     {total && <tfoot><tr>{cols.map((c) => <td key={c.key} className={num(c)}>{shown(total[c.key], c.kind)}</td>)}</tr></tfoot>}
   </table>{some.length < rows.length && <p className="more">{`${rows.length - some.length} more rows are in the full report.`}</p>}</div>;
 }

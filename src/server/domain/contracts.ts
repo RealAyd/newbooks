@@ -52,6 +52,17 @@ export async function decideContract(ctx: Ctx, id: string, decision: Contract['d
   });
 }
 
+/** Records that the supplier has been told, so nobody is reminded again. */
+export async function noticeGiven(ctx: Ctx, id: string, how: string): Promise<void> {
+  need(ctx, 'contracts.edit');
+  if (!how.trim()) throw new UserError('Say how and when the supplier was told. You may need to prove it later.');
+  await inTx(ctx, async (c) => {
+    const k = await one<Contract>(c, 'select * from contracts where org_id = $1 and id = $2 for update', [c.org.id, id]);
+    if (!(await finishTasks(c, 'serve_notice', id))) throw new UserError(`Nothing is waiting to be sent for ${k.number}.`);
+    await audit(c, 'contract', id, 'notice_given', `${k.number}: ${k.decision === 'end' ? 'notice given' : 'negotiations opened'}. ${how.trim()}`);
+  });
+}
+
 /** Raised early enough to act: 60 days before the last day for notice. */
 export async function raiseNotices(ctx: Ctx, ahead = 60): Promise<number> {
   const rows = await ctx.db.q<Contract>("select c.*, s.name as supplier from contracts c join suppliers s on s.id = c.supplier_id where c.org_id = $1 and c.decision = 'undecided' and c.end_date >= $2 and c.end_date - c.notice_days <= $3 and not exists (select 1 from tasks t where t.org_id = c.org_id and t.kind = 'contract_decision' and t.entity_id = c.id and t.status = 'open')", [ctx.org.id, ctx.today, addDays(ctx.today, ahead)]);

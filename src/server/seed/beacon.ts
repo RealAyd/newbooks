@@ -3,7 +3,7 @@ import { UserError } from '../context';
 import { createOrganisation, departments, saveBank, saveDepartment, systemCtx } from '../org';
 import { addFile, commitMigration, createProject, rehearse, saveMapping } from '../domain/migration';
 import { decideJournal, periodFor, submitJournal } from '../domain/ledger';
-import { setBudget } from '../domain/budgets';
+import { decideBudget, setBudget, submitBudget } from '../domain/budgets';
 import { createRequisition, decideRequisition, recordReceipt } from '../domain/purchasing';
 import { approveRun, captureInvoice, decideInvoice, proposeRun, releaseRun, verifyBank } from '../domain/payables';
 import { createSale } from '../domain/receivables';
@@ -73,7 +73,9 @@ export async function beacon(db: Db, today: Day, people: People): Promise<void> 
       ...Object.entries(grossBy).flatMap(([d, v]): [string, string, number[]][] => [['6000', d, flat(v)], ['6010', d, flat(Math.round(v * 0.116))], ['6020', d, flat(Math.round(v * 0.25))]]),
     ];
     for (const [a, d, m] of rows) for (const fy of [fyOf(S0, 9), fyOf(S0, 9) + 1]) await setBudget(s.as('kwame'), fy, acc[a], dept[d], m);
+    await submitBudget(s.as('kwame'), fyOf(S0, 9));
   });
+  s.on(day(0, 1), '15:40', () => decideBudget(s.as('naomi'), fyOf(S0, 9), true));
 
   // Opening balances, then the reserves are split between the funds they belong to.
   const ASSETS: [string, string, number, number, number, string][] = [['Science laboratory refit', '0010', 96_000, 120, 36, 'North site'], ['Student laptops (60)', '0020', 24_000, 48, 12, 'Library']];

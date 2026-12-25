@@ -134,7 +134,7 @@ export const CONTROL: Report[] = [
 /** Where a record lives in NewBooks, for anything that names one. */
 export function recordLink(type: string | null, id: string | null): string | null {
   if (!type || !id) return null;
-  const at: Record<string, string> = { requisition: '/purchasing/requisitions/', po: '/purchasing/orders/', grn: '/trail/grn/', ap_invoice: '/payables/', payment_run: '/payables/runs/', payment: '/trail/payment/', supplier: '/payables/suppliers/', ar_invoice: '/receivables/', receipt: '/trail/receipt/', customer: '/receivables/customers/', journal: '/ledger/journals/', contract: '/contracts/', asset: '/assets/', audit_request: '/audit/', document: '/documents/', migration: '/migration/', message: '/messages/', account: '/ledger/accounts/' };
+  const at: Record<string, string> = { requisition: '/purchasing/requisitions/', po: '/purchasing/orders/', grn: '/trail/grn/', ap_invoice: '/payables/', payment_run: '/payables/runs/', payment: '/trail/payment/', supplier: '/payables/suppliers/', ar_invoice: '/receivables/', receipt: '/trail/receipt/', customer: '/receivables/customers/', journal: '/ledger/journals/', contract: '/contracts/', asset: '/assets/', audit_request: '/audit/', document: '/documents/', migration: '/migration/', message: '/messages/', account: '/ledger/accounts/', budget_year: '/budgets?of=' };
   if (at[type]) return at[type] + id;
   return { period: '/close', vat_return: '/tax/vat', bursary: '/education/bursaries', fund: '/education', budget: '/budgets', budget_transfer: '/budgets/transfers', scenario: '/budgets/scenarios', bank_transaction: '/banking', bank_account: '/banking', department: '/settings/departments', user: '/settings/people', organisation: '/settings' }[type] ?? null;
 }

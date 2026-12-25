@@ -151,8 +151,8 @@ export async function ctEstimate(ctx: Ctx, fy: number): Promise<CtResult> {
   taxable += await back('depreciation', 'Add back depreciation and disposals', 'Accounting depreciation is not deductible. Capital allowances replace it.');
   taxable += await back('disallowable', 'Add back costs that are not deductible', 'Client entertaining, including the VAT on it, and fines');
 
-  const adds = await ctx.db.q<{ code: string; name: string; id: string; amount: number }>("select a.code, a.name, a.id, sum(l.amount) as amount from ledger_lines l join accounts a on a.id = l.account_id where l.org_id = $1 and a.ct_treatment = 'capital' and l.source not in ('opening','disposal') and l.date between $2 and $3 group by a.id having sum(l.amount) <> 0 order by a.code", [ctx.org.id, start, end]);
-  const plant = adds.filter((a) => a.code !== '0010'), premises = adds.filter((a) => a.code === '0010');
+  const adds = await ctx.db.q<{ code: string; name: string; id: string; allowance: boolean; amount: number }>("select a.code, a.name, a.id, a.allowance, sum(l.amount) as amount from ledger_lines l join accounts a on a.id = l.account_id where l.org_id = $1 and a.ct_treatment = 'capital' and l.source not in ('opening','disposal') and l.date between $2 and $3 group by a.id having sum(l.amount) <> 0 order by a.code", [ctx.org.id, start, end]);
+  const plant = adds.filter((a) => a.allowance), others = adds.filter((a) => !a.allowance);
   const aia = Math.min(Math.max(0, sum(plant, (a) => a.amount)), AIA_LIMIT);
   if (aia) { steps.push({ label: 'Annual investment allowance', amount: -aia, note: 'Full cost of equipment and furniture bought in the year, up to £1 million', items: plant.map((a) => ({ text: `${a.code} ${a.name}`, amount: -a.amount, href: `/ledger/accounts/${a.id}` })) }); taxable -= aia; }
   const [{ proceeds }] = await ctx.db.q<{ proceeds: number }>('select coalesce(sum(proceeds),0) as proceeds from assets where org_id = $1 and disposed_on between $2 and $3', [ctx.org.id, start, end]);
@@ -170,7 +170,7 @@ export async function ctEstimate(ctx: Ctx, fy: number): Promise<CtResult> {
     `Rates were checked on GOV.UK for periods up to ${showDate(CT_CHECKED_TO)}.${end > CT_CHECKED_TO ? ' This year runs past that date, so check whether the rates have changed.' : ''}`,
     'There are no dividends received from other companies, which would affect marginal relief.',
     inputs.associated ? `${inputs.associated} associated compan${inputs.associated === 1 ? 'y' : 'ies'}, so the limits are divided by ${inputs.associated + 1}.` : 'There are no associated companies.',
-    ...(premises.length ? [`${money(sum(premises, (p) => p.amount))} of leasehold improvements is left out of capital allowances. Some of it may qualify, so ask your adviser.`] : []),
+    ...(others.length ? [`${money(sum(others, (p) => p.amount))} spent on ${others.map((p) => p.name.replace(/: cost$/, '').toLowerCase()).join(' and ')} is left out of capital allowances. Some of it may qualify, so ask your adviser.`] : []),
     ...(plant.length ? ['None of the equipment bought is a car, and all of it is owned by the company.'] : []),
     ...(inputs.pool ? [] : ['No main pool has been entered, so there is no writing-down allowance.']),
   ];

@@ -25,11 +25,14 @@ export async function againstBudget(ctx: Ctx, from: Day, to: Day, o: { departmen
 }
 
 export interface Explained { account: { id: string; code: string; name: string; type: string }; department: string | null; from: Day; to: Day; actual: number; budget: number; variance: number; usual: number; months: number; reasons: Reason[] }
-interface Entry { id: string; journal_id: string; number: string; date: Day; amount: number; source: string; source_id: string | null; supplier: string | null; supplier_id: string | null; customer?: string | null; customer_id?: string | null; description: string; journal_description: string; po_id: string | null; po_number: string | null }
+interface Entry { id: string; journal_id: string; number: string; date: Day; amount: number; source: string; source_id: string | null; supplier: string | null; supplier_id: string | null; customer?: string | null; customer_id?: string | null; description: string; journal_description: string; po_id: string | null; po_number: string | null; ref?: string | null }
 
-export function linkFor(e: Pick<Entry, 'source' | 'source_id' | 'journal_id' | 'number' | 'po_id' | 'po_number'>): Link {
-  if (['ap_invoice', 'ap_credit'].includes(e.source) && e.source_id) return { label: e.number, href: `/payables/${e.source_id}` };
-  if (['ar_invoice', 'ar_credit'].includes(e.source) && e.source_id) return { label: e.number, href: `/receivables/${e.source_id}` };
+/** The document behind a ledger entry, named by the number printed on it. */
+export const DOC = "g.po_id, p.number as po_number, coalesce(bill.supplier_ref, sale.number) as ref";
+export const DOC_FROM = "left join grns g on l.source = 'grn' and g.id = l.source_id left join purchase_orders p on p.id = g.po_id left join ap_invoices bill on l.source in ('ap_invoice','ap_credit') and bill.id = l.source_id left join ar_invoices sale on l.source in ('ar_invoice','ar_credit') and sale.id = l.source_id";
+export function linkFor(e: Pick<Entry, 'source' | 'source_id' | 'journal_id' | 'number' | 'po_id' | 'po_number' | 'ref'>): Link {
+  if (['ap_invoice', 'ap_credit'].includes(e.source) && e.source_id) return { label: e.ref ?? e.number, href: `/payables/${e.source_id}` };
+  if (['ar_invoice', 'ar_credit'].includes(e.source) && e.source_id) return { label: e.ref ?? e.number, href: `/receivables/${e.source_id}` };
   if (e.source === 'grn' && e.po_id) return { label: e.po_number!, href: `/purchasing/orders/${e.po_id}` };
   return { label: e.number, href: `/ledger/journals/${e.journal_id}` };
 }
@@ -52,9 +55,8 @@ export async function explainAccount(ctx: Ctx, accountId: string, from: Day, to:
   if (first && startOfMonth(first) > start) start = startOfMonth(first);
   const months = first && start < from ? monthsBetween(start, from) : 0;
   const entries = (await ctx.db.q<Entry>(
-    `select l.id, l.journal_id, l.number, l.date, l.amount, l.source, l.source_id, s.name as supplier, l.supplier_id, c.name as customer, c.id as customer_id, coalesce(l.description, l.journal_description) as description, l.journal_description, g.po_id, p.number as po_number
-     from ledger_lines l left join suppliers s on s.id = l.supplier_id left join grns g on l.source = 'grn' and g.id = l.source_id left join purchase_orders p on p.id = g.po_id
-       left join ar_invoices i on l.source in ('ar_invoice','ar_credit') and i.id = l.source_id left join customers c on c.id = coalesce(l.customer_id, i.customer_id)
+    `select l.id, l.journal_id, l.number, l.date, l.amount, l.source, l.source_id, s.name as supplier, l.supplier_id, c.name as customer, c.id as customer_id, coalesce(l.description, l.journal_description) as description, l.journal_description, ${DOC}
+     from ledger_lines l left join suppliers s on s.id = l.supplier_id ${DOC_FROM} left join customers c on c.id = coalesce(l.customer_id, sale.customer_id)
      where l.org_id = $1 and l.account_id = $2 and ($3::uuid is null or l.department_id = $3) and l.date between $4 and $5 and l.source not in ('opening','opening_item') order by l.date, l.number`, [o, accountId, dept, months ? start : from, to])).map((e) => ({ ...e, amount: sign * e.amount }));
   const key = (e: Entry) => e.supplier_id ?? e.customer_id ?? kindOf(e.source === 'bank' || e.source === 'depreciation' || !e.description ? e.journal_description : e.journal_description || e.description);
   const groups = new Map<string, { name: string; party: boolean; now: Entry[]; then: Entry[] }>();
@@ -156,8 +158,8 @@ export async function explainMovement(ctx: Ctx, accountId: string, from: Day, to
   const sign = ['liability', 'equity', 'income'].includes(account.type) ? -1 : 1, yearly = ['income', 'expense'].includes(account.type) ? yearOf(ctx, from).start : '0001-01-01';
   const [{ opening }] = await ctx.db.q<{ opening: number }>('select coalesce(sum(amount),0) as opening from ledger_lines where org_id = $1 and account_id = $2 and date < $3 and date >= $4', [ctx.org.id, accountId, from, yearly]);
   const es = await ctx.db.q<Entry & { reversed: string | null }>(
-    `select l.id, l.journal_id, l.number, l.date, l.amount, l.source, l.source_id, s.name as supplier, l.supplier_id, coalesce(l.description, l.journal_description) as description, l.journal_description, g.po_id, p.number as po_number, r.source as reversed
-     from ledger_lines l left join suppliers s on s.id = l.supplier_id left join grns g on l.source = 'grn' and g.id = l.source_id left join purchase_orders p on p.id = g.po_id left join journals j on j.id = l.journal_id left join journals r on r.id = j.reversal_of
+    `select l.id, l.journal_id, l.number, l.date, l.amount, l.source, l.source_id, s.name as supplier, l.supplier_id, coalesce(l.description, l.journal_description) as description, l.journal_description, ${DOC}, r.source as reversed
+     from ledger_lines l left join suppliers s on s.id = l.supplier_id ${DOC_FROM} left join journals j on j.id = l.journal_id left join journals r on r.id = j.reversal_of
      where l.org_id = $1 and l.account_id = $2 and l.date between $3 and $4 order by l.date, l.number`, [ctx.org.id, accountId, from, to]);
   const by = new Map<string, { what: string; amount: number; count: number; all: Entry[] }>();
   for (const e of es) {
