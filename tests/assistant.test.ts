@@ -1,4 +1,7 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { call, fakeClaude, reply, say, withAi } from './claude';
 import { World, world } from './world';
 import { ask, suggestions, turns } from '@/server/assistant';
@@ -106,7 +109,22 @@ describe('asking Claude', () => {
     f.script = [() => reply([], 'refusal')];
     expect(await ask(on('manager'), 'Who owes us money?')).toMatchObject({ engine: 'rules', answer: { note: expect.stringContaining('Claude declined'), text: 'No customer owes anything.' } });
     f.script = [() => ({ status: 401, body: { type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } } })];
-    expect((await ask(on('manager'), 'Who owes us money?')).answer.note).toContain('key was refused');
+    expect((await ask(on('manager'), 'Who owes us money?')).answer.note).toContain('Claude refused this server\'s key or sign-in');
+  });
+  it('can use a sign-in instead of a key, but only one the server names', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'nb-ant-')), put = async (name: string, o: object) => { await mkdir(path.dirname(path.join(dir, name)), { mode: 0o700 }); await writeFile(path.join(dir, name), JSON.stringify(o), { mode: 0o600 }); };
+    await put('configs/default.json', { version: '1.0', authentication: { type: 'user_oauth' } });
+    await put('credentials/default.json', { version: '1.0', type: 'oauth_token', access_token: 'test-sign-in', expires_at: Math.floor(Date.now() / 1000) + 3600 });
+    // The empty key is what copying .env.example leaves behind.
+    vi.stubEnv('ANTHROPIC_API_KEY', ''); vi.stubEnv('ANTHROPIC_CONFIG_DIR', dir);
+    try {
+      expect((await ask(on('manager'), 'Who owes us money?')).engine).toBe('rules'); expect(f.sent).toEqual([]);
+      vi.stubEnv('ANTHROPIC_PROFILE', 'default'); f.script = [say('Nobody does.')];
+      expect((await ask(on('manager'), 'Who owes us money?')).engine).toBe('claude'); expect(f.heads.at(-1).authorization).toBe('Bearer test-sign-in');
+      vi.stubEnv('ANTHROPIC_PROFILE', 'nobody'); const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+      expect(await ask(on('manager'), 'Who owes us money?')).toMatchObject({ engine: 'rules', answer: { note: expect.stringContaining('Claude could not answer') } });
+      expect(log.mock.calls.flat().join(' ')).toContain('ANTHROPIC_PROFILE names the profile "nobody"'); log.mockRestore();
+    } finally { vi.unstubAllEnvs(); await rm(dir, { recursive: true }); }
   });
   it('remembers the last few questions as plain words', async () => {
     f.script = [say('It was fine.')]; await ask(on('ceo'), 'How was September?');

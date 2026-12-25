@@ -97,10 +97,10 @@ export async function askClaude(ctx: Ctx, question: string, history: Pick<Turn, 
     if (!text) return { failed: 'Claude gave no answer' };
     return { text, found, unsupported: unsupported(text, found, question), ...(last.stop_reason === 'max_tokens' ? { note: 'This answer was cut short because it was too long.' } : {}) };
   } catch (e) {
-    // The status and type are enough to find the cause. The question and the records stay out of the log.
+    // The status and type are enough to find the cause. The question and the records stay out of the log. A message about a setting holds neither.
     if (e instanceof Anthropic.APIError) console.error(`Claude API error ${e.status ?? ''} ${e.name}`);
-    else console.error('Assistant failed', (e as Error).name);
-    if (e instanceof Anthropic.AuthenticationError || e instanceof Anthropic.PermissionDeniedError) return { failed: 'The Claude API key was refused, and an administrator needs to check it' };
+    else console.error('Assistant failed', (e as Error).name, /^ANTHROPIC_/.test((e as Error).message) ? (e as Error).message : '');
+    if (e instanceof Anthropic.AuthenticationError || e instanceof Anthropic.PermissionDeniedError) return { failed: 'Claude refused this server\'s key or sign-in, and an administrator needs to check it' };
     if (e instanceof Anthropic.RateLimitError) return { failed: 'Claude is busy at the moment' };
     if (e instanceof Anthropic.APIConnectionError) return { failed: 'Claude could not be reached' };
     return { failed: 'Claude could not answer' };

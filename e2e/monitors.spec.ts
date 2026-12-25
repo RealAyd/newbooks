@@ -1,14 +1,17 @@
 import { expect, test, type Page } from '@playwright/test';
+import { addDays } from '../src/lib/dates';
+import { DAY, WRITTEN } from './day';
 import { as, bill, said } from './people';
 
 // The story the product is built around: ten monitors ordered, eight arrive, and the supplier bills for ten.
 test.describe.configure({ mode: 'serial' });
 let aisha: Page, marcus: Page, priya: Page, grace: Page, po = '', order = '', invoice = '', run = '';
-const ref = `ND-${Date.now().toString().slice(-6)}`, today = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Europe/London' });
+const ref = `ND-${Date.now().toString().slice(-6)}`;
 
 test.beforeAll(async ({ browser }) => { [aisha, marcus, priya, grace] = await Promise.all(['Aisha Rahman', 'Marcus Lee', 'Priya Nair', 'Grace Okafor'].map((n) => as(browser, n))); });
 
 test('someone asks for ten monitors, and sees what is left in the budget', async () => {
+  await expect(aisha.locator('.work li', { hasText: 'PO-00045' })).toContainText('Late, needed by 15 Dec');
   await aisha.goto('/purchasing/requisitions/new');
   await aisha.getByLabel('What you need').fill('Monitors for the new starters');
   await aisha.getByLabel('Supplier').selectOption({ label: 'Northlight Displays Ltd' });
@@ -43,7 +46,7 @@ test('eight arrive, and that is what is recorded', async () => {
 
 test('the invoice for ten is read, matched and held', async () => {
   await priya.goto('/payables/add');
-  await priya.getByLabel('Invoice files').setInputFiles(bill({ from: 'Northlight Displays Ltd', vat: 'GB 900 0001 01', ref, po, date: today, item: '27 inch monitor', qty: 10, unit: 18_500 }));
+  await priya.getByLabel('Invoice files').setInputFiles(bill({ from: 'Northlight Displays Ltd', vat: 'GB 900 0001 01', ref, po, date: WRITTEN, item: '27 inch monitor', qty: 10, unit: 18_500 }));
   await priya.getByRole('link', { name: `${ref}.pdf` }).click();
   await priya.waitForURL(/payables\/[0-9a-f-]{36}/); invoice = priya.url();
   await expect(priya.locator('.doc-head')).toContainText('On hold');
@@ -62,8 +65,7 @@ test('the last two arrive, and the invoice releases itself', async () => {
 });
 
 test('it is paid only after a second person approves', async () => {
-  const by = new Date(Date.now() + 40 * 864e5).toISOString().slice(0, 10);
-  await priya.goto(`/payables/runs?by=${by}`);
+  await priya.goto(`/payables/runs?by=${addDays(DAY, 40)}`);
   await expect(priya.getByRole('link', { name: ref })).toBeVisible();
   await priya.getByRole('button', { name: 'Prepare a payment run' }).click();
   await priya.waitForURL(/runs\/[0-9a-f-]{36}/); run = priya.url();

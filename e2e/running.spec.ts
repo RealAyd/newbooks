@@ -1,10 +1,10 @@
 import { expect, test, type Page } from '@playwright/test';
+import { WRITTEN } from './day';
 import { as, bill, said } from './people';
 
 // What happens when a supplier gets in touch, when people join and leave, and when the rules are changed.
 test.describe.configure({ mode: 'serial' });
 const secret = process.env.INBOUND_SECRET ?? 'e2e-inbound-secret-0000', cron = process.env.CRON_SECRET ?? 'e2e-cron-secret-0000', stamp = Date.now().toString().slice(-6);
-const today = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Europe/London' });
 let inbox = '';
 
 test.describe('a supplier gets in touch', () => {
@@ -34,7 +34,7 @@ test.describe('a supplier gets in touch', () => {
     await expect(aisha.locator('.history')).toContainText('Northlight Displays Ltd has asked when invoice ND-2005 will be paid.');
   });
   test('they can hand in an invoice on their own page, and one that can\'t be placed goes to a person', async () => {
-    await jo.getByLabel('Files to send').setInputFiles([bill({ from: 'Northlight Displays Ltd', vat: 'GB 900 0001 01', ref: `NL-${stamp}`, date: today, item: 'Spare stands', qty: 2, unit: 4_000 })]);
+    await jo.getByLabel('Files to send').setInputFiles([bill({ from: 'Northlight Displays Ltd', vat: 'GB 900 0001 01', ref: `NL-${stamp}`, date: WRITTEN, item: 'Spare stands', qty: 2, unit: 4_000 })]);
     await expect(jo.getByRole('status').filter({ hasText: `NL-${stamp}.pdf` })).toContainText('Somebody will check it');
     await expect(jo.getByRole('table', { name: 'Files being checked' })).toContainText(`NL-${stamp}.pdf`);
     await priya.goto('/work'); await priya.getByRole('link', { name: 'Check an invoice from Northlight Displays Ltd' }).click(); await expect(priya.locator('.note.hold')).toContainText('Choose an account for Spare stands.');

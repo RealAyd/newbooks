@@ -220,13 +220,16 @@ export async function finaliseVat(ctx: Ctx, start: Day, end: Day): Promise<strin
 
 /**
  * Rates by HMRC financial year, which starts on 1 April. Checked on GOV.UK on 25 December 2026.
- * Sources are listed in docs/uk-rules.md. Add a row when a Finance Act changes them.
+ * Sources are listed in docs/uk-rules.md. Add a row when a Finance Act changes them, and leave the earlier rows for the years they cover.
  */
-export const CT_RATES = [
-  { from: '2023-04-01', main: 2500, small: 1900, lower: 5_000_000, upper: 25_000_000, fraction: [3, 200] as const },
+export interface CtRates { from: Day; main: number; small: number; lower: number; upper: number; fraction: readonly [number, number] }
+export const CT_RATES: CtRates[] = [
+  { from: '2023-04-01', main: 2500, small: 1900, lower: 5_000_000, upper: 25_000_000, fraction: [3, 200] },
 ];
 export const CT_CHECKED_TO = '2027-03-31';
 const AIA_LIMIT = 100_000_000;
+/** Above this, tax is normally paid in instalments that start before the year ends. Associated companies share it, as they share the other limits. */
+const CT_INSTALMENTS = 150_000_000;
 const WDA_CHANGE = '2026-04-01';
 
 /** Main pool writing-down rate in hundredths of a percent: 18%, 14%, or HMRC's hybrid rounded up to two decimals. */
@@ -238,18 +241,29 @@ export function wdaRate(start: Day, end: Day): number {
 }
 export interface CtInputs { associated: number; losses: number; pool: number; adjustments: { label: string; amount: number }[] }
 export interface CtStep { label: string; amount: number; note?: string; href?: string; total?: boolean; items?: { text: string; amount: number; href?: string }[] }
-export interface CtResult { fy: number; start: Day; end: Day; complete: boolean; toDate: number; projected: number; steps: CtStep[]; taxable: number; tax: number; relief: number; rate: string; effective: number | null; alreadyProvided: number; payBy: Day; fileBy: Day; assumptions: string[]; inputs: CtInputs }
+export interface CtResult { fy: number; start: Day; end: Day; complete: boolean; toDate: number; projected: number; steps: CtStep[]; taxable: number; tax: number; relief: number; effective: number | null; alreadyProvided: number; payBy: Day; /** HMRC normally wants the tax in instalments, so `payBy` is not the day it is due. */ instalments: boolean; fileBy: Day; assumptions: string[]; inputs: CtInputs }
 
-/** Tax on a twelve-month period. Between the limits: main rate, less 3/200 of the distance to the upper limit. */
-export function ctOn(profit: number, associated = 0, months = 12): { tax: number; relief: number; rate: string } {
-  const r = CT_RATES[CT_RATES.length - 1];
-  if (profit <= 0) return { tax: 0, relief: 0, rate: 'No taxable profit' };
-  const lower = mulDiv(r.lower, months, 12 * (associated + 1)), upper = mulDiv(r.upper, months, 12 * (associated + 1));
-  if (profit <= lower) return { tax: mulDiv(profit, r.small, 10000), relief: 0, rate: 'Small profits rate, 19%' };
+/** Tax at one set of rates, on `part` of a `whole` year. Between the limits it is the main rate, less 3/200 of the distance to the upper limit. */
+export function ctOn(profit: number, associated = 0, part = 12, whole = 12, r: CtRates = CT_RATES[CT_RATES.length - 1]): { tax: number; relief: number; how: string } {
+  if (profit <= 0) return { tax: 0, relief: 0, how: 'No taxable profit' };
+  const lower = mulDiv(r.lower, part, whole * (associated + 1)), upper = mulDiv(r.upper, part, whole * (associated + 1));
+  if (profit <= lower) return { tax: mulDiv(profit, r.small, 10000), relief: 0, how: `Small profits rate, ${r.small / 100}%` };
   const full = mulDiv(profit, r.main, 10000);
-  if (profit > upper) return { tax: full, relief: 0, rate: 'Main rate, 25%' };
+  if (profit > upper) return { tax: full, relief: 0, how: `Main rate, ${r.main / 100}%` };
   const relief = mulDiv(upper - profit, r.fraction[0], r.fraction[1]);
-  return { tax: full - relief, relief, rate: 'Main rate of 25% less marginal relief' };
+  return { tax: full - relief, relief, how: relief ? `${r.main / 100}% of ${money(profit)} is ${money(full)}, less ${money(relief)} marginal relief` : `Main rate, ${r.main / 100}%` };
+}
+/** Tax for a year, at the rates in force on its dates. If they change part-way through, the profit and the limits are shared out by days, as HMRC does. */
+export function ctFor(profit: number, associated: number, start: Day, end: Day, rates: CtRates[] = CT_RATES): { tax: number; relief: number; how: string } {
+  const days = (a: Day, b: Day) => daysBetween(a, b) + 1, whole = days(start, end);
+  const parts = rates.map((r, i) => {
+    const next = rates[i + 1]?.from, from = i && r.from > start ? r.from : start, to = next && next <= end ? addDays(next, -1) : end;
+    return { r, from, to, n: from > to ? 0 : days(from, to) };
+  }).filter((p) => p.n > 0);
+  if (parts.length === 1 || profit <= 0) return ctOn(profit, associated, 1, 1, parts[0].r);
+  let left = profit;
+  const each = parts.map((p, i) => { const share = i === parts.length - 1 ? left : mulDiv(profit, p.n, whole); left -= share; return { ...p, ...ctOn(share, associated, p.n, whole, p.r), share }; });
+  return { tax: sum(each, (e) => e.tax), relief: sum(each, (e) => e.relief), how: each.map((e) => `${money(e.share)} from ${showDate(e.from)} to ${showDate(e.to)}: ${e.how}`).join('. ') };
 }
 
 /** Actual results for finished months plus the budget for the rest of the year. */
@@ -295,8 +309,8 @@ export async function ctEstimate(ctx: Ctx, fy: number): Promise<CtResult> {
   for (const a of inputs.adjustments) { steps.push({ label: a.label, amount: a.amount, note: 'Entered by your team' }); taxable += a.amount; }
   if (inputs.losses > 0 && taxable > 0) { const use = Math.min(inputs.losses, taxable); steps.push({ label: 'Losses brought forward', amount: -use }); taxable -= use; }
   steps.push({ label: 'Taxable profit', amount: taxable, total: true });
-  const t = ctOn(taxable, inputs.associated);
-  steps.push({ label: 'Corporation tax', amount: t.tax, total: true, note: t.relief ? `25% of ${money(taxable)} is ${money(mulDiv(taxable, 2500, 10000))}, less ${money(t.relief)} marginal relief` : t.rate });
+  const t = ctFor(taxable, inputs.associated, start, end), share = Math.floor(CT_INSTALMENTS / (inputs.associated + 1)), instalments = taxable > share && t.tax >= 1_000_000;
+  steps.push({ label: 'Corporation tax', amount: t.tax, total: true, note: t.how });
   const [{ already }] = await ctx.db.q<{ already: number }>("select coalesce(sum(amount),0) as already from ledger_totals where org_id = $1 and control = 'ct_charge' and date between $2 and $3", [ctx.org.id, start, end]);
   // A year that has ended can still have months to close, and depreciation and accruals arrive with each one.
   const open = complete ? await ctx.db.q<{ start_date: Day; number: number }>("select start_date, number from periods where org_id = $1 and fy = $2 and status = 'open' order by number", [ctx.org.id, fy]) : [], last = open.at(-1);
@@ -304,13 +318,15 @@ export async function ctEstimate(ctx: Ctx, fy: number): Promise<CtResult> {
     'This is an estimate for planning. It is not a tax computation to file.',
     ...(last ? [`${open.length === 1 ? `${showMonth(last.start_date)} is` : last.number - open[0].number === open.length - 1 ? `${showMonth(open[0].start_date)} to ${showMonth(last.start_date)} are` : `${open.length} months of the year are`} still open, so the profit can change.`] : []),
     `Rates were checked on GOV.UK for periods up to ${showDate(CT_CHECKED_TO)}.${end > CT_CHECKED_TO ? ' This year runs past that date, so check whether the rates have changed.' : ''}`,
+    ...(start < CT_RATES[0].from ? [`NewBooks has no rates for before ${showDate(CT_RATES[0].from)}, so it has used the ones from that day.`] : []),
+    ...(instalments ? [`The profit is over ${money(share, { round: true })}${inputs.associated ? `, which is £1.5 million shared between ${inputs.associated + 1} companies` : ''}. HMRC normally wants the tax in instalments then, starting before the year ends. NewBooks doesn't work out their dates or amounts, and there are exceptions, such as the first year over the limit.`] : []),
     'There are no dividends received from other companies, which would affect marginal relief.',
     inputs.associated ? `${inputs.associated} associated compan${inputs.associated === 1 ? 'y' : 'ies'}, so the limits are divided by ${inputs.associated + 1}.` : 'There are no associated companies.',
     ...(others.length ? [`${money(sum(others, (p) => p.amount))} spent on ${others.map((p) => p.name.replace(/: cost$/, '').toLowerCase()).join(' and ')} is left out of capital allowances. Some of it may qualify, so ask your adviser.`] : []),
-    ...(plant.length ? ['None of the equipment bought is a car, and all of it is owned by the company.'] : []),
+    ...(plant.length ? [`None of the equipment bought is a car, and all of it is owned by the company.${inputs.associated ? ' Companies controlled by the same person share one annual investment allowance, and this assumes the others haven\'t used it.' : ''}`] : []),
     ...(inputs.pool ? [] : ['No main pool has been entered, so there is no writing-down allowance.']),
   ];
-  return { fy, start, end, complete, toDate: profit(actual), projected: before, steps, taxable, tax: t.tax, relief: t.relief, rate: t.rate, effective: taxable > 0 ? (t.tax / taxable) * 100 : null, alreadyProvided: already, payBy: addDays(addMonths(addDays(end, 1), 9), 0), fileBy: endOfMonth(addMonths(end, 12)), assumptions, inputs };
+  return { fy, start, end, complete, toDate: profit(actual), projected: before, steps, taxable, tax: t.tax, relief: t.relief, effective: taxable > 0 ? (t.tax / taxable) * 100 : null, alreadyProvided: already, payBy: addMonths(addDays(end, 1), 9), instalments, fileBy: endOfMonth(addMonths(end, 12)), assumptions, inputs };
 }
 
 export async function saveCtInputs(ctx: Ctx, fy: number, i: CtInputs): Promise<void> {

@@ -93,7 +93,7 @@ export const CONTROL: Report[] = [
   } },
   { id: 'corporation-tax', area: 'Tax', title: 'Corporation tax estimate', what: 'From the profit in the accounts to the tax, one adjustment at a time', needs: ['date'], allow: 'tax.view', module: 'tax', sector: ['business'], async run(ctx, p) {
     const e = await ctEstimate(ctx, yearOf(ctx, p.at).fy);
-    return { cols: [col('label', 'Step'), col('note', 'Why'), col('amount', 'Amount', 'money')], rows: e.steps.map((s) => ({ cells: { label: s.label, note: s.note ?? null, amount: s.amount }, href: s.href, style: s.total ? 'total' : undefined })), headline: `About ${money(e.tax)} on taxable profit of ${money(e.taxable)}, payable by ${showDate(e.payBy)}`, notes: e.assumptions };
+    return { cols: [col('label', 'Step'), col('note', 'Why'), col('amount', 'Amount', 'money')], rows: e.steps.map((s) => ({ cells: { label: s.label, note: s.note ?? null, amount: s.amount }, href: s.href, style: s.total ? 'total' : undefined })), headline: `About ${money(e.tax)} on taxable profit of ${money(e.taxable)}, payable ${e.instalments ? 'in instalments that start before the year ends' : `by ${showDate(e.payBy)}`}`, notes: e.assumptions };
   } },
 
   { id: 'fund-statement', area: 'Education', title: 'Funds', what: 'What each fund received, spent and still holds', needs: ['range'], allow: 'education.view', module: 'education', async run(ctx, p) {

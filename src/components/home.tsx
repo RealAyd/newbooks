@@ -4,7 +4,7 @@ import { Form, Send } from './form';
 import { runNow } from '@/app/do';
 import { Table } from './table';
 import { Mark, Meter, Sect, Status, Tell } from './ui';
-import { Task, WorkList, dueWords, mine, taskLink } from './work';
+import { Task, WorkList, mine, taskLink } from './work';
 import { Ctx, ROLES, Role, allowed, hasModule } from '@/server/context';
 import { EFFORT } from '@/server/core';
 import { ctxFor } from '@/server/org';
@@ -130,4 +130,3 @@ export async function Start({ c }: { c: Ctx }) {
   ];
   return <Sect title="Getting started"><ul className="work">{steps.map(([ok, what, why, href]) => <li key={what}><Link href={href}>{what}</Link><span className="due">{ok === 'started' ? <Tell tone="wait">Started</Tell> : ok ? <Tell tone="good">Done</Tell> : ''}</span><p>{why}</p></li>)}</ul></Sect>;
 }
-export { dueWords };

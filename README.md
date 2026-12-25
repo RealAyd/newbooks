@@ -1,0 +1,202 @@
+# NewBooks
+
+**From requisition to audit, your finance work connected and automated.**
+
+NewBooks is accounting and finance software for UK organisations. It does the work around each transaction: asking, reminding, matching, coding, posting and filing. People step in when something needs judgement.
+
+![A finance manager's home page. It lists what is waiting for them, what is left before November can be closed, and the work NewBooks did for them this week.](docs/images/home.webp)
+
+- [Ten monitors](#ten-monitors)
+- [Try it](#try-it)
+- [What it does](#what-it-does)
+- [What it doesn't do](#what-it-doesnt-do)
+- [Running it for real](#running-it-for-real)
+- [Working on it](#working-on-it)
+
+## Ten monitors
+
+A department orders ten monitors. Eight arrive. The supplier invoices for ten, then starts chasing.
+
+| When this happens | NewBooks does this |
+| --- | --- |
+| Someone asks for ten monitors | Checks the budget and suggests the account |
+| Their manager approves | Sets the budget aside, raises the order and emails it to the supplier |
+| The delivery is due | Reminds the person receiving it to say what arrived, until they do |
+| They confirm eight | Moves the cost of eight from commitments to the accounts |
+| An invoice for ten arrives by email | Reads it, matches each line, holds it and says why |
+| The supplier asks when they'll be paid | Writes a reply that explains the wait, for someone in finance to read and send |
+| The last two are confirmed | Matches the invoice again, releases it and posts it |
+| Someone prepares a payment run | Picks every invoice that is due and ready. A second person approves the run. |
+| The run is recorded as paid | Sends the remittance advice |
+| The bank statement is imported | Matches the payment |
+| An auditor asks about it | Gathers every document behind it into one download |
+
+Nobody runs a report to find out whether a delivery was confirmed. Each transaction has a trail, and what is missing shows as a gap in it.
+
+![The trail for the monitors: a requisition, an order, eight received, two still to arrive, and an invoice for ten that is held.](docs/images/trail.webp)
+
+## Try it
+
+You need [Node](https://nodejs.org) 22 or later.
+
+```
+npm install
+npm run dev
+```
+
+Open <http://localhost:3000>. The first start takes about half a minute, because it creates three invented organisations with their books. Then choose whose day to see:
+
+| Person | What to look at |
+| --- | --- |
+| Grace Okafor, finance manager | What is waiting, and what is left before November can be closed |
+| Aisha Rahman, staff | The two missing monitors. Confirm them, and the invoice releases itself. |
+| Marcus Lee, budget holder | What is left to spend, and who has asked for what |
+| Helen Calder, chief executive | How the month went, and why |
+| Sam Whitlock, auditor | Any transaction, with its evidence |
+| Jo Lindqvist, supplier | Why an invoice hasn't been paid yet |
+| Naomi Field, at an academy trust | Restricted funds and student bursaries |
+| Martha Hollin, at a bakery | Halfway through moving in from another system |
+
+Naomi and Martha are under **More people, a school trust and a bakery**.
+
+No email leaves the demonstration. `npm run db:reset` puts it back to the beginning. Stop NewBooks first, because only one program at a time can open its built-in database.
+
+To see it with records of your own, choose **Set up a new organisation** on the sign-in page. [`samples/`](samples) has files for an invented caterer and the steps to move it in.
+
+## What it does
+
+| Area | |
+| --- | --- |
+| Accounts | Double-entry ledger, journals with a second person's approval, month end with its checks, and financial statements |
+| Purchasing | Requisitions, approval limits, orders, deliveries and commitments |
+| Paying suppliers | Invoices read and matched line by line, payment runs, remittances and answers to suppliers' questions |
+| Getting paid | Invoices, reminders, disputes, credit notes and matching what customers pay |
+| Bank | Statement import, matching, and a cash forecast from what is already known |
+| Planning | Budgets, transfers, commitments, forecasts and what-if scenarios |
+| Contracts | Notice dates, renewal decisions and licences nobody uses |
+| Assets | Register, depreciation, checks and disposals |
+| Tax | VAT return workings and a corporation tax estimate, with every step shown |
+| Education | Restricted funds, and 16 to 19 bursaries assessed one by one |
+| Audit | Evidence for any transaction, samples and requests |
+| Moving in | Opening balances and unfinished business from another system, rehearsed until they agree, with a trial copy to use first |
+
+There are 57 reports. All of them download as Excel or CSV. The monthly pack also comes as a PowerPoint presentation.
+
+![The management accounts for November, with the main figures and a written summary that links to the detail.](docs/images/pack.webp)
+
+Each person sees what they need: a budget holder their budget, a supplier their invoices, an auditor the evidence. NewBooks also counts the time it saves. The minutes allowed for each job are in Settings, where you can change them.
+
+### Questions
+
+Ask why spending is above budget, which invoices are waiting for a delivery to be confirmed, or what moved in accruals. The answer comes with the records behind it.
+
+![The answer to "Why is expenditure above budget this month?", with the largest differences and the record they came from.](docs/images/ask.webp)
+
+NewBooks answers common questions with its own rules. With Claude connected, people can ask in any wording, and photographed or scanned invoices can be read too. Claude looks things up and explains them. It can't change a record, it sees only what the person asking may see, and tested code works out every amount. If an answer contains a figure that nothing looked up contains, NewBooks points it out.
+
+## What it doesn't do
+
+- **Payroll.** Payroll journals can be posted, but pay, PAYE and pensions aren't worked out.
+- **Filing.** Nothing is sent to HMRC, Companies House or the Department for Education. VAT returns have to go through software that works with Making Tax Digital.
+- **Moving money.** You pay an approved run at your bank, using the list NewBooks gives you, then record it as paid.
+- **Live bank feeds.** Statements are imported as CSV files.
+- **Direct links to other systems**, such as HR, payment providers or other accounting software. Records come in as CSV files.
+- **Comparing suppliers' quotes, stock control, and currencies other than sterling.**
+- **Statutory accounts** in the format Companies House takes.
+
+[UK rules in NewBooks](docs/uk-rules.md) lists every tax and funding rule it uses, with the source, and the ones it leaves out.
+
+**Before you rely on it:** NewBooks is new. No finance team has run on it yet, no accountant has reviewed it, and nobody outside the project has tested its security. Run it beside your present system for at least one month end first.
+
+## Running it for real
+
+You need Node 22 or later and PostgreSQL 15 or later. [`.env.example`](.env.example) explains every setting. Copy it to `.env` and fill in the ones you need.
+
+1. Create an empty database and set `DATABASE_URL`.
+2. Set `NEWBOOKS_URL` to the address people will use. Links in emails need it.
+3. Build and start it. It creates its tables the first time.
+
+   ```
+   npm ci
+   npm run build
+   npm start
+   ```
+
+4. Open `/signup` and set up your organisation. Then set `NEWBOOKS_SIGNUP=off`, unless other organisations should be able to join. Add a second person before you pay anyone, because nobody can approve a payment run they prepared.
+5. Put it behind HTTPS. Your proxy needs to pass on `X-Forwarded-Proto`, so that the sign-in cookie only travels over HTTPS.
+6. Back up the database. Everything is in it, including the files.
+
+If nobody can sign in, `npm run password -- someone@example.com` prints a new password that works once.
+
+To show the demonstration from a database of your own, run `npm run db:migrate` and `npm run db:seed` on an empty one, and set `NEWBOOKS_DEMO=on`. Anyone who can open the page can then sign in as its people, so don't keep real records there.
+
+### Sending email
+
+Set `SMTP_URL` and `MAIL_FROM`. Until both are set, orders, reminders and remittances wait in Messages and nothing is sent. The demonstration and trial copies never send email.
+
+### Receiving email
+
+Suppliers can email invoices and questions straight in. You need a mail service that calls a web address for each message. Set `INBOUND_SECRET`, and `INBOUND_DOMAIN` to the domain it receives for. Settings then shows each organisation its own address.
+
+NewBooks understands two formats at `/api/inbound`:
+
+- [Postmark's inbound webhook](https://postmarkapp.com/developer/webhooks/inbound-webhook). Put the secret in the address you give Postmark: `https://any:SECRET@books.example.com/api/inbound`.
+- Plain JSON from anything else, with the header `Authorization: Bearer SECRET`. Only `from` is required:
+
+  ```json
+  {
+    "from": "accounts@supplier.example",
+    "to": "a1b2c3d4e5f6@in.example.com",
+    "subject": "Invoice 1042",
+    "text": "Attached.",
+    "id": "a reference, so that sending it twice does nothing",
+    "attachments": [{ "name": "1042.pdf", "content": "base64" }]
+  }
+  ```
+
+### The daily round
+
+Each working day NewBooks reminds people, chases customers, watches contract notice dates and has another go at matching the bank. This runs by itself from Monday to Friday, soon after 7am in London, if the server is awake. If yours sleeps between visits, set `NEWBOOKS_DAILY=off` and `CRON_SECRET`, and have a timer call `/api/cron` each morning with the header `Authorization: Bearer SECRET`. Calling it twice does no harm.
+
+### Claude
+
+Set `ANTHROPIC_API_KEY`. Each organisation then decides in Settings whether to use it, because questions, the records that answer them and invoices are sent to Anthropic, which keeps them for 30 days. To use another model than the one in [`src/server/ai.ts`](src/server/ai.ts), set `NEWBOOKS_MODEL`.
+
+On your own computer you can sign in instead of making a key. Then set `ANTHROPIC_PROFILE=default`, because NewBooks doesn't use a sign-in it hasn't been told about.
+
+```
+ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
+```
+
+## Working on it
+
+It is a [Next.js](https://nextjs.org) application in TypeScript. On your own computer it uses [PGlite](https://pglite.dev), which is Postgres inside the Node process, so there is nothing else to install.
+
+| Folder | What is in it |
+| --- | --- |
+| `src/server/domain` | The rules: buying, paying, getting paid, bank, budgets, tax, month end and the rest |
+| `src/server/db/migrations` | The tables, and what the database itself refuses |
+| `src/server/reports` | Reports, the monthly pack, and explanations of differences |
+| `src/server/assistant` | Questions and answers, with and without Claude |
+| `src/server/seed` | The demonstration |
+| `src/app`, `src/components` | Pages and their parts |
+| `tests`, `e2e` | Tests of the rules, and stories acted out in a browser |
+
+```
+npm run typecheck
+npm test
+npm run build && npm run e2e
+```
+
+The browser stories need Chromium, which `npx playwright install chromium` fetches. They run on 25 December 2026 whatever the date is, on records of their own.
+
+`TEST_POSTGRES=postgres://user@localhost:5432/postgres npm test` runs the tests on a real server instead. Each file creates its own database there and removes it afterwards.
+
+A few things to keep to:
+
+- **The database has the last word.** It refuses a journal that doesn't balance, a change to a posted one, a posting to a closed month, a payment run approved by whoever prepared it, and any edit to the audit trail.
+- **Money is a whole number of pence.** Use `src/lib/money.ts`, never decimals.
+- **Changes go through `inTx`.** One organisation's changes happen one after another, so two people can't match or pay the same thing at the same moment. Don't send email or call Claude inside one.
+- **Balances come from `ledger_totals`**, which the database keeps up to date for each day. `ledger_lines` is for lists. The tests check that both agree.
+- **Claude explains and code calculates.** A new kind of answer needs a lookup that returns its figures.
+- **Don't edit a migration that has been released.** Add another.

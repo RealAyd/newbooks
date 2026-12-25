@@ -4,7 +4,7 @@ import { activity, decideJournal, periodFor, reverseManual, submitJournal, trial
 import { showMonth } from '@/lib/dates';
 import { closeChecks, closePeriod, postAccrual, reopenPeriod, suggestAccruals } from '@/server/domain/close';
 import { addAsset, chargeFor, disposeAsset, runDepreciation } from '@/server/domain/assets';
-import { ctEstimate, ctOn, declared, finaliseVat, pastReturns, provideTax, saveCtInputs, vatReturn, wdaRate } from '@/server/domain/tax';
+import { CT_RATES, ctEstimate, ctFor, ctOn, declared, finaliseVat, pastReturns, provideTax, saveCtInputs, vatReturn, wdaRate } from '@/server/domain/tax';
 import { captureInvoice, decideInvoice } from '@/server/domain/payables';
 import { createSale } from '@/server/domain/receivables';
 import { saveContract } from '@/server/domain/contracts';
@@ -23,6 +23,20 @@ describe('corporation tax rates', () => {
   });
   it('shares the limits between associated companies and reduces them for short periods', () => {
     expect(ctOn(5_000_000, 1)).toMatchObject({ relief: 112_500 }); expect(ctOn(3_000_000, 0, 6)).toMatchObject({ relief: 142_500 });
+  });
+  it('uses the rates in force on the dates, and shares out a year in which they change', () => {
+    // Rates invented for this test: from 1 April 2027 the main rate is 30%, with no marginal relief left at £250,000 or more.
+    const later = [...CT_RATES, { ...CT_RATES[0], from: '2027-04-01', main: 3000, small: 2000 }], on = (profit: number, start: string, end: string) => ctFor(profit, 0, start, end, later);
+    expect(on(40_000_000, '2026-04-01', '2027-03-31')).toEqual({ tax: 10_000_000, relief: 0, how: 'Main rate, 25%' });
+    expect(on(40_000_000, '2027-04-01', '2028-03-31')).toEqual({ tax: 12_000_000, relief: 0, how: 'Main rate, 30%' });
+    // 90 of the 365 days of 2027 come before the change: £98,630.14 at 25% and £301,369.86 at 30%.
+    expect(on(40_000_000, '2027-01-01', '2027-12-31')).toEqual({ tax: 2_465_754 + 9_041_096, relief: 0, how: '£98,630.14 from 1 Jan 2027 to 31 Mar 2027: Main rate, 25%. £301,369.86 from 1 Apr 2027 to 31 Dec 2027: Main rate, 30%' });
+    // The limits are shared out too, so £40,000 is small on both sides of the change.
+    expect(on(4_000_000, '2027-01-01', '2027-12-31').tax).toBe(Math.round(986_301 * 0.19) + Math.round(3_013_699 * 0.2));
+    expect(on(-5, '2027-01-01', '2027-12-31')).toMatchObject({ tax: 0 });
+    // Splitting a year at the same rates changes nothing but the pennies.
+    const same = [...CT_RATES, { ...CT_RATES[0], from: '2027-04-01' }];
+    for (const p of [3_000_000, 5_000_001, 10_000_000, 24_999_999, 60_000_000]) expect(Math.abs(ctFor(p, 0, '2027-01-01', '2027-12-31', same).tax - ctOn(p).tax)).toBeLessThanOrEqual(2);
   });
   it('uses HMRC\'s hybrid writing-down rate for a year that straddles 1 April 2026', () => {
     expect(wdaRate('2025-04-01', '2026-03-31')).toBe(1800); expect(wdaRate('2026-04-01', '2027-03-31')).toBe(1400);
@@ -153,6 +167,13 @@ describe('month end, assets and VAT', () => {
     expect(left).toBeGreaterThan(0); expect((await ctEstimate(fresh, 2027)).assumptions[1]).toMatch(/(2027 (is|are)|months of the year are) still open, so the profit can change\.$/);
     await expect(provideTax(fresh, 2027, '2027-03-31')).rejects.toThrow(/already holds/);
     await expect(reverseManual(w.as('manager'), (await w.db.q("select id from journals where source = 'vat_return'"))[0].id, '2027-04-01', 'x')).rejects.toThrow(/another document/); await ok();
+  });
+  it('says when HMRC wants the tax in instalments, at a limit that associated companies share', async () => {
+    const at = async (associated: number) => { await saveCtInputs(w.as('accountant'), 2027, { associated, losses: 0, pool: 1_000_000, adjustments: [] }); return ctEstimate({ ...w.as('manager'), org: (await w.db.q('select * from organisations where id = $1', [w.org.id]))[0] }, 2027); };
+    // A profit of £100,000 is nowhere near £1.5 million alone, and exactly the limit when fifteen companies share it. Sixteen take it over.
+    expect(await at(0)).toMatchObject({ taxable: 10_000_000, instalments: false }); expect((await at(14)).instalments).toBe(false);
+    const r = await at(15); expect(r.instalments).toBe(true); expect(r.assumptions.join(' ')).toContain('The profit is over £93,750, which is £1.5 million shared between 16 companies. HMRC normally wants the tax in instalments then, starting before the year ends.');
+    expect((await at(0)).assumptions.join(' ')).not.toContain('instalments');
   });
   it('rolls last year into reserves without a closing journal', async () => {
     const before = await trialBalance(w.as('manager'), '2027-03-31'), after = await trialBalance(w.as('manager'), '2027-04-01');

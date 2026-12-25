@@ -16,7 +16,7 @@ export default async function Corporation({ searchParams }: { searchParams: Quer
   const c = await screen('tax.view', 'tax'), q = await query(searchParams);
   if (c.org.sector !== 'business') notFound();
   const years = (await c.db.q<{ fy: number }>('select distinct fy from periods where org_id = $1 and start_date <= $2 order by fy desc', [c.org.id, c.today])).map((y) => y.fy), now = yearOf(c, c.today).fy, fy = years.find((y) => String(y) === q.year) ?? now, r = await ctEstimate(c, fy), label = (y: number) => fyLabel(y, c.org.year_start_month), left = r.tax - r.alreadyProvided;
-  return <Page title="Corporation tax estimate" lead={r.tax ? `About ${money(r.tax)} for ${label(fy)}, on a taxable profit of ${money(r.taxable)}. It is payable by ${showDate(r.payBy)}.` : `Nothing is due for ${label(fy)} on what is known so far.`}>
+  return <Page title="Corporation tax estimate" lead={r.tax ? `About ${money(r.tax)} for ${label(fy)}, on a taxable profit of ${money(r.taxable)}. ${r.instalments ? 'HMRC normally wants a profit this size taxed in instalments, starting before the year ends.' : `It is payable by ${showDate(r.payBy)}.`}` : `Nothing is due for ${label(fy)} on what is known so far.`}>
     {years.length > 1 && <Filters action="/tax/corporation"><label className="field"><span>Year</span><select name="year" defaultValue={fy}>{years.map((y) => <option key={y} value={y}>{label(y)}</option>)}</select></label></Filters>}
     <div className="main-side">
       <div>
@@ -24,7 +24,7 @@ export default async function Corporation({ searchParams }: { searchParams: Quer
         <Sect title="What this assumes"><ul className="prose">{r.assumptions.map((a) => <li key={a}>{a}</li>)}</ul></Sect>
       </div>
       <div>
-        <Sect title="Dates and totals"><Facts items={[['Pay by', showDate(r.payBy)], ['Return due by', showDate(r.fileBy)], ['Share of taxable profit', r.effective !== null && `${r.effective.toFixed(1)}%`], ['Profit so far', money(r.toDate)], ['Already in the ledger', money(r.alreadyProvided)]]} /></Sect>
+        <Sect title="Dates and totals"><Facts items={[['Pay by', r.instalments ? 'In instalments' : showDate(r.payBy)], ['Return due by', showDate(r.fileBy)], ['Share of taxable profit', r.effective !== null && `${r.effective.toFixed(1)}%`], ['Profit so far', money(r.toDate)], ['Already in the ledger', money(r.alreadyProvided)]]} /></Sect>
         {allowed(c, 'tax.edit') && <Sect title="What NewBooks can't see" lead="These come from your last tax return, or your accountant."><Open label="Change these"><Form act={inputs} keep className="form">
           <input type="hidden" name="year" value={fy} />
           <Field label="Associated companies" hint="Other companies under the same control. The profit limits are shared between them."><input name="associated" type="number" min="0" max="999" defaultValue={r.inputs.associated} /></Field>
