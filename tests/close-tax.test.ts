@@ -91,7 +91,7 @@ describe('month end, assets and VAT', () => {
   });
   it('closes only when everything is explained, and in order', async () => {
     await expect(closePeriod(w.as('assistant'), (await sept()).id)).rejects.toThrow(/role/);
-    await expect(closePeriod(w.as('manager'), (await sept()).id)).rejects.toThrow(/earlier months are closed/);
+    await expect(closePeriod(w.as('manager'), (await sept()).id)).rejects.toThrow(/earlier months closed/);
     for (const m of ['2026-06-30', '2026-07-31']) {
       if (m === '2026-07-31') { await expect(closePeriod(w.as('manager'), (await periodFor(w.as('manager'), m)).id)).rejects.toThrow(/reconciled/); await importStatement(w.as('assistant'), w.bank, [{ date: '2026-07-16', description: 'PLOTTER', amount: -360_000 }]); }
       await closePeriod(w.as('manager'), (await periodFor(w.as('manager'), m)).id);

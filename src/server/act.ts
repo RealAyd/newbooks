@@ -1,0 +1,68 @@
+import { refresh } from 'next/cache';
+import { cookies } from 'next/headers';
+import { redirect } from 'next/navigation';
+import { Ctx, UserError } from './context';
+import { SAID, isId, me } from './session';
+import { Day, isDay, parseDate } from '@/lib/dates';
+import { Pence, parseMoney } from '@/lib/money';
+
+/** What a form hears back. An error keeps the person's typing in place. */
+export interface Said { error?: string; done?: string }
+/** A sentence to confirm with, or somewhere to go next. */
+type Outcome = string | void | { go: string; said?: string };
+
+/** Reads a form. Anything the person could correct is reported in terms of the field they see. */
+export class Fields {
+  constructor(private f: FormData) {}
+  text(k: string): string { const v = this.f.get(k); return typeof v === 'string' ? v.trim() : ''; }
+  maybe(k: string): string | null { return this.text(k) || null; }
+  need(k: string, label: string): string { const v = this.text(k); if (!v) throw new UserError(`${label} is missing.`); return v; }
+  id(k = 'id', label = 'That record'): string { const v = this.text(k); if (!isId(v)) throw new UserError(k === 'id' ? 'That record was not found.' : `Choose ${label}.`); return v; }
+  idOrNone(k: string): string | null { const v = this.text(k); return isId(v) ? v : null; }
+  money(k: string, label: string): Pence { const v = parseMoney(this.text(k)); if (v === null) throw new UserError(`${label} needs an amount like 1,250.00.`); return v; }
+  moneyOr(k: string, label: string, none: Pence): Pence { return this.text(k) ? this.money(k, label) : none; }
+  day(k: string, label: string): Day { const v = this.text(k), d = isDay(v) ? v : parseDate(v); if (!d) throw new UserError(`${label} needs a date.`); return d; }
+  dayOr(k: string): Day | null { const v = this.text(k); return isDay(v) ? v : parseDate(v); }
+  number(k: string, label: string): number { const v = Number(this.text(k).replace(/,/g, '')); if (!this.text(k) || !Number.isFinite(v)) throw new UserError(`${label} needs a number.`); return v; }
+  numberOr(k: string, label: string): number | null { return this.text(k) ? this.number(k, label) : null; }
+  yes(k: string): boolean { return ['on', 'yes', 'true', '1'].includes(this.text(k)); }
+  all(k: string): string[] { return this.f.getAll(k).filter((v): v is string => typeof v === 'string'); }
+  /** Rows kept by a line editor. Their shape is checked again by whatever uses them. */
+  rows(k = 'lines'): Record<string, string>[] { try { const v = JSON.parse(this.text(k) || '[]'); return Array.isArray(v) ? v.filter((r) => r && typeof r === 'object').map((r) => Object.fromEntries(Object.entries(r).map(([a, b]) => [a, String(b ?? '').trim()]))) : []; } catch { return []; } }
+  async files(k = 'files'): Promise<{ name: string; bytes: Uint8Array }[]> { return Promise.all(this.f.getAll(k).filter((v): v is File => v instanceof File && v.size > 0).map(async (v) => ({ name: v.name, bytes: new Uint8Array(await v.arrayBuffer()) }))); }
+}
+
+/** Runs a change for the signed-in person. Domain functions check permission, so this only turns the result into words. */
+export async function act(f: FormData, fn: (ctx: Ctx, v: Fields) => Promise<Outcome>): Promise<Said> {
+  const ctx = await me();
+  let out: Outcome;
+  try { out = await fn(ctx, new Fields(f)); } catch (e) { return { error: inWords(e) }; }
+  if (out && typeof out === 'object') {
+    if (out.said) (await cookies()).set(SAID, encodeURIComponent(out.said), { path: '/', maxAge: 30, sameSite: 'lax' });
+    redirect(out.go);
+  }
+  refresh();
+  return { done: out || 'Saved.' };
+}
+
+export function inWords(e: unknown): string {
+  if (e instanceof UserError) return e.message;
+  const pg = e as { code?: string; message?: string };
+  // The database's own rules, such as a closed period, are written for people and marked with NB.
+  const rule = /NB: ([^\n]+)/.exec(pg.message ?? '');
+  if (rule) return rule[1];
+  if (pg.code === '23505') return 'That already exists.';
+  console.error('Change failed', e);
+  return 'Something went wrong and nothing was saved. Try again. If it keeps happening, tell your administrator.';
+}
+/** Rows from a line editor, as amounts. Blank rows are ignored. */
+export function linesFrom(rows: Record<string, string>[]): { description: string; qty: number; unitPrice: Pence; taxCode: string; accountId: string; departmentId: string | null; fundId: string | null }[] {
+  return rows.filter((r) => r.description || r.unitPrice).map((r, i) => {
+    const qty = Number((r.qty || '1').replace(/,/g, '')), unitPrice = parseMoney(r.unitPrice ?? '');
+    if (!r.description) throw new UserError(`Describe line ${i + 1}.`);
+    if (!Number.isFinite(qty) || qty <= 0) throw new UserError(`Line ${i + 1} needs a quantity above zero.`);
+    if (unitPrice === null) throw new UserError(`Line ${i + 1} needs a price like 185.00.`);
+    if (!isId(r.accountId)) throw new UserError(`Choose an account for line ${i + 1}.`);
+    return { description: r.description, qty, unitPrice, taxCode: r.taxCode || 'S', accountId: r.accountId, departmentId: isId(r.departmentId) ? r.departmentId : null, fundId: isId(r.fundId) ? r.fundId : null };
+  });
+}

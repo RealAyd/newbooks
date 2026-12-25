@@ -1,0 +1,77 @@
+import Link from 'next/link';
+import type { ReactNode } from 'react';
+
+export type Tone = 'good' | 'wait' | 'hold' | 'bad' | 'quiet';
+/** Paper colours of a multi-part form. Each kind of document keeps its colour everywhere. */
+export type Part = 'request' | 'order' | 'receipt' | 'invoice' | 'credit' | 'payment' | 'bank' | 'sale' | 'journal' | 'plain';
+
+const GLYPH: Record<Tone, ReactNode> = {
+  good: <path d="M3.2 8.4l3 3 6.6-7" />, wait: <><circle cx="8" cy="8" r="5.6" /><path d="M8 4.8V8l2.2 1.6" /></>, hold: <><path d="M5.6 4v8" /><path d="M10.4 4v8" /></>,
+  bad: <><path d="M4.2 4.2l7.6 7.6" /><path d="M11.8 4.2l-7.6 7.6" /></>, quiet: <path d="M4.5 8h7" />,
+};
+export const Mark = ({ tone }: { tone: Tone }) => <svg className={`mark ${tone}`} viewBox="0 0 16 16" aria-hidden="true">{GLYPH[tone]}</svg>;
+
+type Known = Record<string, [string, Tone]>;
+const SAYS: Record<string, Known> = {
+  requisition: { draft: ['Draft', 'quiet'], submitted: ['Waiting for approval', 'wait'], approved: ['Approved', 'good'], rejected: ['Declined', 'bad'], ordered: ['Ordered', 'good'], cancelled: ['Cancelled', 'quiet'] },
+  po: { open: ['Waiting for delivery', 'wait'], part_received: ['Partly delivered', 'hold'], received: ['Delivered', 'good'], closed: ['Closed', 'quiet'], cancelled: ['Cancelled', 'quiet'] },
+  ap_invoice: { captured: ['Being checked', 'wait'], on_hold: ['On hold', 'hold'], approval: ['Waiting for approval', 'wait'], posted: ['Ready to pay', 'good'], paid: ['Paid', 'good'], rejected: ['Rejected', 'bad'] },
+  run: { proposed: ['Waiting for approval', 'wait'], approved: ['Approved, not paid yet', 'wait'], released: ['Paid', 'good'], cancelled: ['Cancelled', 'quiet'] },
+  sale: { draft: ['Draft', 'quiet'], issued: ['Sent', 'wait'], paid: ['Paid', 'good'], written_off: ['Written off', 'bad'], late: ['Late', 'bad'], disputed: ['In dispute', 'hold'] },
+  journal: { draft: ['Draft', 'quiet'], pending: ['Waiting for approval', 'wait'], posted: ['Posted', 'good'], rejected: ['Declined', 'bad'] },
+  period: { open: ['Open', 'wait'], closed: ['Closed', 'good'] },
+  message: { received: ['Received', 'quiet'], draft: ['Ready to check', 'wait'], queued: ['Waiting to send', 'wait'], sent: ['Sent', 'good'], failed: ['Couldn\'t be sent', 'bad'], discarded: ['Discarded', 'quiet'] },
+  transfer: { requested: ['Waiting for approval', 'wait'], approved: ['Approved', 'good'], rejected: ['Declined', 'bad'] },
+  audit: { open: ['Waiting for an answer', 'wait'], answered: ['Answered', 'good'], closed: ['Closed', 'quiet'] },
+  bursary: { assessed: ['Waiting for approval', 'wait'], approved: ['Approved', 'good'], rejected: ['Declined', 'bad'] },
+  contract: { undecided: ['No decision yet', 'wait'], renew: ['Renew', 'good'], renegotiate: ['Renegotiate', 'hold'], end: ['End', 'quiet'] },
+  migration: { preparing: ['Preparing', 'wait'], rehearsed: ['Rehearsed', 'good'], committed: ['Moved in', 'good'] },
+};
+export function Status({ of, is, children }: { of: keyof typeof SAYS; is: string; children?: ReactNode }) {
+  const [label, tone] = SAYS[of]?.[is] ?? [is, 'quiet' as Tone];
+  return <span className={`status ${tone}`}><Mark tone={tone} />{children ?? label}</span>;
+}
+export const statusLabel = (of: string, is: string): string => SAYS[of]?.[is]?.[0] ?? is;
+export const Tell = ({ tone, children }: { tone: Tone; children: ReactNode }) => <span className={`status ${tone}`}><Mark tone={tone} />{children}</span>;
+
+export function Page({ title, lead, actions, children, back, narrow }: { title: string; lead?: ReactNode; actions?: ReactNode; children: ReactNode; back?: { href: string; label: string }; narrow?: boolean }) {
+  return <div className={narrow ? 'page narrow' : 'page'}>
+    <title>{`${title}, NewBooks`}</title>
+    <header className="top">
+      {back && <Link className="back" href={back.href}>{back.label}</Link>}
+      <div className="top-row"><h1>{title}</h1>{actions && <div className="actions">{actions}</div>}</div>
+      {lead && <p className="lead">{lead}</p>}
+    </header>
+    {children}
+  </div>;
+}
+/** The head of a document, printed on the paper colour of that part of the form. */
+export function Head({ part, kind, number, title, lead, actions, back, status }: { part: Part; kind: string; number?: string | null; title: string; lead?: ReactNode; actions?: ReactNode; back?: { href: string; label: string }; status?: ReactNode }) {
+  return <header className={`doc-head part-${part}`}>
+    <title>{`${number ?? title}, NewBooks`}</title>
+    {back && <Link className="back" href={back.href}>{back.label}</Link>}
+    <div className="doc-line"><span>{kind}</span>{number && <span className="serial">{number}</span>}</div>
+    <div className="top-row"><h1>{title}</h1>{actions && <div className="actions">{actions}</div>}</div>
+    <div className="doc-foot">{status}{lead && <p>{lead}</p>}</div>
+  </header>;
+}
+export function Sect({ title, aside, children, id, lead }: { title?: string; aside?: ReactNode; children: ReactNode; id?: string; lead?: ReactNode }) {
+  return <section className="sect" id={id}>{(title || aside) && <div className="sect-top">{title && <h2>{title}</h2>}{aside && <div className="aside">{aside}</div>}</div>}{lead && <p className="sect-lead">{lead}</p>}{children}</section>;
+}
+export function Facts({ items }: { items: ([string, ReactNode] | null | false | undefined)[] }) {
+  return <dl className="facts">{items.filter((x): x is [string, ReactNode] => !!x && x[1] !== null && x[1] !== undefined && x[1] !== '').map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>;
+}
+export const Go = ({ href, children, plain }: { href: string; children: ReactNode; plain?: boolean }) => <Link className={plain ? 'btn' : 'btn main'} href={href}>{children}</Link>;
+/** A plain download. It must not be fetched ahead of time, so it isn't a Link. */
+export const Get = ({ href, children }: { href: string; children: ReactNode }) => <a className="btn" href={href} download>{children}</a>;
+export const Empty = ({ children }: { children: ReactNode }) => <p className="empty">{children}</p>;
+export const Note = ({ children, tone = 'plain' }: { children: ReactNode; tone?: 'plain' | 'hold' | 'bad' | 'good' }) => <div className={`note ${tone}`}>{children}</div>;
+/** Views of one list. They are links, so each view can be bookmarked. */
+export function Tabs({ items, on, label }: { items: { href: string; label: string; count?: number; key: string }[]; on: string; label: string }) {
+  return <nav className="tabs" aria-label={label}>{items.map((t) => <Link key={t.key} href={t.href} aria-current={t.key === on ? 'page' : undefined}>{t.label}{t.count !== undefined && <span className="count">{t.count}</span>}</Link>)}</nav>;
+}
+/** How much of a budget is used, promised and left. The words beside it carry the same facts. */
+export function Meter({ used, promised, of }: { used: number; promised: number; of: number }) {
+  const all = Math.max(of, used + promised, 1), w = (n: number) => `${Math.max(0, (n / all) * 100)}%`;
+  return <span className={used + promised > of ? 'meter over' : 'meter'} aria-hidden="true"><i style={{ width: w(used) }} /><b style={{ width: w(promised) }} />{used + promised > of && of > 0 && <em style={{ left: w(of) }} />}</span>;
+}

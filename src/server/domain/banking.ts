@@ -5,7 +5,7 @@ import { recordReceipt, openSales, openPurchases } from './receivables';
 import { isTaxCode, vatOn, TAX, TaxCode } from './tax-codes';
 import { addDays, addMonths, Day, daysBetween, endOfMonth, parseDate, showDate, startOfMonth } from '@/lib/dates';
 import { parseCsv } from '@/lib/csv';
-import { lineTotal, money, mulDiv, parseMoney, sum } from '@/lib/money';
+import { lineTotal, money, mulDiv, parseMoney, spread, sum } from '@/lib/money';
 
 export interface BankAccount { id: string; name: string; sort_code: string | null; account_number: string | null; account_id: string; opening_balance: number }
 export const bankAccounts = (ctx: Ctx): Promise<BankAccount[]> => ctx.db.q<BankAccount>('select b.* from bank_accounts b join accounts a on a.id = b.account_id where b.org_id = $1 order by a.code', [ctx.org.id]);
@@ -253,7 +253,7 @@ export async function cashForecast(ctx: Ctx, from: Day, weeks = 13): Promise<For
   const low = out.reduce((a, b) => (b.close < a.close ? b : a)), lowPlan = out.reduce((a, b) => (b.planned < a.planned ? b : a));
   return {
     opening, weeks: out, lowest: { amount: low.close, week: low.start }, lowestPlanned: { amount: lowPlan.planned, week: lowPlan.start },
-    assumptions: ['Customers pay as late as they usually do. Disputed invoices are left out.', 'Suppliers are paid on their due dates. Anything already due is paid within a week.', 'Open orders are invoiced on delivery and paid on the supplier\'s terms.', 'Net pay, PAYE, pensions, loan repayments and regular direct debits repeat last month\'s payments.', 'Corporation tax already set aside for finished years is paid on its due date. Tax on this year\'s profit falls after this forecast.', 'Contract charges continue at their latest invoiced amount until the contract ends.', 'Grants and other income that come every month continue at last month\'s amount.', 'The known line stops there. The second line adds sales and costs still in the budget: sales are invoiced at the end of the month and paid as slowly as usual, and costs are paid 30 days after the month they fall in.'],
+    assumptions: ['Customers pay as late as they usually do. Disputed invoices are left out.', 'Suppliers are paid on their due dates. Anything already due is paid within a week.', 'Open orders are invoiced on delivery and paid on the supplier\'s terms.', 'Net pay, PAYE, pensions, loan repayments and regular direct debits repeat last month\'s payments.', 'Corporation tax already set aside for finished years is paid on its due date. Tax on this year\'s profit falls after this forecast.', 'Contract charges continue at their latest invoiced amount until the contract ends.', 'Grants and other income that come every month continue at last month\'s amount.', 'The known line stops there. The second line adds sales and costs still in the budget: both are spread evenly over the rest of their month, sales are paid as slowly as usual, and costs are paid after 30 days.'],
   };
 }
 /**
@@ -262,8 +262,8 @@ export async function cashForecast(ctx: Ctx, from: Day, weeks = 13): Promise<For
  */
 async function stillInBudget(ctx: Ctx, from: Day, end: Day, covered: string[]): Promise<CashItem[]> {
   const [{ days }] = await ctx.db.q<{ days: number | null }>("select round(avg(r.date - i.invoice_date)) as days from ar_allocations a join receipts r on r.id = a.receipt_id join ar_invoices i on i.id = a.invoice_id where a.org_id = $1", [ctx.org.id]);
-  const rows = await ctx.db.q<{ name: string; type: string; month: string; end_date: Day; budget: number; actual: number; ordered: number; blocked: boolean }>(
-    `select a.name, a.type, p.name as month, p.end_date, a.vat_blocked as blocked, sum(b.amount) as budget,
+  const rows = await ctx.db.q<{ name: string; type: string; month: string; start_date: Day; end_date: Day; budget: number; actual: number; ordered: number; blocked: boolean }>(
+    `select a.name, a.type, p.name as month, p.start_date, p.end_date, a.vat_blocked as blocked, sum(b.amount) as budget,
        coalesce((select sum(case when a.type = 'income' then -l.amount else l.amount end) from ledger_lines l where l.org_id = $1 and l.account_id = a.id and l.date between p.start_date and p.end_date),0) as actual,
        case when p.start_date <= $2 then coalesce((select sum(round((x.qty - x.received) * x.unit_price)) from po_line_position x where x.org_id = $1 and x.account_id = a.id and x.po_status in ('open','part_received')),0) else 0 end as ordered
      from budgets b join accounts a on a.id = b.account_id join periods p on p.org_id = b.org_id and p.fy = b.fy and p.number = b.period_no
@@ -272,10 +272,11 @@ async function stillInBudget(ctx: Ctx, from: Day, end: Day, covered: string[]): 
      group by a.id, p.id order by p.end_date, a.code`, [ctx.org.id, from, end, covered]);
   const vat = ctx.org.vat_number && ctx.org.sector === 'business';
   return rows.flatMap((r): CashItem[] => {
-    const left = r.budget - r.actual - r.ordered, date = addDays(r.end_date, r.type === 'income' ? days ?? 30 : 30);
-    if (left <= 0 || date > end) return [];
-    const gross = left + (vat ? vatOn(left, 'S') : 0);
-    return [{ date, what: `${r.name} budgeted for ${r.month}`, amount: r.type === 'income' ? gross : -gross, kind: 'Budgeted', href: '/budgets' }];
+    const left = r.budget - r.actual - r.ordered;
+    if (left <= 0) return [];
+    // Four equal parts through what is left of the month. Putting it all on one day would draw a cliff that nobody planned.
+    const first = r.start_date > from ? r.start_date : from, step = daysBetween(first, r.end_date) / 4;
+    return spread(left + (vat ? vatOn(left, 'S') : 0), 4).map((part, i): CashItem => ({ date: addDays(first, Math.round(step * (i + 1)) + (r.type === 'income' ? days ?? 30 : 30)), what: `${r.name} budgeted for ${r.month}`, amount: r.type === 'income' ? part : -part, kind: 'Budgeted', href: '/budgets' })).filter((x) => x.date <= end);
   });
 }
 export const overdueDays = (due: Day, at: Day): number => Math.max(0, daysBetween(due, at));

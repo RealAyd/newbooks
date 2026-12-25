@@ -119,7 +119,9 @@ describe('reports and planning', () => {
     expect(items.filter((i) => i.kind === 'Regular payments').map((i) => [i.date, i.amount])).toEqual([['2026-11-05', -50_000], ['2026-12-05', -50_000], ['2027-01-05', -50_000]]);
     expect(items.some((i) => i.kind === 'Budgeted')).toBe(false);
     const plan = f.weeks.flatMap((x) => x.budgeted).filter((i) => i.what.startsWith('Marketing'));
-    expect(plan.map((i) => i.amount)).toEqual([-120_000, -120_000]);
+    // £1,000 and VAT a month, in four equal parts paid 30 days later: all of October and November, and the first part of December.
+    expect(plan.map((i) => i.amount)).toEqual(Array(9).fill(-30_000));
+    expect(plan.map((i) => i.date)).toEqual(['2026-11-17', '2026-11-22', '2026-11-26', '2026-11-30', '2026-12-08', '2026-12-16', '2026-12-23', '2026-12-30', '2027-01-08']);
     expect(f.weeks[12].close).toBe(f.opening + sum(items, (i) => i.amount));
     expect(f.weeks[12].planned).toBe(f.weeks[12].close + sum(f.weeks.flatMap((x) => x.budgeted), (i) => i.amount));
   });

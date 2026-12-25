@@ -18,6 +18,8 @@ const DATE = String.raw`(\d{1,2}[/.\-]\d{1,2}[/.\-]\d{2,4}|\d{4}-\d{2}-\d{2}|\d{
 const AMT = String.raw`£?\s?(-?\(?[\d,]+\.\d{2}\)?)`;
 
 /** Reads invoices with a text layer using layout rules alone. No document leaves the server. */
+/** The sender's name is usually the first words on the page. Anything that looks like a title, a date or a number is not a name. */
+const letterhead = (row: string | undefined): string | null => { const s = row?.split(/\s{2,}/)[0].trim() ?? ''; return /^[A-Z][A-Za-z&'.,\- ]{2,59}$/.test(s) && !/\b(invoice|credit|note|statement|page|date|total|bill|receipt|order|remittance|to|dear)\b/i.test(s) ? s : null; };
 export function readByRules(text: string): Raw {
   const rows = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   const first = (re: RegExp): string | null => { for (const r of rows) { const m = re.exec(r); if (m) return m[1].trim(); } return null; };
@@ -35,7 +37,7 @@ export function readByRules(text: string): Raw {
     lines.push({ description: m[1].trim(), quantity: m[2], unitPrice: m[3], net: m[5], vatPercent: m[4] ?? null });
   }
   return {
-    kind, supplierName: null, vatNumber: first(/\b(GB\s?\d{3}\s?\d{4}\s?\d{2})\b/i), ref: refs[0] ?? null,
+    kind, supplierName: letterhead(rows[0]), vatNumber: first(/\b(GB\s?\d{3}\s?\d{4}\s?\d{2})\b/i), ref: refs[0] ?? null,
     date: first(new RegExp(String.raw`(?:invoice|issue|tax\s+point|credit\s+note)?\s*date\s*[:\-]?\s*${DATE}`, 'i')), due: first(new RegExp(String.raw`(?:due(?:\s+date)?|pay(?:ment)?\s+(?:due|by)(?:\s+date)?)\s*[:\-]?\s*${DATE}`, 'i')),
     poNumber: first(/\b(PO[\s-]?\d{1,8})\b/i) ?? first(/(?:purchase\s+order|your\s+order|order\s+(?:no|number|ref))\.?\s*[:#]?\s*((?=[A-Z0-9/\-]*\d)[A-Z0-9][A-Z0-9/\-]{2,20})/i),
     creditsRef: kind === 'credit_note' ? first(/(?:against|original|relates?\s+to|credits?|for)\s+(?:your\s+|our\s+)?invoice\s*(?:number|no\.?|ref)?\s*[:#]?\s*((?=[A-Z0-9/\-]*\d)[A-Z0-9][A-Z0-9/\-]{2,24})/i) : null,

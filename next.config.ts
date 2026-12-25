@@ -5,7 +5,9 @@ const config: NextConfig = {
   serverExternalPackages: ['@electric-sql/pglite', 'pg', 'pptxgenjs', 'unpdf', 'nodemailer'],
   // The migrations are read from disk at start-up.
   outputFileTracingIncludes: { '/**': ['./src/server/db/migrations/*.sql'] },
-  experimental: { serverActions: { bodySizeLimit: '12mb' } },
+  experimental: { serverActions: { bodySizeLimit: '12mb' }, agentUpgrade: false },
+  // Next.js would otherwise write files for coding agents into the repository.
+  agentRules: false,
   poweredByHeader: false,
   async headers() {
     return [{

@@ -72,9 +72,9 @@ export async function closeChecks(ctx: Ctx, p: Period): Promise<Check[]> {
   const out: Check[] = [];
   const at = p.end_date;
   const earlier = await maybe<{ name: string }>(ctx, "select name from periods where org_id = $1 and status = 'open' and end_date < $2 and exists (select 1 from journals j where j.period_id = periods.id and j.status = 'posted') order by start_date limit 1", [ctx.org.id, p.start_date]);
-  out.push({ key: 'order', title: 'Earlier months are closed', state: earlier ? 'todo' : 'done', detail: earlier ? `${earlier.name} is still open. Close it first.` : 'Nothing earlier is open.', href: '/close' });
+  out.push({ key: 'order', title: 'Earlier months closed', state: earlier ? 'todo' : 'done', detail: earlier ? `${earlier.name} is still open. Close it first.` : 'Nothing earlier is open.', href: '/close' });
   const jn = await ctx.db.q<{ number: string }>("select number from journals where org_id = $1 and period_id = $2 and status in ('draft','pending')", [ctx.org.id, p.id]);
-  out.push({ key: 'journals', title: 'Journals are approved', state: jn.length ? 'todo' : 'done', detail: jn.length ? `${jn.map((j) => j.number).join(', ')} ${jn.length === 1 ? 'is' : 'are'} waiting for approval.` : 'No journals are waiting.', href: '/ledger/journals' });
+  out.push({ key: 'journals', title: 'Journals approved', state: jn.length ? 'todo' : 'done', detail: jn.length ? `${jn.map((j) => j.number).join(', ')} ${jn.length === 1 ? 'is' : 'are'} waiting for approval.` : 'No journals are waiting.', href: '/ledger/journals' });
   for (const b of await bankAccounts(ctx)) {
     const r = await reconcile(ctx, b.id, at);
     const lines = r.notInLedger.length;
@@ -82,23 +82,28 @@ export async function closeChecks(ctx: Ctx, p: Period): Promise<Check[]> {
     // An account with no movement in its statement or ledger has nothing to reconcile.
     const idle = !r.lastLine && r.ledger === r.statement;
     const stale = !idle && (!r.lastLine || r.lastLine < p.start_date) && r.notAtBank.length > 0;
-    out.push({ key: `bank:${b.id}`, title: `${b.name} is reconciled`, state: bad || lines || stale ? 'todo' : 'done', href: `/banking?account=${b.id}`,
+    out.push({ key: `bank:${b.id}`, title: `${b.name} reconciled`, state: bad || lines || stale ? 'todo' : 'done', href: `/banking?account=${b.id}`,
       detail: bad ? `There is an unexplained difference of ${money(Math.abs(r.difference))}.` : lines ? `${lines} statement line${lines === 1 ? '' : 's'} still to match.` : stale ? 'No statement has been imported for this month.' : r.notAtBank.length ? `Agreed. ${r.notAtBank.length} entr${r.notAtBank.length === 1 ? 'y has' : 'ies have'} not reached the bank yet, ${money(sum(r.notAtBank, (x) => x.amount))} in total.` : `Agreed at ${money(r.statement)}.` });
   }
-  for (const c of await controlChecks(ctx, at)) out.push({ key: `control:${c.name}`, title: `${c.name} agrees to its detail`, state: c.difference ? 'todo' : 'done', detail: c.difference ? `The ledger says ${money(c.ledger)} and the detail adds up to ${money(c.detail)}.` : `Both are ${money(c.ledger)}.`, href: c.href });
+  for (const c of await controlChecks(ctx, at)) out.push({ key: `control:${c.name}`, title: `${c.name} agreed to the detail`, state: c.difference ? 'todo' : 'done', detail: c.difference ? `The ledger says ${money(c.ledger)} and the detail adds up to ${money(c.detail)}.` : `Both are ${money(c.ledger)}.`, href: c.href });
   const sus = await control(ctx, 'suspense'), held = await balanceOf(ctx, sus.id, at);
-  out.push({ key: 'suspense', title: 'Suspense is clear', state: held ? 'todo' : 'done', detail: held ? `${money(Math.abs(held))} is in suspense and needs its proper account.` : 'Nothing is in suspense.', href: `/ledger/accounts/${sus.id}` });
+  out.push({ key: 'suspense', title: 'Suspense cleared', state: held ? 'todo' : 'done', detail: held ? `${money(Math.abs(held))} is in suspense and needs its proper account.` : 'Nothing is in suspense.', href: `/ledger/accounts/${sus.id}` });
   const dep = await depreciationDue(ctx, p);
-  out.push({ key: 'depreciation', title: 'Depreciation is posted', state: dep.length ? 'todo' : 'done', detail: dep.length ? `${money(sum(dep, (d) => d.amount))} to post on ${dep.length} asset${dep.length === 1 ? '' : 's'}.` : 'Nothing left to post.', href: '/assets', action: dep.length ? 'depreciation' : undefined });
+  out.push({ key: 'depreciation', title: 'Depreciation posted', state: dep.length ? 'todo' : 'done', detail: dep.length ? `${money(sum(dep, (d) => d.amount))} to post on ${dep.length} asset${dep.length === 1 ? '' : 's'}.` : 'Nothing left to post.', href: '/assets', action: dep.length ? 'depreciation' : undefined });
   const acc = await suggestAccruals(ctx, p);
-  out.push({ key: 'accruals', title: 'Missing costs are accrued', state: acc.length ? 'note' : 'done', detail: acc.length ? `${acc.length} cost${acc.length === 1 ? '' : 's'} may be missing, about ${money(sum(acc, (a) => a.amount))}.` : 'No missing costs were found.', action: acc.length ? 'accruals' : undefined });
+  out.push({ key: 'accruals', title: 'Missing costs accrued', state: acc.length ? 'note' : 'done', detail: acc.length ? `${acc.length} cost${acc.length === 1 ? '' : 's'} may be missing, about ${money(sum(acc, (a) => a.amount))}.` : 'No missing costs were found.', action: acc.length ? 'accruals' : undefined });
   const wait = await ctx.db.q<{ n: number }>("select count(*) as n from tasks where org_id = $1 and kind = 'confirm_receipt' and status = 'open' and due_on <= $2", [ctx.org.id, at]);
-  out.push({ key: 'receipts', title: 'Deliveries are confirmed', state: wait[0].n ? 'note' : 'done', detail: wait[0].n ? `${wait[0].n} deliver${wait[0].n === 1 ? 'y was' : 'ies were'} due by month end and ${wait[0].n === 1 ? 'has' : 'have'} not been confirmed. Reminders are going out.` : 'Nothing due by month end is unconfirmed.', href: '/work' });
+  out.push({ key: 'receipts', title: 'Deliveries confirmed', state: wait[0].n ? 'note' : 'done', detail: wait[0].n ? `${wait[0].n} deliver${wait[0].n === 1 ? 'y was' : 'ies were'} due by month end and ${wait[0].n === 1 ? 'has' : 'have'} not been confirmed. Reminders are going out.` : 'Nothing due by month end is unconfirmed.', href: '/work' });
   const bs = await balanceSheet(ctx, at);
   out.push({ key: 'balance', title: 'The balance sheet balances', state: bs.balances ? 'done' : 'todo', detail: `Net assets ${money(bs.netAssets)}, capital and reserves ${money(bs.equity)}.`, href: '/reports/balance-sheet' });
   return out;
 }
 
+/** The month to work on next: the earliest finished month that is still open. */
+export async function closeChecksFor(ctx: Ctx): Promise<{ period: Period; checks: Check[] } | null> {
+  const p = await maybe<Period>(ctx, "select p.* from periods p where p.org_id = $1 and p.status = 'open' and p.end_date < $2 and exists (select 1 from journals j where j.period_id = p.id and j.status = 'posted') order by p.start_date limit 1", [ctx.org.id, ctx.today]);
+  return p ? { period: p, checks: await closeChecks(ctx, p) } : null;
+}
 export async function closePeriod(ctx: Ctx, periodId: string): Promise<void> {
   need(ctx, 'period.close');
   await inTx(ctx, async (c) => {
@@ -106,7 +111,7 @@ export async function closePeriod(ctx: Ctx, periodId: string): Promise<void> {
     if (p.status === 'closed') throw new UserError(`${p.name} is already closed.`);
     if (p.end_date >= c.today) throw new UserError(`${p.name} hasn't finished yet.`);
     const todo = (await closeChecks(c, p)).filter((k) => k.state === 'todo');
-    if (todo.length) throw new UserError(`${todo.length === 1 ? 'One check needs' : `${todo.length} checks need`} attention first: ${todo.map((t) => t.title.toLowerCase()).join(', ')}.`);
+    if (todo.length) throw new UserError(`${p.name} can't be closed until ${todo.length === 1 ? 'this is' : 'these are'} done: ${todo.map((t) => t.title.toLowerCase()).join(', ')}.`);
     await c.db.q("update periods set status = 'closed', closed_at = nb_now(), closed_by = $2 where id = $1", [p.id, c.userId]);
     // Months before the first transaction hold nothing, so they close with it.
     await c.db.q("update periods set status = 'closed', closed_at = nb_now(), closed_by = $3 where org_id = $1 and status = 'open' and end_date < $2", [c.org.id, p.start_date, c.userId]);

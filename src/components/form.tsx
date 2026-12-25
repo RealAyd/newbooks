@@ -1,0 +1,59 @@
+'use client';
+import { createContext, useContext, useEffect, useId, useRef, useState, useTransition, type FormEvent, type ReactNode } from 'react';
+import type { Said } from '@/server/act';
+
+const Busy = createContext(false);
+/** Confirms something in the corner of the screen, even when the form that did it has gone. */
+export const tell = (text: string): void => { window.dispatchEvent(new CustomEvent('newbooks', { detail: text })); };
+
+type Action = (f: FormData) => Promise<Said>;
+export function Form({ act, children, className, keep, sure, label }: { act: Action; children: ReactNode; className?: string; /** Leaves the values in place afterwards, for settings. */ keep?: boolean; /** Asked before anything that can't be undone. */ sure?: string; label?: string }) {
+  const [busy, start] = useTransition(), [error, setError] = useState<string>(), note = useRef<HTMLParagraphElement>(null);
+  useEffect(() => { if (error) note.current?.focus(); }, [error]);
+  const submit = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (busy || (sure && !window.confirm(sure))) return;
+    const form = e.currentTarget, data = new FormData(form, (e.nativeEvent as SubmitEvent).submitter);
+    setError(undefined);
+    start(async () => {
+      let r: Said | undefined;
+      try { r = await act(data); } catch (x) { if (String((x as { digest?: string })?.digest ?? '').startsWith('NEXT_')) throw x; r = { error: 'NewBooks couldn\'t be reached, so nothing was saved. Check your connection and try again.' }; }
+      if (r?.error) setError(r.error);
+      else if (r) { if (r.done) tell(r.done); if (!keep) form.reset(); form.dispatchEvent(new Event('sent', { bubbles: true })); }
+    });
+  };
+  return <form action={act as unknown as (f: FormData) => void} onSubmit={submit} className={className ?? 'form'} aria-label={label} aria-busy={busy}>
+    <Busy.Provider value={busy}>{error && <p ref={note} tabIndex={-1} role="alert" className="note bad">{error}</p>}{children}</Busy.Provider>
+  </form>;
+}
+export function Send({ children, kind = 'main', name, value, small }: { children: ReactNode; kind?: 'main' | 'plain' | 'stop' | 'link'; name?: string; value?: string; small?: boolean }) {
+  const busy = useContext(Busy);
+  return <button type="submit" name={name} value={value} disabled={busy} className={`btn ${kind}${small ? ' small' : ''}`}>{children}</button>;
+}
+/** Shows a form only when it is wanted, so a page of facts isn't crowded with boxes to fill in. */
+export function Open({ label, children, kind = 'plain', open = false }: { label: string; children: ReactNode; kind?: 'main' | 'plain' | 'stop' | 'link'; open?: boolean }) {
+  const [on, set] = useState(open), id = useId(), box = useRef<HTMLDivElement>(null);
+  useEffect(() => { const b = box.current, shut = () => set(false); b?.addEventListener('sent', shut); return () => b?.removeEventListener('sent', shut); }, [on]);
+  useEffect(() => { if (on && !open) box.current?.querySelector<HTMLElement>('input:not([type=hidden]),select,textarea')?.focus(); }, [on, open]);
+  return <div className={on ? 'open on' : 'open'}><button type="button" className={`btn ${kind}`} aria-expanded={on} aria-controls={id} onClick={() => set(!on)}>{on ? 'Close' : label}</button>{on && <div id={id} ref={box} className="open-box">{children}</div>}</div>;
+}
+export function Field({ label, hint, children, wide }: { label: string; hint?: ReactNode; children: ReactNode; wide?: boolean }) {
+  return <label className={wide ? 'field wide' : 'field'}><span>{label}</span>{children}{hint && <small>{hint}</small>}</label>;
+}
+/** The notices that confirm a change. One is also passed along when a change ends on another page. */
+export function Notices({ first }: { first?: string }) {
+  const [text, set] = useState<string>();
+  useEffect(() => {
+    let t: ReturnType<typeof setTimeout>;
+    const show = (s: string) => { clearTimeout(t); set(s); t = setTimeout(() => set(undefined), 7000); };
+    const on = (e: Event) => show((e as CustomEvent<string>).detail);
+    window.addEventListener('newbooks', on);
+    return () => { clearTimeout(t); window.removeEventListener('newbooks', on); };
+  }, []);
+  useEffect(() => { if (!first) return; document.cookie = 'newbooks_said=; path=/; max-age=0'; tell(first); }, [first]);
+  return <div className="notices" role="status">{text && <p>{text}<button type="button" onClick={() => set(undefined)}><span className="unseen">Dismiss</span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" /></svg></button></p>}</div>;
+}
+/** Sends a GET form as soon as a choice changes. */
+export function Filters({ children, action }: { children: ReactNode; action: string }) {
+  return <form className="filters" action={action} onChange={(e) => { const t = e.target as unknown as HTMLInputElement; if (t.tagName === 'SELECT' || t.type === 'checkbox') e.currentTarget.requestSubmit(); }}>{children}</form>;
+}

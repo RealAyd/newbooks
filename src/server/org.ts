@@ -31,6 +31,30 @@ export async function ctxFor(db: Db, orgId: string, userId: string, today: Day =
   return m ? { db, org: m.org, today, userId, userName: m.user_name, role: m.role, departmentId: m.department_id, supplierId: m.supplier_id, approvalLimit: m.approval_limit } : null;
 }
 
+/** New organisations can be created by anyone who can reach NewBooks, unless whoever runs it turns that off. */
+export const signUpOpen = (): boolean => process.env.NEWBOOKS_SIGNUP !== 'off';
+/** Sets up an organisation with its first person, who can then add everyone else. */
+export async function signUp(db: Db, p: { name: string; email: string; password: string } | { userId: string }, o: NewOrg, today: Day = now()): Promise<{ userId: string; orgId: string }> {
+  if (!('userId' in p)) {
+    if (!signUpOpen()) throw new UserError('New accounts are turned off here. Ask your administrator to add you.');
+    if (!p.name.trim()) throw new UserError('Enter your name.');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(p.email.trim())) throw new UserError('Enter a valid email address.');
+  }
+  const hash = 'userId' in p ? '' : await hashPassword(p.password);
+  return db.tx(async (d) => {
+    let userId = 'userId' in p ? p.userId : '';
+    if (!('userId' in p)) {
+      const email = p.email.trim().toLowerCase();
+      if ((await d.q('select 1 from users where lower(email) = $1', [email])).length) throw new UserError('That email can\'t be used for a new account. If it\'s yours, sign in and add the organisation from there.');
+      [{ id: userId }] = await d.q('insert into users (email, name, password_hash) values ($1,$2,$3) returning id', [email, p.name.trim(), hash]);
+    }
+    const org = await createOrganisation(d, o, today);
+    await d.q("insert into memberships (org_id, user_id, role, approval_limit) values ($1,$2,'finance_director',$3)", [org.id, userId, 100_000_000]);
+    await audit(systemCtx(d, org, today), 'user', userId, 'added', 'The person who set up this organisation was given access as finance director');
+    return { userId, orgId: org.id };
+  });
+}
+
 // People -----------------------------------------------------------------------------------------
 
 export interface Member { user_id: string; name: string; email: string; role: Role; department_id: string | null; department: string | null; supplier_id: string | null; approval_limit: number; active: boolean }

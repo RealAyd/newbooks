@@ -1,0 +1,67 @@
+'use client';
+import { useEffect, useRef, useState } from 'react';
+import { TAX, vatOn } from '@/server/domain/tax-codes';
+import { lineTotal, money, parseMoney, sum } from '@/lib/money';
+
+export interface Pick { id: string; label: string; group?: string }
+export interface LineIn { description: string; qty: string; unitPrice: string; taxCode: string; accountId: string; departmentId: string; fundId: string }
+interface Kept extends LineIn { key: number; why?: string; chosen?: boolean }
+export type Suggest = (description: string, supplierId: string | null) => Promise<{ accountId: string; why: string } | null>;
+
+export function Options({ list, none }: { list: Pick[]; none?: string }) {
+  const groups = [...new Set(list.map((o) => o.group))];
+  return <>{none !== undefined && <option value="">{none}</option>}{groups.map((g) => { const some = list.filter((o) => o.group === g).map((o) => <option key={o.id} value={o.id}>{o.label}</option>); return g ? <optgroup key={g} label={g}>{some}</optgroup> : some; })}</>;
+}
+export const net = (l: Pick2<LineIn, 'qty' | 'unitPrice'>): number => { const q = Number(l.qty.replace(/,/g, '')), u = parseMoney(l.unitPrice); return Number.isFinite(q) && q > 0 && u !== null ? lineTotal(q, u) : 0; };
+type Pick2<T, K extends keyof T> = { [P in K]: T[P] };
+
+/** The lines of a request, an invoice or a sale. The totals are a guide while typing. The server works them out again. */
+export function Lines({ accounts, funds, departments, start, suggest, supplierId = null, onLines, department }: { accounts: Pick[]; funds?: Pick[]; departments?: Pick[]; start?: Partial<LineIn>[]; suggest?: Suggest; supplierId?: string | null; onLines?: (l: LineIn[]) => void; department?: string }) {
+  const next = useRef(1), blank = (l: Partial<LineIn> = {}): Kept => ({ key: next.current++, description: '', qty: '1', unitPrice: '', taxCode: 'S', accountId: '', departmentId: department ?? '', fundId: '', ...l, chosen: !!l.accountId });
+  const [lines, set] = useState<Kept[]>(() => (start?.length ? start : [{}]).map(blank)), box = useRef<HTMLDivElement>(null);
+  const plain = lines.map(({ key: _k, why: _w, chosen: _c, ...l }) => l), text = JSON.stringify(plain);
+  useEffect(() => { onLines?.(JSON.parse(text)); }, [text, onLines]);
+  const put = (key: number, patch: Partial<Kept>) => set((all) => all.map((l) => (l.key === key ? { ...l, ...patch } : l)));
+  const propose = async (l: Kept) => { if (!suggest || l.chosen || l.description.trim().length < 3) return; const s = await suggest(l.description, supplierId); if (s) set((all) => all.map((x) => (x.key === l.key && !x.chosen ? { ...x, accountId: s.accountId, why: s.why } : x))); };
+  const add = () => { set((all) => [...all, blank({ taxCode: all.at(-1)?.taxCode ?? 'S' })]); requestAnimationFrame(() => box.current?.querySelector<HTMLElement>('.line:last-of-type input')?.focus()); };
+  const nets = plain.map(net), before = sum(nets, (n) => n), vat = sum(plain.map((l, i) => vatOn(nets[i], l.taxCode)), (n) => n);
+  return <div className="lines" ref={box}>
+    <input type="hidden" name="lines" value={text} />
+    {lines.map((l, i) => <fieldset className="line" key={l.key}>
+      <legend className="unseen">{`Line ${i + 1}`}</legend>
+      <label className="grow"><span>What it is</span><input value={l.description} maxLength={300} onChange={(e) => put(l.key, { description: e.target.value })} onBlur={() => propose(l)} /></label>
+      <label className="short"><span>Quantity</span><input value={l.qty} inputMode="decimal" className="n" onChange={(e) => put(l.key, { qty: e.target.value })} /></label>
+      <label className="short"><span>Price each</span><input value={l.unitPrice} inputMode="decimal" className="n" placeholder="0.00" onChange={(e) => put(l.key, { unitPrice: e.target.value })} /></label>
+      <label className="short"><span>VAT</span><select value={l.taxCode} onChange={(e) => put(l.key, { taxCode: e.target.value })}>{Object.entries(TAX).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}</select></label>
+      <label className="mid"><span>Account</span><select value={l.accountId} onChange={(e) => put(l.key, { accountId: e.target.value, chosen: true, why: undefined })}><Options list={accounts} none="Choose" /></select></label>
+      {departments && <label className="mid"><span>Department</span><select value={l.departmentId} onChange={(e) => put(l.key, { departmentId: e.target.value })}><Options list={departments} none="Same as above" /></select></label>}
+      {!!funds?.length && <label className="mid"><span>Fund</span><select value={l.fundId} onChange={(e) => put(l.key, { fundId: e.target.value })}><Options list={funds} none="No fund" /></select></label>}
+      <output className="line-net" aria-label={`Line ${i + 1} before VAT`}>{money(nets[i])}</output>
+      {lines.length > 1 ? <button type="button" className="btn link" onClick={() => set((all) => all.filter((x) => x.key !== l.key))}>Remove<span className="unseen">{` line ${i + 1}`}</span></button> : null}
+      {l.why && <p className="why">{l.why}</p>}
+    </fieldset>)}
+    <div className="lines-foot"><button type="button" className="btn plain" onClick={add}>Add a line</button><p className="sums"><span>{`Net ${money(before)}`}</span><span>{`VAT ${money(vat)}`}</span><strong>{`Total ${money(before + vat)}`}</strong></p></div>
+  </div>;
+}
+
+interface Entry { key: number; accountId: string; departmentId: string; fundId: string; description: string; debit: string; credit: string }
+/** Two-sided entries. It shows what is still needed to balance, and the ledger refuses anything that doesn't. */
+export function JournalLines({ accounts, departments, funds }: { accounts: Pick[]; departments: Pick[]; funds?: Pick[] }) {
+  const next = useRef(3), blank = (key: number): Entry => ({ key, accountId: '', departmentId: '', fundId: '', description: '', debit: '', credit: '' });
+  const [rows, set] = useState<Entry[]>(() => [blank(1), blank(2)]), put = (key: number, p: Partial<Entry>) => set((all) => all.map((r) => (r.key === key ? { ...r, ...p } : r)));
+  const dr = sum(rows, (r) => parseMoney(r.debit) ?? 0), cr = sum(rows, (r) => parseMoney(r.credit) ?? 0), off = dr - cr;
+  return <div className="lines">
+    <input type="hidden" name="lines" value={JSON.stringify(rows.map(({ key: _k, ...r }) => r))} />
+    {rows.map((r, i) => <fieldset className="line" key={r.key}>
+      <legend className="unseen">{`Line ${i + 1}`}</legend>
+      <label className="mid"><span>Account</span><select value={r.accountId} onChange={(e) => put(r.key, { accountId: e.target.value })}><Options list={accounts} none="Choose" /></select></label>
+      <label className="mid"><span>Department</span><select value={r.departmentId} onChange={(e) => put(r.key, { departmentId: e.target.value })}><Options list={departments} none="None" /></select></label>
+      {!!funds?.length && <label className="mid"><span>Fund</span><select value={r.fundId} onChange={(e) => put(r.key, { fundId: e.target.value })}><Options list={funds} none="No fund" /></select></label>}
+      <label className="grow"><span>Details</span><input value={r.description} maxLength={300} onChange={(e) => put(r.key, { description: e.target.value })} /></label>
+      <label className="short"><span>Debit</span><input value={r.debit} inputMode="decimal" className="n" onChange={(e) => put(r.key, { debit: e.target.value, ...(e.target.value ? { credit: '' } : {}) })} /></label>
+      <label className="short"><span>Credit</span><input value={r.credit} inputMode="decimal" className="n" onChange={(e) => put(r.key, { credit: e.target.value, ...(e.target.value ? { debit: '' } : {}) })} /></label>
+      {rows.length > 2 ? <button type="button" className="btn link" onClick={() => set((all) => all.filter((x) => x.key !== r.key))}>Remove<span className="unseen">{` line ${i + 1}`}</span></button> : null}
+    </fieldset>)}
+    <div className="lines-foot"><button type="button" className="btn plain" onClick={() => set((all) => [...all, blank(next.current++)])}>Add a line</button><p className="sums" role="status"><span>{`Debits ${money(dr)}`}</span><span>{`Credits ${money(cr)}`}</span><strong>{off ? `${money(Math.abs(off))} more ${off > 0 ? 'credit' : 'debit'} needed` : dr ? 'Balanced' : 'Nothing entered yet'}</strong></p></div>
+  </div>;
+}
