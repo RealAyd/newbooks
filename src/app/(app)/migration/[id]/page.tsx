@@ -19,9 +19,9 @@ const WHY: Record<FileKind, string> = {
   trial_balance: 'The closing balance of every account. Everything else is checked against it.', suppliers: 'Names, email addresses and payment terms.', customers: 'Names, email addresses and payment terms.',
   open_ap: 'A row for each unpaid invoice, credit and unmatched payment, so they can be paid from here.', open_ar: 'A row for each amount still owed, so receipts can be matched and late invoices chased.',
   open_orders: 'What is still to be delivered or invoiced, so the next delivery has an order to match.', uncleared: 'Payments and receipts the bank hasn\'t shown yet, so the first statement reconciles.',
-  assets: 'Cost, depreciation and life, so depreciation carries on.', contracts: 'End dates and notice periods, so no renewal is missed.', history: 'Past transactions, kept separately and searchable by their old references.',
+  assets: 'Cost, depreciation and life, so depreciation carries on.', advance: 'Costs and income for months still to come, so each month takes its share.', contracts: 'End dates and notice periods, so no renewal is missed.', history: 'Past transactions, kept separately and searchable by their old references.',
 };
-const TO: Record<string, string> = { Suppliers: '/payables/suppliers', Customers: '/receivables/customers', 'Unpaid supplier items': '/payables', 'Unpaid customer items': '/receivables', 'Open orders': '/purchasing/orders', 'Uncleared bank items': '/banking', 'Fixed assets': '/assets', Contracts: '/contracts', 'Past transactions': '/documents?kind=archive', 'Accounts with a balance': '/ledger' };
+const TO: Record<string, string> = { Suppliers: '/payables/suppliers', Customers: '/receivables/customers', 'Unpaid supplier items': '/payables', 'Unpaid customer items': '/receivables', 'Open orders': '/purchasing/orders', 'Uncleared bank items': '/banking', 'Fixed assets': '/assets', 'Paid in advance': '/advance', Contracts: '/contracts', 'Past transactions': '/documents?kind=archive', 'Accounts with a balance': '/ledger' };
 function Results({ checks }: { checks: MigrationCheck[] }) {
   const passed = checks.filter((k) => k.state === 'pass'), others = [...checks.filter((k) => k.state === 'fail'), ...checks.filter((k) => k.state === 'note')];
   return <div className="results">{others.length > 0 && <Outcomes checks={others} />}{passed.length > 0 && <details open={!others.length || undefined}><summary>{`${passed.length} check${passed.length === 1 ? '' : 's'} passed`}</summary><Outcomes checks={passed} /></details>}</div>;
@@ -56,7 +56,7 @@ export default async function Move({ params }: { params: Promise<{ id: string }>
         {!done && tb && <Sect title={`${c.org.settings.trial ? 4 : 5}. Load the balances`} lead={`This is the move itself. It can't be undone, and months up to ${showDate(m.cutover)} are closed afterwards.`}>{ready ? <Form act={load} sure={`Load the opening balances into ${c.org.name}? This can't be undone.`}>{hidden}<div className="buttons"><Send>Load the opening balances</Send></div></Form> : <p className="empty">This opens once a rehearsal has passed.</p>}</Sect>}
       </div>
       <div>
-        <Sect title="Details"><Facts items={[['From', m.source_system], ['Balances at', showDate(m.cutover)], ['Files', `${Object.keys(s.files).length} of ${Object.keys(FILES).length}`], ['Rehearsals', String(m.rehearsals)]]} /></Sect>
+        <Sect title="Details"><Facts items={[['From', m.source_system], ['Balances at', showDate(m.cutover)], ['Files', done ? String(Object.keys(s.files).length) : `${Object.keys(s.files).length} of ${Object.keys(FILES).length}`], ['Rehearsals', String(m.rehearsals)]]} /></Sect>
         {done && <Sect title="What was checked"><Results checks={checks} /></Sect>}
         {done && <Sect title="Files with this move"><Papers c={c} type="migration" id={id} none="No documents have been added yet." /></Sect>}
         <Sect title="What happened"><History events={events} limit={14} /></Sect>

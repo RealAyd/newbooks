@@ -25,6 +25,6 @@ const time = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', 
 export const when = (at: string | Date): string => time.format(new Date(at));
 /** What happened, newest last, with NewBooks's own work told apart from people's. */
 export function History({ events, limit = 40 }: { events: Trail['events']; limit?: number }) {
-  const some = events.slice(-limit);
-  return <ol className="history">{some.map((e) => <li key={e.id} className={e.actor === 'system' ? 'auto' : undefined}><time dateTime={new Date(e.at).toISOString()}>{when(e.at)}</time><span><b>{e.actor_name}</b> {e.summary}</span></li>)}</ol>;
+  const list = (es: Trail['events']) => <ol className="history">{es.map((e) => <li key={e.id} className={e.actor === 'system' ? 'auto' : undefined}><time dateTime={new Date(e.at).toISOString()}>{when(e.at)}</time><span><b>{e.actor_name}</b> {e.summary}</span></li>)}</ol>, early = events.slice(0, -limit);
+  return <>{early.length > 0 && <details className="earlier"><summary>{`${early.length} earlier entr${early.length === 1 ? 'y' : 'ies'}`}</summary>{list(early)}</details>}{list(events.slice(-limit))}</>;
 }

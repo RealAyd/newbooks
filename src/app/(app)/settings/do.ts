@@ -1,7 +1,7 @@
 'use server';
 import { act, type Said } from '@/server/act';
 import { MODULES, ROLES, type Role, UserError } from '@/server/context';
-import { EFFORT, maybe } from '@/server/core';
+import { EFFORT, maybe, whose } from '@/server/core';
 import { addMember, saveBank, saveDepartment, saveModules, saveOrg, saveSettings, setPassword, updateMember } from '@/server/org';
 import { money } from '@/lib/money';
 
@@ -15,7 +15,7 @@ export async function modules(f: FormData): Promise<Said> {
   return act(f, async (c, v) => { await saveModules(c, v.all('module').filter((m) => m in MODULES)); return 'Saved. The menu has changed to match.'; });
 }
 export async function limits(f: FormData): Promise<Said> {
-  return act(f, async (c, v) => { await saveSettings(c, { directorLimit: v.money('director', 'The amount a finance director approves'), priceTolerancePercent: v.number('percent', 'The percentage'), priceTolerancePence: v.money('pence', 'The amount') }); return 'Limits saved. They apply from now on.'; });
+  return act(f, async (c, v) => { await saveSettings(c, { directorLimit: v.money('director', 'The amount a finance director approves'), priceTolerancePercent: v.number('percent', 'The percentage'), priceTolerancePence: v.money('pence', 'The amount'), advanceFrom: v.money('advance', 'The amount to share out'), alone: v.yes('alone') }); return 'Limits saved. They apply from now on.'; });
 }
 export async function assistant(f: FormData): Promise<Said> {
   return act(f, async (c, v) => { const on = v.yes('ai'); await saveSettings(c, { ai: on }); return on ? 'Claude is on.' : 'Claude is off. Nothing is sent to it.'; });
@@ -38,7 +38,7 @@ export async function person(f: FormData): Promise<Said> {
 export async function access(f: FormData): Promise<Said> {
   return act(f, async (c, v) => {
     const active = v.yes('active'), { handedOver: n } = await updateMember(c, v.id(), { role: roleOf(v.text('role')), departmentId: v.idOrNone('department'), approvalLimit: v.moneyOr('limit', 'The limit', 0), active });
-    return `${active ? 'Access saved.' : 'Access removed. They have been signed out.'}${n ? ` ${n === 1 ? 'One task' : `${n} tasks`} waiting for them moved to the finance manager.` : ''}`;
+    return `${active ? 'Access saved.' : 'Access removed. They have been signed out.'}${n ? ` ${n === 1 ? 'One task' : `${n} tasks`} waiting for them moved to ${await whose(c, 'finance_manager')}.` : ''}`;
   });
 }
 export async function password(f: FormData): Promise<Said> {

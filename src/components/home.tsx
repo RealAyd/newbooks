@@ -5,8 +5,8 @@ import { runNow } from '@/app/do';
 import { Table } from './table';
 import { Mark, Meter, Sect, Status, Tell } from './ui';
 import { Task, WorkList, mine, taskLink } from './work';
-import { Ctx, ROLES, Role, allowed, hasModule } from '@/server/context';
-import { EFFORT } from '@/server/core';
+import { Ctx, ROLES, Role, allowed, byOnePerson, hasModule } from '@/server/context';
+import { EFFORT, rolesOf } from '@/server/core';
 import { ctxFor } from '@/server/org';
 import { cashForecast } from '@/server/domain/banking';
 import { byAccount } from '@/server/domain/budgets';
@@ -46,7 +46,7 @@ export function MonthEnd({ p, checks }: { p: Period; checks: Check[] }) {
 
 /** Who is holding things up. Finance never has to run a report to find out. */
 export async function Waiting({ c }: { c: Ctx }) {
-  const rows = await c.db.q<Task & { days: number }>("select t.*, u.name as assignee, $3::date - t.created_on as days from tasks t left join users u on u.id = t.assignee_id where t.org_id = $1 and t.status = 'open' and not (t.assignee_id = $2 or (t.assignee_id is null and t.assignee_role = $4)) order by t.created_on", [c.org.id, c.userId, c.today, c.role]);
+  const rows = await c.db.q<Task & { days: number }>("select t.*, u.name as assignee, $3::date - t.created_on as days from tasks t left join users u on u.id = t.assignee_id where t.org_id = $1 and t.status = 'open' and not (t.assignee_id = $2 or (t.assignee_id is null and t.assignee_role = any($4::text[]))) order by t.created_on", [c.org.id, c.userId, c.today, await rolesOf(c)]);
   const by = [...Map.groupBy(rows, (r) => r.assignee ?? ROLES[r.assignee_role as Role] ?? 'Anyone').entries()].map(([who, ts]) => ({ id: who, who, n: ts.length, oldest: Math.max(...ts.map((t) => t.days)), first: ts[0] })).sort((a, b) => b.oldest - a.oldest);
   return <Sect title="Waiting on other people" aside={allowed(c, 'audit.view') && <Link href="/work?show=everyone">Everything open</Link>}>
     <Table caption="Work waiting on other people" rows={by} empty="Nobody is holding anything up." cols={[{ key: 'who', label: 'Who' }, { key: 'first', label: 'Longest waiting', wide: true, cell: (r) => <Link href={taskLink(r.first)}>{r.first.title}</Link> }, { key: 'oldest', label: 'Days', kind: 'count' }, { key: 'n', label: 'Items', kind: 'count' }]} />
@@ -124,7 +124,7 @@ export async function Start({ c }: { c: Ctx }) {
   const [n] = await c.db.q<{ people: number; bank: number; suppliers: number; moved: number; moving: number }>("select (select count(*) from memberships where org_id = $1 and active) as people, (select count(*) from bank_accounts where org_id = $1 and account_number is not null) as bank, (select count(*) from suppliers where org_id = $1) as suppliers, (select count(*) from migrations_in where org_id = $1 and status = 'committed') as moved, (select count(*) from migrations_in where org_id = $1 and status <> 'committed') as moving", [c.org.id]);
   const steps: [boolean | 'started', string, string, string][] = [
     [n.moved > 0 || (n.moving > 0 && 'started'), 'Bring your old records in', 'Load balances, unpaid invoices and open orders from CSV files. They are rehearsed and checked before anything is final. Skip this if the organisation is new.', '/migration'],
-    [n.people > 1, 'Add a second person', 'One person can prepare a payment, and another has to approve it.', '/settings/people'],
+    ...(byOnePerson(c.org) ? [] : [[n.people > 1, 'Add a second person', 'One person prepares a payment or a journal, and another has to approve it. If you run everything by yourself, say so in Settings instead.', '/settings/people'] as [boolean, string, string, string]]),
     [n.bank > 0, 'Enter your bank details', 'They are printed on your sales invoices.', '/settings'],
     [n.suppliers > 0, 'Add your suppliers', 'Or upload an invoice, and NewBooks will ask about any supplier it doesn\'t know.', '/payables/suppliers'],
   ];

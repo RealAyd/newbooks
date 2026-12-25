@@ -21,7 +21,10 @@ export default async function SignUp() {
         <Field label="Financial year starts in"><select name="start" defaultValue="4">{MONTHS.map((m, i) => <option key={m} value={i + 1}>{m}</option>)}</select></Field>
         <Field label="VAT number" hint="Leave empty if not registered."><input name="vat" /></Field>
       </div>
-      <p className="note">You will need a second person before you can pay suppliers. NewBooks never lets one person prepare a payment and approve it.</p>
+      <fieldset className="choices"><legend>Who will approve payments, bills and journals?</legend>
+        <label className="tick"><input type="radio" name="approver" value="second" defaultChecked /><span>A second person, who I will add<small>Whoever prepares something can't approve it.</small></span></label>
+        <label className="tick"><input type="radio" name="approver" value="me" /><span>I will, because I run everything by myself<small>You can approve what you prepared, and it is recorded that you did both. This stops as soon as someone else is able to.</small></span></label>
+      </fieldset>
       <div className="buttons"><Send>Set up the organisation</Send></div>
     </Form>
   </main>;

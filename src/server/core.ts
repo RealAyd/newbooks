@@ -1,5 +1,5 @@
-import type { Ctx, Role } from './context';
-import { UserError } from './context';
+import type { Ctx, Permission, Role } from './context';
+import { ROLES, UserError, byOnePerson, can } from './context';
 import { type Day, showDate } from '@/lib/dates';
 
 /** Exactly one row, or a clear message. Always scoped by the caller's SQL to ctx.org.id. */
@@ -42,6 +42,7 @@ export const EFFORT: Record<string, { label: string; seconds: number }> = {
   bank_match: { label: 'Bank line matched', seconds: 75 },
   chase: { label: 'Customer chased for payment', seconds: 300 },
   depreciation: { label: 'Monthly depreciation calculated for an asset', seconds: 60 },
+  advance: { label: 'Cost or income in advance shared out for a month', seconds: 120 },
   notice_alert: { label: 'Contract notice date raised', seconds: 300 },
   evidence: { label: 'Audit evidence gathered for a transaction', seconds: 1200 },
   pack: { label: 'Management pack prepared', seconds: 14400 },
@@ -52,17 +53,59 @@ export async function automated(ctx: Ctx, kind: keyof typeof EFFORT, entity: str
   await ctx.db.q('insert into automation_log (org_id, on_date, kind, entity_type, entity_id, seconds_saved) values ($1,$2,$3,$4,$5,$6)', [ctx.org.id, ctx.today, kind, entity, id, seconds]);
 }
 
-export interface NewTask { kind: string; title: string; detail?: string; entity: string; entityId: string; assignee?: string | null; role?: Role | null; due?: Day | null; high?: boolean }
+/** Who does a role's work when nobody who has that role can, nearest first. */
+const STAND_IN: Partial<Record<Role, Role[]>> = {
+  finance_assistant: ['management_accountant', 'finance_manager', 'finance_director'], management_accountant: ['finance_manager', 'finance_director'],
+  finance_manager: ['finance_director', 'ceo'], finance_director: ['ceo', 'finance_manager'],
+};
+/** What someone has to be allowed to do before it is any use giving them this kind of work. */
+const NEEDS: Record<string, Permission> = {
+  approve_requisition: 'req.approve', approve_invoice: 'ap.override', price_query: 'ap.override', approve_run: 'pay.approve', verify_bank: 'suppliers.bank',
+  approve_journal: 'journal.approve', approve_budget: 'budget.approve', approve_transfer: 'budget.approve', approve_bursary: 'education.approve',
+};
+type Out = (string | null | undefined)[];
+const rolesHeld = async (ctx: Ctx, not: Out = []): Promise<Set<Role>> => new Set((await ctx.db.q<{ role: Role }>('select distinct role from memberships where org_id = $1 and active and not user_id = any($2::uuid[])', [ctx.org.id, not.filter(Boolean)])).map((m) => m.role));
+/** The role that takes on some work: the one it is meant for, or the nearest that somebody else has. Null when nobody can. */
+export async function roleFor(ctx: Ctx, role: Role, not: Out = [], needs?: Permission): Promise<Role | null> {
+  const held = await rolesHeld(ctx, not);
+  return [role, ...(STAND_IN[role] ?? [])].find((r) => held.has(r) && (!needs || can(r, needs))) ?? null;
+}
+/** The same, as part of a sentence: "the finance manager", or "the finance director" where there isn't one. */
+export const whose = async (ctx: Ctx, role: Role, needs?: Permission): Promise<string> => `the ${ROLES[(await roleFor(ctx, role, [], needs)) ?? role].toLowerCase()}`;
+/** The roles whose work comes to this person: their own, and any that nobody has. In a small organisation one person may have all of it. */
+export async function rolesOf(ctx: Ctx): Promise<Role[]> {
+  const held = await rolesHeld(ctx);
+  return [ctx.role, ...(Object.keys(STAND_IN) as Role[]).filter((r) => !held.has(r) && STAND_IN[r]!.find((x) => held.has(x)) === ctx.role)];
+}
+
+export interface Second { ok: boolean; /** They prepared it too, and that is recorded. */ both: boolean; why: string }
+/** Whoever prepared something can't approve it, unless one person runs everything here, has said so in Settings, and nobody else could. */
+export async function second(ctx: Ctx, p: Permission, by: string | null | undefined, why: string): Promise<Second> {
+  if (!by || by !== ctx.userId) return { ok: true, both: false, why: '' };
+  if ([...(await rolesHeld(ctx, [by]))].some((r) => can(r, p))) return { ok: false, both: false, why };
+  if (byOnePerson(ctx.org)) return { ok: true, both: true, why: 'You prepared this yourself. Nobody else here can approve it, so it is recorded that you did both.' };
+  return { ok: false, both: false, why: `${why} Nobody else here can. ${can(ctx.role, 'settings.manage') ? 'Add someone in Settings, or say there that you run everything by yourself.' : 'Ask whoever manages settings to add someone.'}` };
+}
+/** The same rule for the change itself. Gives the words the audit trail adds when one person did both. */
+export async function signOff(ctx: Ctx, p: Permission, by: string | null | undefined, why: string): Promise<string> {
+  const s = await second(ctx, p, by, why);
+  if (!s.ok) throw new UserError(s.why);
+  return s.both ? ' by the person who prepared it, because nobody else can approve it' : '';
+}
+
+export interface NewTask { kind: string; title: string; detail?: string; entity: string; entityId: string; assignee?: string | null; role?: Role | null; due?: Day | null; high?: boolean; /** Whoever prepared it, when a second person has to look. */ not?: Out }
 /** One open task per kind and record. Raising it again refreshes the wording instead of duplicating it. */
 export async function raiseTask(ctx: Ctx, t: NewTask): Promise<void> {
   // Work given to somebody who has left would never be seen, so it goes to whoever has the role.
-  const who = t.assignee && (await maybe(ctx, 'select 1 from memberships where org_id = $1 and user_id = $2 and active', [ctx.org.id, t.assignee])) ? t.assignee : null;
+  const who = t.assignee && !t.not?.includes(t.assignee) && (await maybe(ctx, 'select 1 from memberships where org_id = $1 and user_id = $2 and active', [ctx.org.id, t.assignee])) ? t.assignee : null;
+  const meant = t.role ?? 'finance_manager', needs = NEEDS[t.kind];
+  const role = who ? null : (await roleFor(ctx, meant, t.not, needs)) ?? (await roleFor(ctx, meant, [], needs)) ?? meant;
   await ctx.db.q(
     `insert into tasks (org_id, kind, title, detail, entity_type, entity_id, assignee_id, assignee_role, due_on, priority, created_on)
      values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
      on conflict (org_id, kind, entity_id) where status = 'open'
      do update set title = excluded.title, detail = excluded.detail, assignee_id = excluded.assignee_id, assignee_role = excluded.assignee_role, priority = excluded.priority`,
-    [ctx.org.id, t.kind, t.title, t.detail ?? null, t.entity, t.entityId, who, who ? null : t.role ?? 'finance_manager', t.due ?? null, t.high ? 'high' : 'normal', ctx.today]);
+    [ctx.org.id, t.kind, t.title, t.detail ?? null, t.entity, t.entityId, who, role, t.due ?? null, t.high ? 'high' : 'normal', ctx.today]);
 }
 export async function finishTasks(ctx: Ctx, kind: string | string[], entityId: string, how: 'done' | 'cancelled' = 'done'): Promise<number> {
   const r = await ctx.db.q('update tasks set status = $4, done_at = nb_now(), done_by = $5 where org_id = $1 and kind = any($2::text[]) and entity_id = $3 and status = \'open\' returning id',

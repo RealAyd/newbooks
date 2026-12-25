@@ -60,7 +60,7 @@ export async function signOutOthers(): Promise<Said> {
 export async function setUp(f: FormData): Promise<Said> {
   const v = new Fields(f), here = await signedIn();
   try {
-    const d = await db(), sector = v.text('sector'), org = { name: v.text('org'), sector: (['business', 'academy', 'charity'].includes(sector) ? sector : 'business') as 'business', yearStartMonth: Number(v.text('start')), vatNumber: v.maybe('vat') };
+    const d = await db(), sector = v.text('sector'), org = { name: v.text('org'), sector: (['business', 'academy', 'charity'].includes(sector) ? sector : 'business') as 'business', yearStartMonth: Number(v.text('start')), vatNumber: v.maybe('vat'), settings: { alone: v.text('approver') === 'me' } };
     const r = await signUp(d, here ? { userId: here.userId! } : { name: v.text('name'), email: v.text('email'), password: String(f.get('password') ?? '') }, org);
     if (here) await switchOrg(d, (await token())!, r.userId, r.orgId); else await keepToken(await startSession(d, r.userId, r.orgId));
   } catch (e) { return { error: inWords(e) }; }

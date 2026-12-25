@@ -1,6 +1,7 @@
 import { Ctx, UserError } from '../context';
 import { one } from '../core';
 import { Account, FS, FsLine, Statement, activity, balanceSheet, lineLabel, periods, profitAndLoss, trialBalance, yearOf } from '../domain/ledger';
+import { advanceMovement, offSchedule, says } from '../domain/advance';
 import { controlChecks } from '../domain/close';
 import { Report, Result, Row, Value, col, make } from './types';
 import { againstBudget, explainMovement } from './variance';
@@ -91,7 +92,7 @@ export const ACCOUNTS: Report[] = [
     return make([...by.values()].sort((a, b) => a.name.localeCompare(b.name)).map((r) => ({ ...r, used: r.budget ? (r.actual / r.budget) * 100 : null })), [col('name', 'Department'), col('budget', 'Budget', 'money'), col('actual', 'Spent', 'money'), col('diff', 'Left, or over if negative', 'money'), col('used', 'Used', 'pct')], { total: ['budget', 'actual', 'diff'], href: (r) => (r.id ? `/reports/profit-and-loss?from=${p.from}&to=${p.to}&department=${r.id}` : null) });
   } },
   { id: 'cash-movement', area: 'Accounts', title: 'Where the cash went', what: 'Why the bank balance moved by a different amount from the profit', needs: ['range'], allow: 'ledger.view', async run(ctx, p) {
-    const rows = await ctx.db.q<{ id: string; code: string; name: string; fs_line: FsLine; type: string; amount: number; before: number }>("select a.id, a.code, a.name, a.fs_line, a.type, coalesce(sum(l.amount) filter (where l.date between $2 and $3),0) as amount, coalesce(sum(l.amount) filter (where l.date < $2),0) as before from accounts a join ledger_totals l on l.account_id = a.id where a.org_id = $1 and l.org_id = $1 and l.date <= $3 group by a.id order by a.code", [ctx.org.id, p.from, p.to]);
+    const rows = await ctx.db.q<{ id: string; code: string; name: string; fs_line: FsLine; type: string; control: string | null; amount: number; before: number }>("select a.id, a.code, a.name, a.fs_line, a.type, a.control, coalesce(sum(l.amount) filter (where l.date between $2 and $3),0) as amount, coalesce(sum(l.amount) filter (where l.date < $2),0) as before from accounts a join ledger_totals l on l.account_id = a.id where a.org_id = $1 and l.org_id = $1 and l.date <= $3 group by a.id order by a.code", [ctx.org.id, p.from, p.to]);
     const of = (f: (r: typeof rows[number]) => boolean) => sum(rows.filter(f), (r) => r.amount), cash = rows.filter((r) => r.fs_line === 'cash'), dep = of((r) => r.fs_line === 'depreciation'), opening = sum(cash, (r) => r.before);
     const out: Row[] = [{ cells: { what: `In the bank on ${showDate(addDays(p.from, -1))}`, amount: opening }, style: 'sub' }], add = (what: string, amount: number, href?: string | null) => { if (amount) out.push({ cells: { what, amount }, href }); };
     add(ctx.org.sector === 'business' ? 'Profit after tax' : 'Surplus', -of((r) => r.type === 'income' || r.type === 'expense'), `/reports/profit-and-loss?from=${p.from}&to=${p.to}`);
@@ -99,10 +100,23 @@ export const ACCOUNTS: Report[] = [
     add('Fixed assets bought, less any sold', -of((r) => r.fs_line === 'fixed_assets') - dep, '/reports/asset-movements');
     for (const r of rows.filter((x) => ['debtors', 'creditors', 'long_term', 'equity'].includes(x.fs_line))) {
       const v = -r.amount, more = r.type === 'asset' ? v < 0 : v > 0;
-      add(r.fs_line === 'equity' ? r.name : r.type === 'asset' ? `${r.name} ${more ? 'went up, so less has been received' : 'came down, so more has been received'}` : `${r.name} ${more ? 'went up, so less has been paid' : 'came down, so more has been paid'}`, v, ledger(r.id, p));
+      const early = r.control === 'prepayments' ? 'paid' : r.control === 'deferred' ? 'received' : null;
+      add(r.fs_line === 'equity' ? r.name : early ? `${r.name} ${more ? 'went up' : 'came down'}, because ${more ? 'more' : 'less'} was ${early} in advance` : r.type === 'asset' ? `${r.name} ${more ? 'went up, so less has been received' : 'came down, so more has been received'}` : `${r.name} ${more ? 'went up, so less has been paid' : 'came down, so more has been paid'}`, v, ledger(r.id, p));
     }
     const closing = opening + sum(cash, (r) => r.amount);
     return { cols: [col('what', ''), col('amount', 'Amount', 'money')], rows: out, total: { what: `In the bank on ${showDate(p.to)}`, amount: closing }, headline: closing === opening ? 'The bank balance did not change' : `Cash went ${closing > opening ? 'up' : 'down'} by ${money(Math.abs(closing - opening))}` };
+  } },
+  { id: 'paid-in-advance', area: 'Accounts', title: 'Paid in advance', what: 'Costs and income that belong to later months, what was put aside and what has been used', needs: ['range'], allow: 'ledger.view', async run(ctx, p) {
+    const moved = await advanceMovement(ctx, p.from, p.to), rows: Row[] = [], said: string[] = [];
+    for (const [i, a] of (await offSchedule(ctx, p.to)).entries()) {
+      const kind = i ? 'income' : 'cost', some = moved.filter((d) => d.kind === kind), of = (k: 'start' | 'aside' | 'used' | 'end') => sum(some, (d) => d[k]);
+      if (!some.length && !a.ledger) continue;
+      rows.push({ cells: { what: a.name }, style: 'head' }, ...some.map((d): Row => ({ cells: { what: d.description, party: d.party, covers: d.stopped_on && d.stopped_on <= p.to ? `Stopped on ${showDate(d.stopped_on)}` : says(d.starts, d.ends), start: d.start, aside: d.aside, used: d.used, end: d.end }, href: `/advance/${d.id}` })));
+      if (a.difference) rows.push({ cells: { what: 'Posted by journal, and not listed here', end: a.difference }, href: ledger(a.accountId, p) });
+      rows.push({ cells: { what: `Total ${a.name.toLowerCase()}`, start: of('start'), aside: of('aside'), used: of('used'), end: a.ledger }, style: 'sub' });
+      if (a.ledger) said.push(`${money(a.ledger)} of ${i ? 'income' : 'costs'}`);
+    }
+    return { cols: [col('what', 'What it is for'), col('party', 'Supplier or customer'), col('covers', 'Covers'), col('start', `At ${showDate(addDays(p.from, -1))}`, 'money'), col('aside', 'Put aside', 'money'), col('used', 'Used', 'money'), col('end', `At ${showDate(p.to)}`, 'money')], rows, headline: said.length ? `${said.join(' and ')} ${said.length > 1 ? 'were' : 'was'} waiting for later months` : 'Nothing was waiting for later months', notes: rows.length ? ['Each amount goes back to its own account month by month, by the days it covers.'] : [] };
   } },
   { id: 'control-accounts', area: 'Accounts', title: 'Control accounts', what: 'Whether each ledger total agrees to the detail behind it', needs: ['date'], allow: 'ledger.view', async run(ctx, p) {
     return make(await controlChecks(ctx, p.at), [col('name', 'Account'), col('ledger', 'Ledger', 'money'), col('detail', 'Detail', 'money'), col('difference', 'Difference', 'money')], { href: (r) => r.href, notes: ['Goods received not invoiced is always compared as it stands today.'] });
@@ -112,4 +126,4 @@ export const ACCOUNTS: Report[] = [
     return make(rows.map((r) => ({ ...r, source: SOURCES[r.source] ?? r.source, prepared: r.prepared ?? 'NewBooks', approved: r.source === 'Journal' || r.source === 'manual' ? r.approved : null })), [col('number', 'Number'), col('date', 'Date', 'date'), col('description', 'Description'), col('source', 'From'), col('prepared', 'Prepared by'), col('approved', 'Approved by'), col('amount', 'Amount', 'money')], { href: (r) => `/ledger/journals/${r.id}`, notes: rows.length === 2000 ? ['Only the latest 2,000 are shown. Choose a shorter period to see the rest.'] : [] });
   } },
 ];
-export const SOURCES: Record<string, string> = { manual: 'Journal', grn: 'Goods received', ap_invoice: 'Supplier invoice', ap_credit: 'Supplier credit note', payment: 'Payment', ar_invoice: 'Sales invoice', ar_credit: 'Credit note', receipt: 'Customer receipt', write_off: 'Write-off', reversal: 'Reversal', bank: 'Bank', depreciation: 'Depreciation', disposal: 'Disposal', accrual: 'Accrual', vat_return: 'VAT return', bursary: 'Bursary', opening: 'Opening balances', opening_item: 'Opening balances' };
+export const SOURCES: Record<string, string> = { manual: 'Journal', grn: 'Goods received', ap_invoice: 'Supplier invoice', ap_credit: 'Supplier credit note', payment: 'Payment', ar_invoice: 'Sales invoice', ar_credit: 'Credit note', receipt: 'Customer receipt', write_off: 'Write-off', reversal: 'Reversal', bank: 'Bank', depreciation: 'Depreciation', disposal: 'Disposal', accrual: 'Accrual', prepayment: 'Paid in advance', vat_return: 'VAT return', bursary: 'Bursary', opening: 'Opening balances', opening_item: 'Opening balances' };

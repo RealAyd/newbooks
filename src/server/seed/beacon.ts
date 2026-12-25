@@ -231,11 +231,11 @@ export async function beacon(db: Db, today: Day, people: People): Promise<void> 
   await s.play();
 }
 
-/** A practice's new client, part way through rehearsing its move. One invoice is missing from the old system's list. */
+/** A practice's new client with one person running it, part way through rehearsing its move. One invoice is missing from the old system's list. */
 export async function hollin(db: Db, today: Day, people: People): Promise<void> {
   const when = plus(today, -3), cut = addDays(startOfMonth(when), -1);
   await db.q("select set_config('newbooks.now', $1, true)", [`${when} 08:00:00+00`]);
-  const org = await createOrganisation(db, { name: 'Hollin Bakery Ltd', sector: 'business', yearStartMonth: +addDays(cut, 1).slice(5, 7), vatNumber: 'GB 900 0300 30', companyNumber: '99034567', address: '7 Market Hill\nTarnwick TW1 5HB', email: 'accounts@hollinbakery.example', settings: { demo: true } }, when);
+  const org = await createOrganisation(db, { name: 'Hollin Bakery Ltd', sector: 'business', yearStartMonth: +addDays(cut, 1).slice(5, 7), vatNumber: 'GB 900 0300 30', companyNumber: '99034567', address: '7 Market Hill\nTarnwick TW1 5HB', email: 'accounts@hollinbakery.example', settings: { demo: true, alone: true } }, when);
   const s = new Story(db, org, when, today, people), d = (n: number) => showDate(addDays(cut, -n));
   await s.join('martha', 'Martha Hollin', 'martha@hollinbakery.example', 'finance_director', { limit: 1_000_000 * P });
   await s.join('rowan', 'Rowan Pike', 'rowan@pikerowan.example', 'practice_accountant');

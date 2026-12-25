@@ -5,8 +5,9 @@ import { SettingsTabs } from '@/components/settings-tabs';
 import { when } from '@/components/trail';
 import { Note, Page, Sect, Tell } from '@/components/ui';
 import { aiAvailable, aiOn } from '@/server/ai';
-import { MODULES, Module, hasModule } from '@/server/context';
+import { MODULES, Module, byOnePerson, hasModule } from '@/server/context';
 import { EFFORT } from '@/server/core';
+import { smallest } from '@/server/domain/advance';
 import { bankAccounts } from '@/server/domain/banking';
 import { inboxOf, keepsMail, mailReady } from '@/server/domain/mail';
 import { reclaims } from '@/server/domain/tax-codes';
@@ -36,8 +37,9 @@ export default async function Settings() {
       <fieldset className="ticks"><legend className="unseen">Parts in use</legend>{(Object.keys(MODULES) as Module[]).map((m) => <label key={m} className="tick"><input type="checkbox" name="module" value={m} defaultChecked={hasModule(o, m)} /><span>{MODULES[m].name}<small>{MODULES[m].what}</small></span></label>)}</fieldset>
       <div className="buttons"><Send>Save parts in use</Send></div></Form></Sect>
     <Sect title="Limits" lead="What NewBooks lets through by itself, and what it passes to a person."><Form act={limits} keep>
-      <div className="row"><Field label="A finance director also approves requests above" hint={`${reclaims(o, c.today) ? 'Before VAT' : 'With VAT'}, whoever has approved it already.`}><input name="director" className="n" inputMode="decimal" required defaultValue={plain(Number(s.directorLimit ?? 2_500_000))} /></Field></div>
+      <div className="row"><Field label="A finance director also approves requests above" hint={`${reclaims(o, c.today) ? 'Before VAT' : 'With VAT'}, whoever has approved it already.`}><input name="director" className="n" inputMode="decimal" required defaultValue={plain(Number(s.directorLimit ?? 2_500_000))} /></Field><Field label="Share out amounts paid in advance from" hint="Suggested at month end when at least this much of a bill or a sale belongs to later months."><input name="advance" className="n" inputMode="decimal" required defaultValue={plain(smallest(c))} /></Field></div>
       <div className="row"><Field label="Accept a price this much higher (%)" hint="Compared with the price on the order. No more than 25."><input name="percent" className="n" inputMode="decimal" required defaultValue={Number(s.priceTolerancePercent ?? 1)} /></Field><Field label="And this much in total on a line" hint="An increase has to be within both. Set either to 0 to question every one."><input name="pence" className="n" inputMode="decimal" required defaultValue={plain(Number(s.priceTolerancePence ?? 1000))} /></Field></div>
+      <label className="tick"><input type="checkbox" name="alone" defaultChecked={byOnePerson(o)} /><span>One person runs everything here<small>They can approve payments, bills, journals and budgets that they prepared themself, and it is recorded that they did both. It only applies while nobody else is able to approve them.</small></span></label>
       <div className="buttons"><Send>Save limits</Send></div></Form></Sect>
     <Sect id="assistant" title="Claude" lead="NewBooks answers common questions and reads PDF invoices with its own fixed rules. Claude adds questions in any wording, and invoices that were photographed or scanned.">
       {!key && <Note>This server isn't connected to Claude, so turning this on changes nothing until whoever runs it adds a key.</Note>}

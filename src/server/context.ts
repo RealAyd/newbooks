@@ -39,6 +39,9 @@ export interface Ctx {
   changing?: boolean;
 }
 
+/** One person runs everything here and has said so. They may approve what they prepared, for as long as nobody else could. */
+export const byOnePerson = (o: Pick<Org, 'settings'>): boolean => o.settings?.alone === true;
+
 /** A problem the user can understand and fix. Anything else is a bug and is not shown to them. */
 export class UserError extends Error { override name = 'UserError'; }
 export class Forbidden extends UserError { override name = 'Forbidden'; }

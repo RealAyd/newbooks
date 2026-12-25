@@ -55,7 +55,7 @@ Open <http://localhost:3000>. The first start takes about half a minute, because
 | Sam Whitlock, auditor | Any transaction, with its evidence |
 | Jo Lindqvist, supplier | Why an invoice hasn't been paid yet |
 | Naomi Field, at an academy trust | Restricted funds and student bursaries |
-| Martha Hollin, at a bakery | Halfway through moving in from another system |
+| Martha Hollin, who runs a bakery alone | Halfway through moving in from another system |
 
 Naomi and Martha are under **More people, a school trust and a bakery**.
 
@@ -67,7 +67,7 @@ To see it with records of your own, choose **Set up a new organisation** on the 
 
 | Area | |
 | --- | --- |
-| Accounts | Double-entry ledger, journals with a second person's approval, month end with its checks, and financial statements |
+| Accounts | Double-entry ledger, journals with a second person's approval, bills and income shared over the months they cover, month end with its checks, and financial statements |
 | Purchasing | Requisitions, approval limits, orders, deliveries and commitments |
 | Paying suppliers | Invoices read and matched line by line, payment runs, remittances and answers to suppliers' questions |
 | Getting paid | Invoices, reminders, disputes, credit notes and matching what customers pay |
@@ -80,7 +80,7 @@ To see it with records of your own, choose **Set up a new organisation** on the 
 | Audit | Evidence for any transaction, samples and requests |
 | Moving in | Opening balances and unfinished business from another system, rehearsed until they agree, with a trial copy to use first |
 
-There are 57 reports. All of them download as Excel or CSV. The monthly pack also comes as a PowerPoint presentation.
+There are 58 reports. All of them download as Excel or CSV. The monthly pack also comes as a PowerPoint presentation.
 
 ![The management accounts for November, with the main figures and a written summary that links to the detail.](docs/images/pack.webp)
 
@@ -122,7 +122,7 @@ You need Node 22 or later and PostgreSQL 15 or later. [`.env.example`](.env.exam
    npm start
    ```
 
-4. Open `/signup` and set up your organisation. Then set `NEWBOOKS_SIGNUP=off`, unless other organisations should be able to join. Add a second person before you pay anyone, because nobody can approve a payment run they prepared.
+4. Open `/signup` and set up your organisation. Then set `NEWBOOKS_SIGNUP=off`, unless other organisations should be able to join. Payments, bills and journals need a second person's approval, so add one before you pay anyone. If you run everything by yourself, say so when you set up. You can then approve your own work, and NewBooks records each time you did.
 5. Put it behind HTTPS. Your proxy needs to pass on `X-Forwarded-Proto`, so that the sign-in cookie only travels over HTTPS.
 6. Back up the database. Everything is in it, including the files.
 
@@ -194,7 +194,7 @@ The browser stories need Chromium, which `npx playwright install chromium` fetch
 
 A few things to keep to:
 
-- **The database has the last word.** It refuses a journal that doesn't balance, a change to a posted one, a posting to a closed month, a payment run approved by whoever prepared it, and any edit to the audit trail.
+- **The database has the last word.** It refuses a journal that doesn't balance, a change to a posted one, a posting to a closed month, and any edit to the audit trail. It also refuses a payment run approved by whoever prepared it, unless the run is marked as one person's work.
 - **Money is a whole number of pence.** Use `src/lib/money.ts`, never decimals.
 - **Changes go through `inTx`.** One organisation's changes happen one after another, so two people can't match or pay the same thing at the same moment. Don't send email or call Claude inside one.
 - **Balances come from `ledger_totals`**, which the database keeps up to date for each day. `ledger_lines` is for lists. The tests check that both agree.

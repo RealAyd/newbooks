@@ -9,7 +9,7 @@ import { History } from '@/components/trail';
 import { Facts, Meter, Note, Page, Sect, Status } from '@/components/ui';
 import { allowed } from '@/server/context';
 import { departmentList, people, supplierList } from '@/server/choices';
-import { one } from '@/server/core';
+import { one, whose } from '@/server/core';
 import { Contract, looksAfter, noticeBy, unusedCost, worthReviewing } from '@/server/domain/contracts';
 import { eventsFor } from '@/server/domain/trail';
 import { found, idOf, screen } from '@/server/session';
@@ -40,7 +40,7 @@ export default async function ContractPage({ params }: { params: Promise<{ id: s
         {edit && <Sect title="Change the details" lead="A new end date starts a new term, so the decision is asked for again."><Open label="Edit this contract"><ContractForm k={k} suppliers={suppliers} people={who} departments={departments} /></Open></Sect>}
       </div>
       <div>
-        <Sect title="Details"><Facts items={[['Contract', k.number], ['Supplier', allowed(c, 'ap.view') ? <Link key="s" href={`/payables/suppliers/${k.supplier_id}`}>{k.supplier}</Link> : k.supplier], ['Looked after by', k.owner ?? 'The finance manager'], ['Department', k.department], ['Runs', `${showDate(k.start_date)} to ${showDate(k.end_date)}`], ['Notice', `${k.notice_days} days, by ${showDate(by)}`], ['At the end', k.auto_renews ? 'It renews by itself' : 'It stops'], ['Decision', <Status key="d" of="contract" is={k.decision} />]]} /></Sect>
+        <Sect title="Details"><Facts items={[['Contract', k.number], ['Supplier', allowed(c, 'ap.view') ? <Link key="s" href={`/payables/suppliers/${k.supplier_id}`}>{k.supplier}</Link> : k.supplier], ['Looked after by', k.owner ?? (await whose(c, 'finance_manager')).replace(/^t/, 'T')], ['Department', k.department], ['Runs', `${showDate(k.start_date)} to ${showDate(k.end_date)}`], ['Notice', `${k.notice_days} days, by ${showDate(by)}`], ['At the end', k.auto_renews ? 'It renews by itself' : 'It stops'], ['Decision', <Status key="d" of="contract" is={k.decision} />]]} /></Sect>
         <Sect title="Papers"><Papers c={c} type="contract" id={id} add={allowed(c, 'documents.add')} none="The signed contract hasn't been added yet." /></Sect>
         {events.length > 0 && <Sect title="What happened"><History events={events} /></Sect>}
       </div>

@@ -10,6 +10,7 @@ import { createSale, setSaleDispute } from '../domain/receivables';
 import { codeLine, importStatement, receiveLine, StatementLine } from '../domain/banking';
 import { receive, sendDraft } from '../domain/mail';
 import { sweep } from '../domain/automation';
+import { postAdvance, shareOut, suggestAdvance } from '../domain/advance';
 import { addAsset, runDepreciation, verifyAsset } from '../domain/assets';
 import { saveScenario } from '../domain/scenarios';
 import { closePeriod, postAccrual, suggestAccruals } from '../domain/close';
@@ -416,6 +417,9 @@ export async function calder(db: Db, today: Day, people: People): Promise<void> 
       const p = await periodFor(s.as('tom'), addMonths(S0, i));
       await runDepreciation(s.as('tom'), p.id);
       for (const a of await suggestAccruals(s.as('tom'), p)) await postAccrual(s.as('tom'), p.id, a.key);
+      // The insurance is billed a quarter at a time and shared over its three months. Nobody did it for October's bill, so NewBooks still asks.
+      if (i < 6) for (const x of await suggestAdvance(s.as('tom'), p)) await shareOut(s.as('tom'), x.key, x.from, x.to);
+      await postAdvance(s.as('tom'), p.id);
       await audit(i);
     });
     s.on(when, '16:10', async () => closePeriod(s.as('grace'), await id()));
@@ -465,7 +469,7 @@ export async function calder(db: Db, today: Day, people: People): Promise<void> 
   });
   pay(day(7, 27), 'CARD 4471 TOOL COUNTER', -64_80);
   s.on(s.back(1), '10:45', () => proposeRun(s.as('priya'), plus(today, 1), current, addDays(today, 7)).then(() => undefined, (e) => { if (!(e instanceof UserError)) throw e; }));
-  s.on(s.back(1), '11:30', () => submitJournal(s.as('tom'), { date: addDays(startOfMonth(today), -1), description: 'Prepay the part of the insurance premium that covers later months', lines: [{ accountId: acc['1150'], debit: 820 * P }, { accountId: acc['7320'], departmentId: dept.OPS, credit: 820 * P }] }).then(() => undefined));
+  s.on(s.back(1), '11:30', () => submitJournal(s.as('tom'), { date: addDays(startOfMonth(today), -1), description: 'Charge half of the storm roof repair to Projects, whose store it covers', lines: [{ accountId: acc['7030'], departmentId: dept.PRJ, debit: 4_200 * P }, { accountId: acc['7030'], departmentId: dept.OPS, credit: 4_200 * P }] }).then(() => undefined));
 
   await s.play();
 }

@@ -6,7 +6,7 @@ import { Table } from '@/components/table';
 import { Checks, History, Slips, when } from '@/components/trail';
 import { Facts, Go, Head, Mark, Note, Sect, Status } from '@/components/ui';
 import { ROLES, Role, allowed, hasModule } from '@/server/context';
-import { canDecide, checkBudget, mayOpen } from '@/server/domain/purchasing';
+import { askedOf, canDecide, checkBudget, mayOpen } from '@/server/domain/purchasing';
 import { TAX, TaxCode, reclaims, vatOn } from '@/server/domain/tax-codes';
 import { trail } from '@/server/domain/trail';
 import { idOf, screen } from '@/server/session';
@@ -24,7 +24,7 @@ export default async function Request({ params }: { params: Promise<{ id: string
   ]);
   const rows = lines.map((l) => ({ ...l, net: lineTotal(l.qty, l.unit_price), each: l.unit_price })), net = sum(rows, (l) => l.net), vat = sum(rows, (l) => vatOn(l.net, l.tax_code)), open = r.status === 'submitted';
   const budget = open && hasModule(c.org, 'budgeting') && (allowed(c, 'budget.view') || allowed(c, 'budget.own')) ? await checkBudget(c, r.department_id, lines.map((l) => ({ accountId: l.account_id, qty: l.qty, unitPrice: l.unit_price, taxCode: l.tax_code })), id) : [];
-  const mine = r.requester_id === c.userId;
+  const mine = r.requester_id === c.userId, asked = new Map(await Promise.all(steps.filter((s) => s.status === 'waiting' && s.approver_role).map(async (s) => [s.id, await askedOf(c, s, steps, r.requester_id)] as const)));
   return <div className="page">
     <Head part="request" kind="Requisition" number={r.number} title={r.title} back={{ href: '/purchasing/requisitions', label: 'Requests' }} status={<Status of="requisition" is={r.status} />}
       lead={`${money(net)} before VAT, from ${r.supplier}.`} actions={<>{mine && open && <Form act={takeBack} className="plain-form" sure={`Withdraw ${r.number}?`}><input type="hidden" name="id" value={id} /><Send kind="plain">Withdraw</Send></Form>}{mine && ['rejected', 'cancelled'].includes(r.status) && <Go href={`/purchasing/requisitions/new?again=${id}`}>Change it and ask again</Go>}</>} />
@@ -46,7 +46,7 @@ export default async function Request({ params }: { params: Promise<{ id: string
       </div>
       <div>
         <Sect title="Details"><Facts items={[['Asked by', r.requester], ['On', showDate(r.date)], ['Department', r.department], ['Supplier', r.supplier], ['Needed by', r.needed_by && showDate(r.needed_by)], ['Received by', r.receiver]]} /></Sect>
-        <Sect title="Approvals"><ul className="checks">{steps.map((s) => <li key={s.id}><Mark tone={s.status === 'approved' ? 'good' : s.status === 'rejected' ? 'bad' : s.status === 'skipped' ? 'quiet' : 'wait'} /><span><b>{s.by ?? s.who ?? ROLES[s.approver_role as Role]}</b><small>{[s.status === 'waiting' ? `Waiting. ${s.reason ?? ''}` : s.status === 'skipped' ? 'Not needed' : `${s.status === 'approved' ? 'Approved' : 'Declined'} ${when(s.decided_at)}`, s.comment].filter(Boolean).join(': ')}</small></span></li>)}</ul></Sect>
+        <Sect title="Approvals"><ul className="checks">{steps.map((s) => <li key={s.id}><Mark tone={s.status === 'approved' ? 'good' : s.status === 'rejected' ? 'bad' : s.status === 'skipped' ? 'quiet' : 'wait'} /><span><b>{s.by ?? s.who ?? ROLES[asked.get(s.id) ?? (s.approver_role as Role)]}</b><small>{[s.status === 'waiting' ? `Waiting. ${s.reason ?? ''}` : s.status === 'skipped' ? 'Not needed' : `${s.status === 'approved' ? 'Approved' : 'Declined'} ${when(s.decided_at)}`, s.comment].filter(Boolean).join(': ')}</small></span></li>)}</ul></Sect>
         <Sect title="Papers"><Papers c={c} type="requisition" id={id} add={mine || allowed(c, 'documents.add')} none="No quotes or other papers yet." /></Sect>
         {t.evidence.length > 0 && allowed(c, 'ap.view') && <Sect title="Checks"><Checks evidence={t.evidence} /></Sect>}
       </div>

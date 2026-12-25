@@ -3,13 +3,15 @@ import { audit, maybe, one } from '../core';
 import { balanceOf, control, post, reverse, Period, balanceSheet, periodFor } from './ledger';
 import { bankAccounts, reconcile } from './banking';
 import { depreciationDue } from './assets';
+import { movesDue, offSchedule, suggestAdvance } from './advance';
+import { usedBy } from './cover';
 import { kindOf, plain } from './coding';
 import { costOf, reclaims } from './tax-codes';
 import { openPurchases, openSales } from './receivables';
 import { addDays, addMonths, Day, showDate } from '@/lib/dates';
 import { lineTotal, money, sum } from '@/lib/money';
 
-export interface Check { key: string; title: string; state: 'done' | 'todo' | 'note'; detail: string; href?: string; action?: 'depreciation' | 'accruals' }
+export interface Check { key: string; title: string; state: 'done' | 'todo' | 'note'; detail: string; href?: string; action?: 'depreciation' | 'accruals' | 'advance' }
 
 /** Goods received and not invoiced, line by line. It must always equal the accrual account. */
 export async function grniSchedule(ctx: Ctx) {
@@ -34,8 +36,12 @@ export interface Accrual { key: string; why: string; description: string; accoun
 export async function suggestAccruals(ctx: Ctx, p: Period): Promise<Accrual[]> {
   const out: Accrual[] = [];
   const done = new Set((await ctx.db.q<{ description: string }>("select l.description from ledger_lines l where l.org_id = $1 and l.source = 'accrual' and l.date = $2 and l.debit > 0", [ctx.org.id, p.end_date])).map((r) => r.description));
-  const unposted = await ctx.db.q<any>("select l.id, l.description, l.net + case when a.vat_blocked or not $4::boolean then l.vat else 0 end as cost, l.account_id, l.department_id, l.fund_id, a.code, a.name, i.supplier_ref, i.supplier_id, s.name as supplier, i.status from ap_invoice_lines l join ap_invoices i on i.id = l.invoice_id join accounts a on a.id = l.account_id join suppliers s on s.id = i.supplier_id where l.org_id = $1 and i.kind = 'invoice' and i.po_id is null and i.status in ('captured','on_hold','approval') and i.invoice_date between $2 and $3 and a.type = 'expense' and l.net > 0", [ctx.org.id, p.start_date, p.end_date, reclaims(ctx.org, p.end_date)]);
-  for (const u of unposted) out.push({ key: `inv:${u.id}`, why: `Invoice ${u.supplier_ref} has arrived and is waiting for approval`, description: `${u.supplier} ${u.supplier_ref}: ${u.description}`, accountId: u.account_id, account: `${u.code} ${u.name}`, departmentId: u.department_id, fundId: u.fund_id, supplierId: u.supplier_id, supplier: u.supplier, amount: u.cost });
+  const unposted = await ctx.db.q<any>("select l.id, l.description, l.net + case when a.vat_blocked or not $4::boolean then l.vat else 0 end as cost, l.account_id, l.department_id, l.fund_id, a.code, a.name, l.covers_from, l.covers_to, i.supplier_ref, i.supplier_id, s.name as supplier, i.status from ap_invoice_lines l join ap_invoices i on i.id = l.invoice_id join accounts a on a.id = l.account_id join suppliers s on s.id = i.supplier_id where l.org_id = $1 and i.kind = 'invoice' and i.po_id is null and i.status in ('captured','on_hold','approval') and i.invoice_date between $2 and $3 and a.type = 'expense' and l.net > 0", [ctx.org.id, p.start_date, p.end_date, reclaims(ctx.org, p.end_date)]);
+  for (const u of unposted) {
+    // A bill for December that comes in November belongs to December, so only what it covers by the end of this month is missing.
+    const part = u.covers_to > p.end_date, amount = part ? usedBy(u.cost, u.covers_from, u.covers_to, p.end_date) : u.cost;
+    if (amount) out.push({ key: `inv:${u.id}`, why: `Invoice ${u.supplier_ref} has arrived and is waiting for approval${part ? `. This is the part of its ${money(u.cost)} that belongs to the months up to now` : ''}`, description: `${u.supplier} ${u.supplier_ref}: ${u.description}`, accountId: u.account_id, account: `${u.code} ${u.name}`, departmentId: u.department_id, fundId: u.fund_id, supplierId: u.supplier_id, supplier: u.supplier, amount });
+  }
   // A regular bill is the same kind of charge from the same supplier, billed at least three times in the last three
   // months. Counting bills and not months means one that came late doesn't hide the next one that goes missing.
   const bills = await ctx.db.q<any>(
@@ -93,6 +99,9 @@ export async function closeChecks(ctx: Ctx, p: Period): Promise<Check[]> {
   out.push({ key: 'depreciation', title: 'Depreciation posted', state: dep.length ? 'todo' : 'done', detail: dep.length ? `${money(sum(dep, (d) => d.amount))} to post on ${dep.length} asset${dep.length === 1 ? '' : 's'}.` : 'Nothing left to post.', href: '/assets', action: dep.length ? 'depreciation' : undefined });
   const acc = await suggestAccruals(ctx, p);
   out.push({ key: 'accruals', title: 'Missing costs accrued', state: acc.length ? 'note' : 'done', detail: acc.length ? `${acc.length} cost${acc.length === 1 ? '' : 's'} may be missing, about ${money(sum(acc, (a) => a.amount))}.` : 'No missing costs were found.', action: acc.length ? 'accruals' : undefined });
+  const moves = await movesDue(ctx, p), later = await suggestAdvance(ctx, p), odd = (await offSchedule(ctx, at)).filter((o) => o.difference), n = moves.length;
+  out.push({ key: 'advance', title: 'Amounts paid in advance shared out', state: n ? 'todo' : later.length || odd.length ? 'note' : 'done', href: '/advance', action: n || later.length ? 'advance' : undefined,
+    detail: [n && `${money(sum(moves, (m) => Math.abs(m.move)))} to move between months, on ${n} item${n === 1 ? '' : 's'}.`, later.length && `${later.length} bill${later.length === 1 ? ' or sale covers' : 's or sales cover'} later months, with ${money(sum(later, (l) => l.later))} that belongs to them.`, ...odd.map((o) => `${o.name} has ${money(o.ledger)} in the ledger and ${money(o.schedule)} on the schedule.`)].filter(Boolean).join(' ') || 'Every cost and sale is in the months it covers.' });
   const wait = await ctx.db.q<{ n: number }>("select count(*) as n from tasks where org_id = $1 and kind = 'confirm_receipt' and status = 'open' and due_on <= $2", [ctx.org.id, at]);
   out.push({ key: 'receipts', title: 'Deliveries confirmed', state: wait[0].n ? 'note' : 'done', detail: wait[0].n ? `${wait[0].n} deliver${wait[0].n === 1 ? 'y was' : 'ies were'} due by month end and ${wait[0].n === 1 ? 'has' : 'have'} not been confirmed. Reminders are going out.` : 'Nothing due by month end is unconfirmed.', href: '/work' });
   const bs = await balanceSheet(ctx, at);
@@ -101,8 +110,10 @@ export async function closeChecks(ctx: Ctx, p: Period): Promise<Check[]> {
 }
 
 /** The month to work on next: the earliest finished month that is still open. */
+/** The first month that has finished, has something in it and is still open. */
+export const monthToClose = (ctx: Ctx): Promise<Period | null> => maybe<Period>(ctx, "select p.* from periods p where p.org_id = $1 and p.status = 'open' and p.end_date < $2 and exists (select 1 from journals j where j.period_id = p.id and j.status = 'posted') order by p.start_date limit 1", [ctx.org.id, ctx.today]);
 export const closeChecksFor = (reader: Ctx): Promise<{ period: Period; checks: Check[] } | null> => still(reader, async (ctx) => {
-  const p = await maybe<Period>(ctx, "select p.* from periods p where p.org_id = $1 and p.status = 'open' and p.end_date < $2 and exists (select 1 from journals j where j.period_id = p.id and j.status = 'posted') order by p.start_date limit 1", [ctx.org.id, ctx.today]);
+  const p = await monthToClose(ctx);
   return p ? { period: p, checks: await closeChecks(ctx, p) } : null;
 });
 export async function closePeriod(ctx: Ctx, periodId: string): Promise<void> {

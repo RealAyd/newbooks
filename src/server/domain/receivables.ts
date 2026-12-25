@@ -1,6 +1,8 @@
 import { Ctx, UserError, asSystem, inTx, need } from '../context';
 import { audit, automated, finishTasks, maybe, nextNumber, one, raiseTask, sendMessage } from '../core';
 import { control, post, postingDate, reverse, Line } from './ledger';
+import { afterCredit } from './advance';
+import { coverOf, schoolYear } from './cover';
 import { isTaxCode, registered, vatOn } from './tax-codes';
 import { addDays, Day, daysBetween, isDay, showDate } from '@/lib/dates';
 import { lineTotal, money, qtyText, sum } from '@/lib/money';
@@ -42,9 +44,11 @@ export async function createSale(ctx: Ctx, s: NewSale, issue = true): Promise<{ 
     const [r] = await c.db.q('insert into ar_invoices (org_id, number, kind, customer_id, invoice_date, due_date, reference, net, vat, gross, credits_invoice_id) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) returning id',
       [c.org.id, number, kind, s.customerId, s.date, due, s.reference || null, net, vat, gross, s.creditsInvoiceId ?? null]);
     let n = 0;
-    for (const l of lines)
-      await c.db.q('insert into ar_invoice_lines (org_id, invoice_id, line_no, description, qty, unit_price, net, vat, tax_code, account_id, department_id, fund_id) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)',
-        [c.org.id, r.id, ++n, l.description.trim(), l.qty, l.unitPrice, l.net, l.vat, l.taxCode, l.accountId, l.departmentId ?? null, l.fundId ?? null]);
+    for (const l of lines) {
+      const covers = kind === 'invoice' ? coverOf(l.description, s.date, schoolYear(c)) : null;
+      await c.db.q('insert into ar_invoice_lines (org_id, invoice_id, line_no, description, qty, unit_price, net, vat, tax_code, account_id, department_id, fund_id, covers_from, covers_to) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)',
+        [c.org.id, r.id, ++n, l.description.trim(), l.qty, l.unitPrice, l.net, l.vat, l.taxCode, l.accountId, l.departmentId ?? null, l.fundId ?? null, covers?.from ?? null, covers?.to ?? null]);
+    }
     await audit(c, 'ar_invoice', r.id, 'created', `${number} created for ${cust.name}, ${money(gross)}`);
     if (issue) await issueSale(c, r.id);
     return { id: r.id, number };
@@ -63,13 +67,15 @@ export async function issueSale(ctx: Ctx, id: string): Promise<void> {
     const out: Line[] = [{ accountId: ar.id, ...(credit ? { credit: i.gross } : { debit: i.gross }), customerId: i.customer_id, description: `${i.customer} ${i.number}` }];
     for (const l of lines) out.push({ accountId: l.account_id, ...side(l.net), departmentId: l.department_id, fundId: l.fund_id, customerId: i.customer_id, description: l.description });
     if (i.vat) out.push({ accountId: vatOut.id, ...side(i.vat), customerId: i.customer_id, description: `VAT on ${i.number}` });
-    const j = await post(c, { date: await postingDate(c, i.invoice_date), description: `${i.customer} ${credit ? 'credit note' : 'invoice'} ${i.number}`, source: credit ? 'ar_credit' : 'ar_invoice', sourceId: id, lines: out });
+    const on = await postingDate(c, i.invoice_date);
+    const j = await post(c, { date: on, description: `${i.customer} ${credit ? 'credit note' : 'invoice'} ${i.number}`, source: credit ? 'ar_credit' : 'ar_invoice', sourceId: id, lines: out });
     await c.db.q("update ar_invoices set status = 'issued', journal_id = $2 where id = $1", [id, j.id]);
     await audit(c, 'ar_invoice', id, 'issued', `${i.number} issued and posted by ${j.number}`);
     if (credit && i.credits_invoice_id) {
       const t = await one(c, 'select * from ar_invoices where org_id = $1 and id = $2 for update', [c.org.id, i.credits_invoice_id]);
       const use = Math.min(t.gross - t.paid, i.gross);
       if (use > 0) await settle(c, t.id, use, i.invoice_date, { credit: id });
+      await afterCredit(c, 'sale', t.id, on, i.number);
     }
     await sendMessage(asSystem(c), {
       kind: credit ? 'credit_note' : 'sales_invoice', to: i.email, status: 'queued', entity: 'ar_invoice', entityId: id, customerId: i.customer_id, subject: `${credit ? 'Credit note' : 'Invoice'} ${i.number} from ${c.org.name}`,

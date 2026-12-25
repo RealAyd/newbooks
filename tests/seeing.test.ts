@@ -50,7 +50,7 @@ describe('who can see and change what', () => {
     expect(await mayOpenInvoice(w.as('holder'), i.id)).toBe(true);
     expect(await mayOpenInvoice(boss, i.id)).toBe(false);
     expect(await mayOpenInvoice(w.as('staff'), i.id)).toBe(false);
-    expect(await canApprove(w.as('holder'), i.id)).toEqual({ ok: true });
+    expect(await canApprove(w.as('holder'), i.id)).toEqual({ ok: true, both: false, why: '' });
     expect(await canApprove(w.as('assistant'), i.id)).toEqual({ ok: false });
     const own = await captureInvoice(w.as('manager'), { supplierId: w.supplier.clean, supplierRef: 'BC-2', invoiceDate: '2026-10-12', departmentId: w.dept('IT'), lines: [{ description: 'Window clean', qty: 1, unitPrice: 9_000, taxCode: 'S', accountId: w.acc('7100') }] });
     expect(await canApprove(w.as('manager'), own.id)).toMatchObject({ ok: false, why: expect.stringContaining('someone else') });

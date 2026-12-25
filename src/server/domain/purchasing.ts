@@ -1,5 +1,5 @@
-import { Ctx, UserError, asSystem, can, inTx, need, allowed } from '../context';
-import { audit, automated, finishTasks, maybe, nextNumber, one, raiseTask, sendMessage } from '../core';
+import { Ctx, type Role, UserError, asSystem, can, inTx, need, allowed } from '../context';
+import { audit, automated, finishTasks, maybe, nextNumber, one, raiseTask, roleFor, second, sendMessage, signOff } from '../core';
 import { control, post, postingDate } from './ledger';
 import { position } from './budgets';
 import { rematch } from './payables';
@@ -67,7 +67,7 @@ export async function createRequisition(ctx: Ctx, r: NewRequisition): Promise<{ 
 
 /** Who needs to approve, and why. Written down as steps so the reason is visible to everyone. */
 async function route(ctx: Ctx, id: string, number: string, total: number, over: boolean, dept: any, requester: string): Promise<void> {
-  const steps: { approver?: string; role?: string; reason: string }[] = [];
+  let steps: { approver?: string; role?: Role; reason: string }[] = [];
   const holder = dept.manager_user_id ? await maybe(ctx, 'select user_id, role, approval_limit from memberships where org_id = $1 and user_id = $2 and active', [ctx.org.id, dept.manager_user_id]) : null, mgr = holder && can(holder.role, 'req.approve') ? holder : null;
   const ownRequest = mgr?.user_id === requester;
   if (mgr && !ownRequest) steps.push({ approver: mgr.user_id, reason: `${dept.name} budget holder` });
@@ -76,15 +76,25 @@ async function route(ctx: Ctx, id: string, number: string, total: number, over: 
   else if (total > mgr.approval_limit) steps.push({ role: 'finance_manager', reason: `Above the budget holder's ${money(mgr.approval_limit, { round: true })} limit` });
   const dl = Number(ctx.org.settings?.directorLimit ?? DIRECTOR_LIMIT);
   if (total > dl) steps.push({ role: 'finance_director', reason: `Above ${money(dl, { round: true })}` });
-  let n = 0;
-  for (const s of steps) await ctx.db.q('insert into approvals (org_id, entity_type, entity_id, step, reason, approver_id, approver_role) values ($1,$2,$3,$4,$5,$6,$7)', [ctx.org.id, 'requisition', id, ++n, s.reason, s.approver ?? null, s.role ?? null]);
+  // A step that nobody but the person asking could take is passed over, as long as somebody else still decides.
+  let able = await Promise.all(steps.map(async (s) => !s.role || !!(await roleFor(ctx, s.role, [requester], 'req.approve'))));
+  if (!able.includes(true)) {
+    await signOff(ctx, 'req.approve', requester, 'Someone else needs to approve a request.');
+    steps = [{ approver: requester, reason: 'Nobody else can approve it' }]; able = [true];
+  }
+  for (const [i, s] of steps.entries()) await ctx.db.q('insert into approvals (org_id, entity_type, entity_id, step, reason, approver_id, approver_role, status, comment) values ($1,$2,$3,$4,$5,$6,$7,$8,$9)', [ctx.org.id, 'requisition', id, i + 1, s.reason, s.approver ?? null, s.role ?? null, able[i] ? 'waiting' : 'skipped', able[i] ? null : 'Nobody but the person asking could decide this step']);
   await askNext(ctx, id, number, total);
 }
+export interface Step { id: string; step: number; reason: string; approver_id: string | null; approver_role: Role | null; status: 'waiting' | 'approved' | 'rejected' | 'skipped'; decided_by: string | null }
+const stepsOf = (ctx: Ctx, id: string): Promise<Step[]> => ctx.db.q<Step>("select * from approvals where org_id = $1 and entity_type = 'requisition' and entity_id = $2 order by step", [ctx.org.id, id]);
+/** The role that can take a step now. It may not be the one it was meant for, because nobody approves their own request or decides twice. */
+const nextRole = (ctx: Ctx, s: Step, steps: Step[], requester: string): Promise<Role | null> => roleFor(ctx, s.approver_role!, [requester, ...steps.map((x) => x.decided_by)], 'req.approve');
+export const askedOf = async (ctx: Ctx, s: Step, steps: Step[], requester: string): Promise<Role | null> => (await nextRole(ctx, s, steps, requester)) ?? roleFor(ctx, s.approver_role!, [], 'req.approve');
 async function askNext(ctx: Ctx, id: string, number: string, total: number): Promise<boolean> {
-  const next = await maybe(ctx, "select * from approvals where org_id = $1 and entity_type = 'requisition' and entity_id = $2 and status = 'waiting' order by step limit 1", [ctx.org.id, id]);
+  const steps = await stepsOf(ctx, id), next = steps.find((s) => s.status === 'waiting');
   if (!next) return false;
-  const r = await one(ctx, 'select r.title, u.name from requisitions r join users u on u.id = r.requester_id where r.org_id = $1 and r.id = $2', [ctx.org.id, id]);
-  await raiseTask(ctx, { kind: 'approve_requisition', title: `Approve ${number}: ${r.title}`, detail: `${money(total)} requested by ${r.name}.${/budget holder$/.test(next.reason) ? '' : ` ${next.reason}.`}`, entity: 'requisition', entityId: id, assignee: next.approver_id, role: next.approver_role, due: addDays(ctx.today, 2) });
+  const r = await one(ctx, 'select r.title, r.requester_id, u.name from requisitions r join users u on u.id = r.requester_id where r.org_id = $1 and r.id = $2', [ctx.org.id, id]);
+  await raiseTask(ctx, { kind: 'approve_requisition', title: `Approve ${number}: ${r.title}`, detail: `${money(total)} requested by ${r.name}.${/budget holder$/.test(next.reason) ? '' : ` ${next.reason}.`}`, entity: 'requisition', entityId: id, assignee: next.approver_id, role: next.approver_role, not: [r.requester_id, ...steps.map((s) => s.decided_by)], due: addDays(ctx.today, 2) });
   return true;
 }
 
@@ -113,17 +123,18 @@ export async function withdraw(ctx: Ctx, id: string): Promise<void> {
   });
 }
 
-export async function canDecide(ctx: Ctx, requisitionId: string): Promise<{ ok: boolean; why?: string; step?: any }> {
+export async function canDecide(ctx: Ctx, requisitionId: string): Promise<{ ok: boolean; why?: string; step?: Step }> {
   const r = await one(ctx, 'select * from requisitions where org_id = $1 and id = $2', [ctx.org.id, requisitionId]);
   if (r.status !== 'submitted') return { ok: false };
-  const steps = await ctx.db.q("select * from approvals where org_id = $1 and entity_type = 'requisition' and entity_id = $2 order by step", [ctx.org.id, requisitionId]);
+  const steps = await stepsOf(ctx, requisitionId);
   const step = steps.find((s) => s.status === 'waiting');
   if (!step) return { ok: false };
-  const mine = step.approver_id ? step.approver_id === ctx.userId : step.approver_role === ctx.role || (step.approver_role === 'finance_manager' && ctx.role === 'finance_director');
+  const mine = step.approver_id ? step.approver_id === ctx.userId : step.approver_role === ctx.role || (step.approver_role === 'finance_manager' && ctx.role === 'finance_director') || (await askedOf(ctx, step, steps, r.requester_id)) === ctx.role;
   if (!mine || !allowed(ctx, 'req.approve')) return { ok: false, step };
-  if (r.requester_id === ctx.userId) return { ok: false, step, why: 'You raised this request, so someone else needs to approve it.' };
+  const alone = await second(ctx, 'req.approve', r.requester_id, 'You raised this request, so someone else needs to approve it.');
+  if (!alone.ok) return { ok: false, step, why: alone.why };
   if (steps.some((s) => s.decided_by === ctx.userId)) return { ok: false, step, why: 'You approved an earlier step, so a different person needs to approve this one.' };
-  return { ok: true, step };
+  return { ok: true, step, why: alone.why };
 }
 
 export async function decideRequisition(ctx: Ctx, id: string, approve: boolean, comment = ''): Promise<{ poId?: string; poNumber?: string }> {
@@ -131,10 +142,11 @@ export async function decideRequisition(ctx: Ctx, id: string, approve: boolean, 
   return inTx(ctx, async (c) => {
     const r = await one(c, 'select * from requisitions where org_id = $1 and id = $2 for update', [c.org.id, id]);
     const d = await canDecide(c, id);
-    if (!d.ok) throw new UserError(d.why ?? 'This request is not waiting for you.');
+    if (!d.ok || !d.step) throw new UserError(d.why ?? 'This request is not waiting for you.');
     if (!approve && !comment.trim()) throw new UserError('Say why you are turning it down, so the requester knows what to change.');
     await c.db.q('update approvals set status = $2, decided_by = $3, decided_at = nb_now(), comment = $4 where id = $1', [d.step.id, approve ? 'approved' : 'rejected', c.userId, comment || null]);
-    await audit(c, 'requisition', id, approve ? 'approved' : 'rejected', `${r.number} ${approve ? 'approved' : 'turned down'}${comment ? `: ${comment}` : ''}`);
+    const alone = await signOff(c, 'req.approve', r.requester_id, 'You raised this request, so someone else needs to approve it.');
+    await audit(c, 'requisition', id, approve ? 'approved' : 'rejected', `${r.number} ${approve ? `approved${alone}` : 'turned down'}${comment ? `: ${comment}` : ''}`);
     await finishTasks(c, 'approve_requisition', id);
     const sys = asSystem(c);
     if (!approve) {
@@ -142,6 +154,9 @@ export async function decideRequisition(ctx: Ctx, id: string, approve: boolean, 
       await raiseTask(sys, { kind: 'requisition_declined', title: `${r.number} was turned down`, detail: comment, entity: 'requisition', entityId: id, assignee: r.requester_id });
       return {};
     }
+    // A director's approval as finance also counts as the director's own. So does anyone's, when nobody else is left to ask.
+    const steps = await stepsOf(c, id);
+    for (const s of steps) if (s.status === 'waiting' && s.approver_role && ((d.step.approver_role && s.approver_role === c.role) || !(await nextRole(c, s, steps, r.requester_id)))) await c.db.q("update approvals set status = 'skipped', comment = $2 where id = $1", [s.id, `${c.userName} had already approved it`]);
     const [{ total }] = await c.db.q<{ total: number }>('select coalesce(sum(nb_cost(qty, unit_price, cost_vat_rate)),0) as total from requisition_lines where requisition_id = $1', [id]);
     if (await askNext(sys, id, r.number, total)) return {};
     await c.db.q("update requisitions set status = 'approved' where id = $1", [id]);

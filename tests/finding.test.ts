@@ -109,7 +109,7 @@ describe('finding and proving', () => {
     expect(sets(c).map((s) => s.id)).not.toContain('funds');
     expect(sets(w.as('staff'))).toEqual([]);
     const book = unzip((await runSet(c, 'month-end', { start: RANGE.from, end: RANGE.to })).data), names = [...book.get('xl/workbook.xml')!.toString('utf8').matchAll(/<sheet name="([^"]+)"/g)].map((m) => m[1]);
-    expect(names).toHaveLength(11); expect(names).toEqual(expect.arrayContaining(['Profit and loss', 'Current account', 'Reserve account']));
+    expect(names).toHaveLength(12); expect(names).toEqual(expect.arrayContaining(['Profit and loss', 'Current account', 'Reserve account', 'Paid in advance']));
     await expect(runSet(c, 'funds', { start: RANGE.from, end: RANGE.to })).rejects.toThrow(/not found/);
   });
   it('draws a chart from the rows of the report itself', async () => {

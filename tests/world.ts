@@ -83,6 +83,9 @@ export async function invariants(w: World): Promise<{ ok: boolean; why: string[]
   if (!(await balanceSheet(c, c.today)).balances) why.push('Balance sheet does not balance');
   const vat = await vatReturn(c, '2000-01-01', c.today);
   if (vat.difference) why.push(`The VAT return is ${vat.difference} away from the VAT accounts`);
+  // What the schedule of amounts paid in advance says it holds has to be what its own journals put there.
+  const [d] = await c.db.q("select (select coalesce(sum(case when d.kind = 'cost' then 1 else -1 end * e.amount), 0) from deferral_entries e join deferrals d on d.id = e.deferral_id where e.org_id = $1) as held, (select coalesce(sum(amount), 0) from ledger_lines where org_id = $1 and source = 'prepayment' and control in ('prepayments','deferred')) as posted", [c.org.id]);
+  if (Number(d.held) !== Number(d.posted)) why.push(`Paid in advance: the schedule holds ${d.held} and its journals ${d.posted}`);
   why.push(...(await totalsOff(c.db)), ...(await openItemsOff(c, [0, 1, 7, 20, 45].map((n) => addDays(c.today, -n)))));
   return { ok: !why.length, why };
 }

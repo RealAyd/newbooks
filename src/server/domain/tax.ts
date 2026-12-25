@@ -1,5 +1,6 @@
 import { Ctx, Org, UserError, inTx, need } from '../context';
 import { audit, finishTasks, maybe, one, raiseTask } from '../core';
+import { costChanged } from './advance';
 import { VAT_BACK } from './coding';
 import { activity, control, post, postingDate, profitAndLoss, yearOf } from './ledger';
 import { TAX, TaxCode, registered } from './tax-codes';
@@ -164,7 +165,7 @@ export async function noNeedToRegister(ctx: Ctx, why: string): Promise<void> {
  * began can be reclaimed after all, so it moves out of the cost and onto the next return.
  */
 export async function reclaimSince(ctx: Ctx, from: Day): Promise<{ invoices: number; vat: number }> {
-  const lines = await ctx.db.q("select l.id, l.invoice_id, l.account_id, l.department_id, l.fund_id, l.description, l.cost_vat, i.kind, i.supplier_id, i.supplier_ref, i.invoice_date, s.name as supplier from ap_invoice_lines l join ap_invoices i on i.id = l.invoice_id join accounts a on a.id = l.account_id join suppliers s on s.id = i.supplier_id where l.org_id = $1 and i.status in ('posted','paid') and not i.opening and i.invoice_date >= $2 and l.cost_vat > 0 and not a.vat_blocked order by i.invoice_date, i.number, l.line_no", [ctx.org.id, from]);
+  const lines = await ctx.db.q("select l.id, l.invoice_id, l.account_id, l.department_id, l.fund_id, l.description, l.net, l.cost_vat, i.kind, i.supplier_id, i.supplier_ref, i.invoice_date, s.name as supplier from ap_invoice_lines l join ap_invoices i on i.id = l.invoice_id join accounts a on a.id = l.account_id join suppliers s on s.id = i.supplier_id where l.org_id = $1 and i.status in ('posted','paid') and not i.opening and i.invoice_date >= $2 and l.cost_vat > 0 and not a.vat_blocked order by i.invoice_date, i.number, l.line_no", [ctx.org.id, from]);
   const ids = [...new Set(lines.map((l) => l.invoice_id as string))], vatIn = await control(ctx, 'vat_in');
   for (const id of ids) {
     const ls = lines.filter((l) => l.invoice_id === id), i = ls[0], credit = i.kind === 'credit_note', total = sum(ls, (l) => l.cost_vat);
@@ -172,6 +173,7 @@ export async function reclaimSince(ctx: Ctx, from: Day): Promise<{ invoices: num
       { accountId: vatIn.id, supplierId: i.supplier_id, description: `VAT on ${i.supplier_ref}`, ...(credit ? { credit: total } : { debit: total }) },
       ...ls.map((l) => ({ accountId: l.account_id, departmentId: l.department_id, fundId: l.fund_id, supplierId: l.supplier_id, description: `${VAT_BACK}: ${l.description}`, ...(credit ? { debit: l.cost_vat } : { credit: l.cost_vat }) }))] });
     await ctx.db.q('update ap_invoice_lines set cost_vat = 0 where org_id = $1 and id = any($2::uuid[])', [ctx.org.id, ls.map((l) => l.id)]);
+    for (const l of ls) await costChanged(ctx, l.id, l.net + l.cost_vat, l.net);
     await audit(ctx, 'ap_invoice', id, 'vat_reclaimed', `${money(total)} of VAT moved out of the cost, because the organisation is registered from ${showDate(from)}`);
   }
   // Requests, and orders with nothing delivered, stop counting VAT against the budget. An order that has been part delivered keeps it until its invoice clears the accrual.

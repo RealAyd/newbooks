@@ -62,7 +62,7 @@ export async function assessBursary(ctx: Ctx, a: AwardIn): Promise<string> {
     const [r] = await c.db.q('insert into bursary_awards (org_id, number, student_ref, category, academic_year, assessed_need, assessment, award, fund_id, assessed_by, date) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) returning id',
       [c.org.id, number, a.studentRef.trim(), a.category, a.year, need_, `${a.assessment.trim()}\n\nAssessed costs: ${a.needs.map((n) => `${n.what} ${money(n.amount)}`).join(', ')}.`, a.award, a.fundId, c.userId, c.today]);
     await audit(c, 'bursary', r.id, 'assessed', `${number}: need of ${money(need_)} assessed, ${money(a.award)} proposed`);
-    await raiseTask(asSystem(c), { kind: 'approve_bursary', title: `Approve bursary ${number}`, detail: `${money(a.award)} for student ${a.studentRef.trim()}, ${a.category}. Assessed need ${money(need_)}.`, entity: 'bursary', entityId: r.id, role: 'finance_manager', due: addDays(c.today, 5) });
+    await raiseTask(asSystem(c), { not: [c.userId], kind: 'approve_bursary', title: `Approve bursary ${number}`, detail: `${money(a.award)} for student ${a.studentRef.trim()}, ${a.category}. Assessed need ${money(need_)}.`, entity: 'bursary', entityId: r.id, role: 'finance_manager', due: addDays(c.today, 5) });
     return r.id as string;
   });
 }

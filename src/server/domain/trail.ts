@@ -11,9 +11,9 @@ export interface Slip {
   who: string | null; lines: string[]; href: string | null; entity: { type: string; id: string } | null; docs: Doc[]; journal: { id: string; number: string } | null;
 }
 export interface Evidence { what: string; ok: boolean; detail: string }
-export interface Event { id: number; at: string; actor: string; actor_name: string; action: string; summary: string; entity_type: string; entity_id: string }
+export interface Event { id: number; at: string; actor: string; user_id: string | null; actor_name: string; action: string; summary: string; entity_type: string; entity_id: string }
 /** Everything recorded about these records, oldest first. */
-export const eventsFor = (ctx: Ctx, ids: string[]): Promise<Event[]> => ctx.db.q<Event>('select id, at, actor, actor_name, action, summary, entity_type, entity_id from audit_log where org_id = $1 and entity_id = any($2::uuid[]) order by id', [ctx.org.id, ids]);
+export const eventsFor = (ctx: Ctx, ids: string[]): Promise<Event[]> => ctx.db.q<Event>('select id, at, actor, user_id, actor_name, action, summary, entity_type, entity_id from audit_log where org_id = $1 and entity_id = any($2::uuid[]) order by id', [ctx.org.id, ids]);
 export interface Trail { title: string; party: string; slips: Slip[]; evidence: Evidence[]; events: Event[]; messages: { id: string; direction: string; kind: string; subject: string; status: string; on_date: Day }[]; related: { type: string; id: string }[] }
 
 const journalOf = async (ctx: Ctx, id: string | null) => (id ? maybe<{ id: string; number: string }>(ctx, 'select id, number from journals where org_id = $1 and id = $2', [ctx.org.id, id]) : null);
@@ -57,8 +57,9 @@ async function purchaseTrail(ctx: Ctx, reqId: string | null, poId: string | null
     const ap = await ctx.db.q("select a.*, u.name from approvals a left join users u on u.id = a.decided_by where a.org_id = $1 and a.entity_type = 'requisition' and a.entity_id = $2 order by step", [o, reqId]);
     related.push({ type: 'requisition', id: reqId });
     slips.push({ stage: 'requisition', state: r.status === 'rejected' || r.status === 'cancelled' ? 'held' : r.status === 'submitted' ? 'waiting' : 'done', title: 'Requisition', number: r.number, date: r.date, amount: sum(ls, (l: any) => lineTotal(l.qty, l.unit_price)), who: r.requester, href: `/purchasing/requisitions/${reqId}`, entity: { type: 'requisition', id: reqId }, docs: await docsFor(ctx, 'requisition', reqId), journal: null,
-      lines: [...ls.map((l: any) => `${qtyText(l.qty)} x ${l.description}`), ...ap.map((a) => (a.status === 'approved' ? `Approved by ${a.name}` : a.status === 'rejected' ? `Turned down by ${a.name}` : `Waiting: ${a.reason}`))] });
-    evidence.push({ what: 'Request approved by someone other than the requester', ok: ap.length > 0 && ap.every((a) => a.status === 'approved' && a.decided_by !== r.requester_id), detail: ap.filter((a) => a.name).map((a) => `${a.name}, ${showDate(a.decided_at?.slice(0, 10))}`).join('; ') || 'Not approved yet' });
+      lines: [...ls.map((l: any) => `${qtyText(l.qty)} x ${l.description}`), ...ap.map((a) => (a.status === 'approved' ? `Approved by ${a.name}` : a.status === 'rejected' ? `Turned down by ${a.name}` : `${a.status === 'skipped' ? 'Not needed' : 'Waiting'}: ${a.reason}`))] });
+    const asked = ap.filter((a) => a.status !== 'skipped');
+    evidence.push({ what: 'Request approved by someone other than the requester', ok: asked.length > 0 && asked.every((a) => a.status === 'approved' && a.decided_by !== r.requester_id), detail: ap.filter((a) => a.name).map((a) => `${a.name}, ${showDate(a.decided_at?.slice(0, 10))}`).join('; ') || 'Not approved yet' });
   }
   if (po) {
     related.push({ type: 'po', id: poId! });
@@ -89,12 +90,13 @@ async function purchaseTrail(ctx: Ctx, reqId: string | null, poId: string | null
     evidence.push({ what: `${i.supplier_ref} matched and posted`, ok: !!i.journal_id, detail: i.override_reason ? `Price difference accepted: ${i.override_reason}` : i.journal_id ? (i.opening ? 'Brought forward in the opening balances' : 'Every line agreed') : e.internal });
     for (const p of await ctx.db.q('select a.payment_id, p.cancelled_on from payment_allocations a join payments p on p.id = a.payment_id where a.org_id = $1 and a.invoice_id = $2', [o, i.id])) { if (p.cancelled_on) related.push({ type: 'payment', id: p.payment_id }); else pays.add(p.payment_id); }
   }
+  for (const d of await ctx.db.q<{ id: string }>('select d.id from deferrals d join ap_invoice_lines l on l.id = d.bill_line_id where d.org_id = $1 and l.invoice_id = any($2::uuid[])', [o, invoices.map((i) => i.id)])) related.push({ type: 'deferral', id: d.id });
   for (const pid of pays) {
     const p = await one(ctx, 'select p.*, r.number as run, a.name as prepared, b.name as approved, r.prepared_by, r.approved_by from payments p left join payment_runs r on r.id = p.run_id left join users a on a.id = r.prepared_by left join users b on b.id = r.approved_by where p.org_id = $1 and p.id = $2', [o, pid]);
     const [{ part }] = await ctx.db.q<{ part: number }>('select coalesce(sum(amount), 0)::bigint as part from payment_allocations where org_id = $1 and payment_id = $2 and invoice_id = any($3::uuid[])', [o, pid, invoices.map((i) => i.id)]);
     related.push({ type: 'payment', id: pid });
     slips.push({ stage: 'payment', state: 'done', title: 'Payment', number: p.number, date: p.date, amount: p.amount, who: p.run ? `Run ${p.run}` : null, href: `/payables/runs/${p.run_id}`, entity: { type: 'payment', id: pid }, docs: [], journal: await journalOf(ctx, p.journal_id), lines: [...share(part, p.amount, invoices.length), `Prepared by ${p.prepared ?? 'NewBooks'}, approved by ${p.approved ?? 'nobody'}`, ...(p.to_account ? [`Paid to the account ending ${p.to_account.slice(-4)}`] : [])] });
-    evidence.push({ what: `Payment ${p.number} prepared and approved by different people`, ok: !!p.approved_by && p.approved_by !== p.prepared_by, detail: `${p.prepared} and ${p.approved}` });
+    evidence.push({ what: `Payment ${p.number} prepared and approved by different people`, ok: !!p.approved_by && p.approved_by !== p.prepared_by, detail: p.approved_by && p.approved_by === p.prepared_by ? `${p.prepared} did both` : `${p.prepared} and ${p.approved}` });
     await bankSlip(ctx, p.journal_id, slips, evidence, p.number);
   }
   if (!pays.size && invoices.some((i) => i.status === 'posted' && i.kind === 'invoice')) slips.push({ stage: 'payment', state: 'waiting', title: 'Payment', number: null, date: invoices.find((i) => i.status === 'posted').due_date, amount: sum(invoices.filter((i) => i.status === 'posted'), (i) => (i.kind === 'credit_note' ? -1 : 1) * (i.gross - i.paid)), who: null, href: null, entity: null, docs: [], journal: null, lines: ['Ready for the next payment run'] });
@@ -116,6 +118,7 @@ async function saleTrail(ctx: Ctx, id: string): Promise<Trail> {
   if (i.kind === 'credit_note' && i.credits_invoice_id) return saleTrail(ctx, i.credits_invoice_id);
   const slips: Slip[] = [], evidence: Evidence[] = [], related = [{ type: 'ar_invoice', id }];
   const ls = await ctx.db.q('select * from ar_invoice_lines where invoice_id = $1 order by line_no', [id]);
+  for (const d of await ctx.db.q<{ id: string }>('select d.id from deferrals d join ar_invoice_lines l on l.id = d.sale_line_id where d.org_id = $1 and l.invoice_id = $2', [o, id])) related.push({ type: 'deferral', id: d.id });
   slips.push({ stage: 'sale', state: i.disputed ? 'held' : 'done', title: 'Sales invoice', number: i.number, date: i.invoice_date, amount: i.gross, who: i.customer, href: `/receivables/${id}`, entity: { type: 'ar_invoice', id }, docs: await docsFor(ctx, 'ar_invoice', id), journal: await journalOf(ctx, i.journal_id), lines: i.disputed ? [`Disputed: ${i.dispute_reason}`] : ls.map((l) => `${qtyText(l.qty)} x ${l.description}`) });
   evidence.push({ what: 'Invoice posted to the ledger', ok: !!i.journal_id, detail: i.opening ? 'Brought forward in the opening balances' : i.journal_id ? 'Posted when issued' : 'Still a draft' });
   for (const c of await ctx.db.q("select * from ar_invoices where org_id = $1 and credits_invoice_id = $2 and kind = 'credit_note' order by invoice_date", [o, id])) { related.push({ type: 'ar_invoice', id: c.id }); slips.push({ stage: 'credit', state: 'done', title: 'Credit note', number: c.number, date: c.invoice_date, amount: c.gross, who: i.customer, href: `/receivables/${c.id}`, entity: { type: 'ar_invoice', id: c.id }, docs: [], journal: await journalOf(ctx, c.journal_id), lines: [] }); }
@@ -136,7 +139,8 @@ async function saleTrail(ctx: Ctx, id: string): Promise<Trail> {
 
 async function finish(ctx: Ctx, title: string, party: string, slips: Slip[], evidence: Evidence[], related: { type: string; id: string }[]): Promise<Trail> {
   const ids = related.map((r) => r.id);
-  const events = await eventsFor(ctx, ids);
+  // What is posted each month for a cost paid in advance is on its own page, and would bury the rest.
+  const events = (await eventsFor(ctx, ids)).filter((e) => e.entity_type !== 'deferral' || e.action !== 'posted');
   const messages = await ctx.db.q("select id, direction, kind, subject, status, on_date from messages where org_id = $1 and (entity_id = any($2::uuid[]) or id in (select in_reply_to from messages where org_id = $1 and entity_id = any($2::uuid[]))) and status <> 'discarded' order by created_at", [ctx.org.id, ids]);
   return { title, party, slips, evidence, events, messages, related };
 }

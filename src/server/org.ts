@@ -1,6 +1,6 @@
 import type { Db } from './db/client';
 import { Ctx, MODULES, Module, Org, ROLES, Role, UserError, asSystem, can, inTx, need } from './context';
-import { EFFORT, audit, finishTasks, maybe, one } from './core';
+import { EFFORT, audit, finishTasks, maybe, one, whose } from './core';
 import { createChart, createYear } from './domain/ledger';
 import { reclaimSince } from './domain/tax';
 import { money } from '@/lib/money';
@@ -35,6 +35,8 @@ export async function ctxFor(db: Db, orgId: string, userId: string, today: Day =
 
 /** New organisations can be created by anyone who can reach NewBooks, unless whoever runs it turns that off. */
 export const signUpOpen = (): boolean => process.env.NEWBOOKS_SIGNUP !== 'off';
+/** What the person who sets up an organisation can approve, until they choose something else for others. */
+export const OWNER_LIMIT = 100_000_000;
 /** Sets up an organisation with its first person, who can then add everyone else. */
 export async function signUp(db: Db, p: { name: string; email: string; password: string } | { userId: string }, o: NewOrg, today: Day = now()): Promise<{ userId: string; orgId: string }> {
   if (!('userId' in p)) {
@@ -51,7 +53,7 @@ export async function signUp(db: Db, p: { name: string; email: string; password:
       [{ id: userId }] = await d.q('insert into users (email, name, password_hash) values ($1,$2,$3) returning id', [email, p.name.trim(), hash]);
     }
     const org = await createOrganisation(d, o, today);
-    await d.q("insert into memberships (org_id, user_id, role, approval_limit) values ($1,$2,'finance_director',$3)", [org.id, userId, 100_000_000]);
+    await d.q("insert into memberships (org_id, user_id, role, approval_limit) values ($1,$2,'finance_director',$3)", [org.id, userId, OWNER_LIMIT]);
     await audit(systemCtx(d, org, today), 'user', userId, 'added', 'The person who set up this organisation was given access as finance director');
     return { userId, orgId: org.id };
   });
@@ -125,7 +127,7 @@ async function handOver(c: Ctx, userId: string, name: string, staying: boolean):
   }
   if (!staying) await c.db.q('update contracts set owner_id = null where org_id = $1 and owner_id = $2 and end_date >= $3', [c.org.id, userId, c.today]);
   const moved = await c.db.q(`update tasks set assignee_id = null, assignee_role = 'finance_manager' where org_id = $1 and assignee_id = $2 and status = 'open' ${staying ? "and kind like '%approve\\_%'" : ''} returning id`, [c.org.id, userId]);
-  if (moved.length) await audit(c, 'user', userId, 'handed over', `${moved.length === 1 ? 'One task' : `${moved.length} tasks`} waiting for ${name} moved to the finance manager`);
+  if (moved.length) await audit(c, 'user', userId, 'handed over', `${moved.length === 1 ? 'One task' : `${moved.length} tasks`} waiting for ${name} moved to ${await whose(c, 'finance_manager')}`);
   return moved.length;
 }
 /** For someone who can't sign in. The new password lasts for one sign-in, and then they choose their own. */
@@ -156,7 +158,7 @@ export async function saveModules(ctx: Ctx, modules: string[]): Promise<void> {
   });
 }
 /** Merges one set of settings at a time, under a lock, so two people saving at once don't undo each other. */
-export async function saveSettings(ctx: Ctx, patch: { directorLimit?: number; priceTolerancePercent?: number; priceTolerancePence?: number; ai?: boolean; hourlyCost?: number; effort?: Record<string, number> }): Promise<void> {
+export async function saveSettings(ctx: Ctx, patch: { directorLimit?: number; priceTolerancePercent?: number; priceTolerancePence?: number; /** The smallest amount for later months that is worth sharing out. */ advanceFrom?: number; /** One person runs everything here. */ alone?: boolean; ai?: boolean; hourlyCost?: number; effort?: Record<string, number> }): Promise<void> {
   need(ctx, 'settings.manage');
   for (const [k, v] of Object.entries(patch)) if (typeof v === 'number' && !(v >= 0)) throw new UserError(`${k === 'priceTolerancePercent' ? 'The price tolerance' : 'Each amount'} must be zero or more.`);
   if ((patch.priceTolerancePercent ?? 0) > 25) throw new UserError('A price tolerance above 25% would let real errors through.');

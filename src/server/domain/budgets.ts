@@ -1,5 +1,5 @@
 import { Ctx, UserError, inTx, need, asSystem } from '../context';
-import { audit, finishTasks, maybe, nextNumber, one, raiseTask } from '../core';
+import { audit, finishTasks, maybe, nextNumber, one, raiseTask, signOff } from '../core';
 import { createYear, yearOf } from './ledger';
 import { addDays, Day, fyLabel } from '@/lib/dates';
 import { bp, money, sum } from '@/lib/money';
@@ -115,10 +115,10 @@ export async function submitBudget(ctx: Ctx, fy: number): Promise<void> {
     const lines = await budgetLines(c, fy), label = fyLabel(fy, c.org.year_start_month);
     if (!lines.length) throw new UserError(`Nothing has been entered for ${label} yet.`);
     const income = sum(lines.filter((l) => l.type === 'income'), (l) => l.total), costs = sum(lines.filter((l) => l.type === 'expense'), (l) => l.total), y = await yearRow(c, fy);
-    await c.db.q("update budget_years set status = 'submitted', submitted_by = $2, submitted_on = $3, approved_by = null, approved_on = null where id = $1", [y.id, c.userId, c.today]);
+    await c.db.q("update budget_years set status = 'submitted', submitted_by = $2, submitted_on = $3, approved_by = null, approved_on = null, one_person = false where id = $1", [y.id, c.userId, c.today]);
     await audit(c, 'budget_year', y.id, 'submitted', `${label} budget sent for approval: income ${money(income)}, costs ${money(costs)}`);
     await finishTasks(c, 'budget_returned', y.id);
-    await raiseTask(c, { kind: 'approve_budget', title: `Approve the ${label} budget`, detail: `Income ${money(income, { round: true })}, costs ${money(costs, { round: true })}. Prepared by ${c.userName}.`, entity: 'budget_year', entityId: y.id, role: 'finance_director', due: addDays(c.today, 10) });
+    await raiseTask(c, { not: [c.userId], kind: 'approve_budget', title: `Approve the ${label} budget`, detail: `Income ${money(income, { round: true })}, costs ${money(costs, { round: true })}. Prepared by ${c.userName}.`, entity: 'budget_year', entityId: y.id, role: 'finance_director', due: addDays(c.today, 10) });
   });
 }
 export async function decideBudget(ctx: Ctx, fy: number, approve: boolean, comment = ''): Promise<void> {
@@ -126,10 +126,10 @@ export async function decideBudget(ctx: Ctx, fy: number, approve: boolean, comme
   await inTx(ctx, async (c) => {
     const y = await yearRow(c, fy), label = fyLabel(fy, c.org.year_start_month);
     if (y.status !== 'submitted') throw new UserError(`The ${label} budget isn't waiting for approval.`);
-    if (y.submitted_by === c.userId) throw new UserError('You sent this budget for approval, so someone else needs to approve it.');
+    const alone = await signOff(c, 'budget.approve', y.submitted_by, 'You sent this budget for approval, so someone else needs to approve it.');
     if (!approve && !comment.trim()) throw new UserError('Say what needs to change, so it can be corrected.');
-    await c.db.q('update budget_years set status = $2, approved_by = $3, approved_on = $4 where id = $1', [y.id, approve ? 'approved' : 'draft', approve ? c.userId : null, approve ? c.today : null]);
-    await audit(c, 'budget_year', y.id, approve ? 'approved' : 'returned', `${label} budget ${approve ? 'approved' : 'sent back'}${comment.trim() ? `: ${comment.trim()}` : ''}`);
+    await c.db.q('update budget_years set status = $2, approved_by = $3, approved_on = $4, one_person = $5 where id = $1', [y.id, approve ? 'approved' : 'draft', approve ? c.userId : null, approve ? c.today : null, approve && !!alone]);
+    await audit(c, 'budget_year', y.id, approve ? 'approved' : 'returned', `${label} budget ${approve ? `approved${alone}` : 'sent back'}${comment.trim() ? `: ${comment.trim()}` : ''}`);
     await finishTasks(c, 'approve_budget', y.id);
     if (!approve) await raiseTask(asSystem(c), { kind: 'budget_returned', title: `Change the ${label} budget`, detail: comment.trim(), entity: 'budget_year', entityId: y.id, assignee: y.submitted_by, due: addDays(c.today, 5) });
     else await finishTasks(c, 'budget_returned', y.id);
@@ -154,7 +154,7 @@ export async function requestTransfer(ctx: Ctx, t: NewTransfer): Promise<string>
     const [r] = await c.db.q('insert into budget_transfers (org_id, number, fy, period_no, amount, reason, from_account_id, from_department_id, to_account_id, to_department_id, requested_by, date) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) returning id',
       [c.org.id, number, y.fy, per.number, t.amount, t.reason, t.fromAccount, t.fromDepartment, t.toAccount, t.toDepartment, c.userId, c.today]);
     await audit(c, 'budget_transfer', r.id, 'requested', `${number}: ${money(t.amount)} requested. ${t.reason}`);
-    await raiseTask(c, { kind: 'approve_transfer', title: `Approve budget transfer ${number}`, detail: `${money(t.amount)}. ${t.reason}`, entity: 'budget_transfer', entityId: r.id, role: 'finance_manager', due: addDays(c.today, 5) });
+    await raiseTask(c, { not: [c.userId], kind: 'approve_transfer', title: `Approve budget transfer ${number}`, detail: `${money(t.amount)}. ${t.reason}`, entity: 'budget_transfer', entityId: r.id, role: 'finance_manager', due: addDays(c.today, 5) });
     return r.id as string;
   });
 }
@@ -163,7 +163,7 @@ export async function decideTransfer(ctx: Ctx, id: string, approve: boolean): Pr
   await inTx(ctx, async (c) => {
     const t = await one(c, 'select * from budget_transfers where org_id = $1 and id = $2 for update', [c.org.id, id]);
     if (t.status !== 'requested') throw new UserError(`${t.number} has already been decided.`);
-    if (t.requested_by === c.userId) throw new UserError('You asked for this transfer, so someone else needs to approve it.');
+    const alone = await signOff(c, 'budget.approve', t.requested_by, 'You asked for this transfer, so someone else needs to approve it.');
     if (approve) {
       const p = await position(c, t.from_account_id, t.from_department_id, c.today);
       if (p.available < t.amount) throw new UserError(`Only ${money(p.available)} is still available in the budget it comes from.`);
@@ -171,7 +171,7 @@ export async function decideTransfer(ctx: Ctx, id: string, approve: boolean): Pr
         await c.db.q('insert into budgets (org_id, fy, period_no, account_id, department_id, amount) values ($1,$2,$3,$4,$5,$6) on conflict (org_id, fy, period_no, account_id, department_id) do update set amount = budgets.amount + excluded.amount', [c.org.id, t.fy, t.period_no, a, d, amt]);
     }
     await c.db.q('update budget_transfers set status = $2, decided_by = $3 where id = $1', [id, approve ? 'approved' : 'rejected', c.userId]);
-    await audit(c, 'budget_transfer', id, approve ? 'approved' : 'rejected', `${t.number} ${approve ? 'approved' : 'rejected'}`);
+    await audit(c, 'budget_transfer', id, approve ? 'approved' : 'rejected', `${t.number} ${approve ? `approved${alone}` : 'rejected'}`);
     await finishTasks(c, 'approve_transfer', id);
     if (approve) await audit(asSystem(c), 'budget_transfer', id, 'applied', `Moved ${money(t.amount)} between budgets`);
   });

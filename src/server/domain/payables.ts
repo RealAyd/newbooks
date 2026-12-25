@@ -1,7 +1,9 @@
-import { Ctx, UserError, asSystem, inTx, need, allowed } from '../context';
-import { audit, automated, finishTasks, maybe, nextNumber, one, raiseTask, remind, sendMessage } from '../core';
+import { Ctx, UserError, asSystem, inTx, need, allowed, byOnePerson } from '../context';
+import { audit, automated, finishTasks, maybe, nextNumber, one, raiseTask, remind, second, sendMessage, signOff, whose } from '../core';
 import { control, post, postingDate, reverse, withdrawAccruals, Line } from './ledger';
+import { afterCredit } from './advance';
 import { VAT_BACK, VAT_KEPT, similarity, suggestAccount } from './coding';
+import { coverOf, schoolYear } from './cover';
 import { costOf, isTaxCode, reclaims, vatOn } from './tax-codes';
 import { askReceiver } from './purchasing';
 import { addDays, Day, isDay, relative, showDate } from '@/lib/dates';
@@ -94,8 +96,9 @@ export async function captureInvoice(ctx: Ctx, i: InvoiceIn): Promise<{ id: stri
       // An unordered item on an order still has to be recorded, so it borrows the order's account until someone decides.
       const accountId = known ?? (await suggestAccount(c, l.description, i.supplierId))?.accountId ?? (linkLines ? position[0]?.account_id : undefined);
       if (!accountId) throw new UserError(`Choose an account for ${l.description}.`);
-      await c.db.q('insert into ap_invoice_lines (org_id, invoice_id, line_no, description, qty, unit_price, net, vat, tax_code, account_id, department_id, fund_id, po_line_id) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)',
-        [c.org.id, row.id, ++n, l.description.trim(), l.qty, l.unitPrice, l.net, l.vat, l.taxCode, accountId, l.departmentId ?? o?.department_id ?? department, l.fundId ?? p?.fund_id ?? o?.fund_id ?? usual, p?.po_line_id ?? null]);
+      const covers = kind === 'invoice' ? coverOf(l.description, i.invoiceDate, schoolYear(c)) : null;
+      await c.db.q('insert into ap_invoice_lines (org_id, invoice_id, line_no, description, qty, unit_price, net, vat, tax_code, account_id, department_id, fund_id, po_line_id, covers_from, covers_to) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)',
+        [c.org.id, row.id, ++n, l.description.trim(), l.qty, l.unitPrice, l.net, l.vat, l.taxCode, accountId, l.departmentId ?? o?.department_id ?? department, l.fundId ?? p?.fund_id ?? o?.fund_id ?? usual, p?.po_line_id ?? null, covers?.from ?? null, covers?.to ?? null]);
     }
     if (i.documentId) await c.db.q("insert into document_links (org_id, document_id, entity_type, entity_id) values ($1,$2,'ap_invoice',$3) on conflict do nothing", [c.org.id, i.documentId, row.id]);
     await audit(c, 'ap_invoice', row.id, 'captured', `${s.name} ${what} ${i.supplierRef} recorded as ${number}, ${money(gross)}`, { source: i.source ?? 'manual' });
@@ -264,8 +267,8 @@ async function route(ctx: Ctx, inv: ApInvoice, lines: any[]): Promise<ApInvoice[
   const dept = inv.department_id ? await maybe(ctx, 'select * from departments where org_id = $1 and id = $2', [ctx.org.id, inv.department_id]) : null;
   const sup = await one(ctx, 'select name from suppliers where id = $1', [inv.supplier_id]);
   await ctx.db.q("update ap_invoices set status = 'approval', hold_reason = $2 where id = $1", [inv.id, `Waiting for ${dept?.manager_user_id ? `the ${dept.name} budget holder` : 'finance'} to approve. There is no purchase order.`]);
-  await raiseTask(ctx, { kind: 'approve_invoice', title: `Approve ${sup.name} invoice ${inv.supplier_ref}`, detail: `${money(inv.gross)} for ${lines.map((l) => l.description).join(', ')}. No purchase order was raised.`, entity: 'ap_invoice', entityId: inv.id, assignee: dept?.manager_user_id, role: 'finance_manager', due: addDays(ctx.today, 3) });
-  await audit(ctx, 'ap_invoice', inv.id, 'routed', `${inv.number} sent to ${dept?.manager_user_id ? `the ${dept.name} budget holder` : 'the finance manager'} because there is no purchase order`);
+  await raiseTask(ctx, { not: [await enteredBy(ctx, inv.id)], kind: 'approve_invoice', title: `Approve ${sup.name} invoice ${inv.supplier_ref}`, detail: `${money(inv.gross)} for ${lines.map((l) => l.description).join(', ')}. No purchase order was raised.`, entity: 'ap_invoice', entityId: inv.id, assignee: dept?.manager_user_id, role: 'finance_manager', due: addDays(ctx.today, 3) });
+  await audit(ctx, 'ap_invoice', inv.id, 'routed', `${inv.number} sent to ${dept?.manager_user_id ? `the ${dept.name} budget holder` : await whose(ctx, 'finance_manager', 'ap.override')} because there is no purchase order`);
   return 'approval';
 }
 
@@ -275,14 +278,15 @@ export async function mayOpenInvoice(ctx: Ctx, id: string): Promise<boolean> {
   if (!allowed(ctx, 'req.approve')) return false;
   return !!(await maybe(ctx, "select 1 from ap_invoices i where i.org_id = $1 and i.id = $2 and (i.department_id = $4 or exists (select 1 from departments d where d.id = i.department_id and d.manager_user_id = $3) or exists (select 1 from tasks t where t.org_id = i.org_id and t.entity_id = i.id and t.assignee_id = $3))", [ctx.org.id, id, ctx.userId, ctx.departmentId]));
 }
+/** Who typed it in. Nobody did if it came by email or was read from a file by itself. */
+const enteredBy = async (ctx: Ctx, id: string): Promise<string | null> => (await maybe<{ user_id: string }>(ctx, "select user_id from audit_log where org_id = $1 and entity_id = $2 and action = 'captured' and actor = 'user' order by id limit 1", [ctx.org.id, id]))?.user_id ?? null;
 /** Whether this person can approve it now, and if not, why. */
 export async function canApprove(ctx: Ctx, id: string): Promise<{ ok: boolean; why?: string }> {
   const inv = await getInvoice(ctx, id);
   if (inv.status !== 'approval') return { ok: false };
   const t = await maybe(ctx, "select t.assignee_id, u.name from tasks t left join users u on u.id = t.assignee_id where t.org_id = $1 and t.kind = 'approve_invoice' and t.entity_id = $2 and t.status = 'open'", [ctx.org.id, id]);
   if (t?.assignee_id !== ctx.userId && !allowed(ctx, 'ap.override')) return { ok: false };
-  const by = await maybe<{ user_id: string }>(ctx, "select user_id from audit_log where org_id = $1 and entity_id = $2 and action = 'captured' and actor = 'user' order by id limit 1", [ctx.org.id, id]);
-  return by?.user_id === ctx.userId ? { ok: false, why: 'You entered this invoice, so someone else needs to approve it.' } : { ok: true };
+  return second(ctx, 'ap.override', await enteredBy(ctx, id), 'You entered this invoice, so someone else needs to approve it.');
 }
 
 export async function decideInvoice(ctx: Ctx, id: string, approve: boolean, comment = ''): Promise<void> {
@@ -291,15 +295,14 @@ export async function decideInvoice(ctx: Ctx, id: string, approve: boolean, comm
     if (inv.status !== 'approval') throw new UserError(`${inv.number} is not waiting for approval.`);
     const t = await maybe(c, "select * from tasks where org_id = $1 and kind = 'approve_invoice' and entity_id = $2 and status = 'open'", [c.org.id, id]);
     if (t?.assignee_id !== c.userId && !allowed(c, 'ap.override')) throw new UserError('This invoice is waiting for someone else to approve.');
-    const by = await maybe<{ user_id: string }>(c, "select user_id from audit_log where org_id = $1 and entity_id = $2 and action = 'captured' and actor = 'user' order by id limit 1", [c.org.id, id]);
-    if (by?.user_id === c.userId) throw new UserError('You entered this invoice, so someone else needs to approve it.');
+    const alone = await signOff(c, 'ap.override', await enteredBy(c, id), 'You entered this invoice, so someone else needs to approve it.');
     if (!approve && !comment.trim()) throw new UserError('Say why the invoice should not be paid.');
     // A limit is for what something costs, which includes any VAT that can't be reclaimed.
     const [{ cost }] = await c.db.q<{ cost: number }>('select coalesce(sum(l.net + case when a.vat_blocked or not $3::boolean then l.vat else 0 end),0) as cost from ap_invoice_lines l join accounts a on a.id = l.account_id where l.org_id = $1 and l.invoice_id = $2', [c.org.id, id, reclaims(c.org, inv.invoice_date)]);
     if (approve && t?.assignee_id === c.userId && c.approvalLimit > 0 && cost > c.approvalLimit && !allowed(c, 'ap.override')) {
       await c.db.q("update ap_invoices set hold_reason = $2 where id = $1", [id, `Approved by ${c.userName}. Above their limit, so finance approves as well.`]);
       await audit(c, 'ap_invoice', id, 'approved', `${inv.number} approved by the budget holder, above their ${money(c.approvalLimit, { round: true })} limit`);
-      await raiseTask(asSystem(c), { kind: 'approve_invoice', title: t.title, detail: `${t.detail} Already approved by ${c.userName}, above their limit.`, entity: 'ap_invoice', entityId: id, role: 'finance_manager', due: addDays(c.today, 2) });
+      await raiseTask(asSystem(c), { not: [c.userId, await enteredBy(c, id)], kind: 'approve_invoice', title: t.title, detail: `${t.detail} Already approved by ${c.userName}, above their limit.`, entity: 'ap_invoice', entityId: id, role: 'finance_manager', due: addDays(c.today, 2) });
       return;
     }
     await finishTasks(c, 'approve_invoice', id);
@@ -308,7 +311,7 @@ export async function decideInvoice(ctx: Ctx, id: string, approve: boolean, comm
       await audit(c, 'ap_invoice', id, 'rejected', `${inv.number} rejected: ${comment}`);
       return;
     }
-    await audit(c, 'ap_invoice', id, 'approved', `${inv.number} approved for payment${comment ? `: ${comment}` : ''}`);
+    await audit(c, 'ap_invoice', id, 'approved', `${inv.number} approved for payment${alone}${comment ? `: ${comment}` : ''}`);
     await postInvoice(asSystem(c), id);
   });
 }
@@ -324,15 +327,14 @@ export async function acceptDifference(ctx: Ctx, id: string, reason: string, acc
     const lines = await c.db.q('select id, description, net, match_status, match_note from ap_invoice_lines where invoice_id = $1 order by line_no', [id]);
     const bad = lines.find((l) => !['matched', 'price', 'no_line'].includes(l.match_status));
     if (bad) throw new UserError(`${bad.match_note}. That needs a delivery or a credit note, not an approval.`);
-    const by = await maybe<{ user_id: string }>(c, "select user_id from audit_log where org_id = $1 and entity_id = $2 and action = 'captured' and actor = 'user' order by id limit 1", [c.org.id, id]);
-    if (by?.user_id === c.userId) throw new UserError('You entered this invoice, so someone else needs to accept the difference.');
+    const alone = await signOff(c, 'ap.override', await enteredBy(c, id), 'You entered this invoice, so someone else needs to accept the difference.');
     const extra = lines.filter((l) => l.match_status === 'no_line');
     for (const l of extra) if (accounts[l.id]) {
       await one(c, 'select id from accounts where org_id = $1 and id = $2 and active', [c.org.id, accounts[l.id]], 'Choose an account for the unordered item.');
       await c.db.q('update ap_invoice_lines set account_id = $2 where id = $1', [l.id, accounts[l.id]]);
     }
     await c.db.q('update ap_invoices set override_reason = $2, override_by = $3 where id = $1', [id, reason, c.userId]);
-    await audit(c, 'ap_invoice', id, 'difference_accepted', `${inv.number}: ${[lines.some((l) => l.match_status === 'price') ? 'price difference' : '', ...extra.map((l) => `unordered ${l.description}, ${money(l.net)},`)].filter(Boolean).join(' and ')} accepted. ${reason}`);
+    await audit(c, 'ap_invoice', id, 'difference_accepted', `${inv.number}: ${[lines.some((l) => l.match_status === 'price') ? 'price difference' : '', ...extra.map((l) => `unordered ${l.description}, ${money(l.net)},`)].filter(Boolean).join(' and ')} accepted${alone}. ${reason}`);
     await finishTasks(c, ['price_query', 'line_query'], id);
     await postInvoice(asSystem(c), id);
   });
@@ -401,6 +403,7 @@ async function postInvoice(ctx: Ctx, id: string): Promise<void> {
   await ctx.db.q("update ap_invoices set status = 'posted', hold_reason = case when disputed then hold_reason else null end, journal_id = $2, posted_at = nb_now() where id = $1", [id, j.id]);
   await audit(ctx, 'ap_invoice', id, 'posted', `${inv.number} posted by ${j.number}${date !== inv.invoice_date ? `, dated ${showDate(date)} because the invoice month is closed` : ''}`);
   await automated(ctx, 'invoice_post', 'ap_invoice', id);
+  if (credit && inv.credits_invoice_id) await afterCredit(ctx, 'bill', inv.credits_invoice_id, date, inv.supplier_ref);
   if (!credit && !inv.po_id) await withdrawAccruals(asSystem(ctx), { supplierId: inv.supplier_id, ref: inv.supplier_ref, date, lines: lines.map((l) => ({ accountId: l.account_id, description: l.description })) });
   const capital = lines.filter((l) => l.ct_treatment === 'capital' && l.net > 0);
   if (!credit && capital.length) await raiseTask(ctx, { kind: 'register_asset', title: `Add ${capital[0].description} to the asset register`, detail: `${money(sum(capital, (l) => l.net + (back && !l.vat_blocked ? 0 : l.vat)))} from ${sup.name} was posted to fixed assets.`, entity: 'ap_invoice', entityId: id, role: 'management_accountant', due: addDays(ctx.today, 14) });
@@ -458,7 +461,7 @@ export async function proposeRun(ctx: Ctx, payDate: Day, bankAccountId: string, 
     }
     const total = sum(ok, (e) => (e.kind === 'credit_note' ? -e.outstanding : e.outstanding));
     await audit(c, 'payment_run', r.id, 'proposed', `${number} proposed: ${plural(ok.length, 'item')}, ${money(total)}, to pay on ${showDate(payDate)}`);
-    await raiseTask(sys, { kind: 'approve_run', title: `Approve payment run ${number}`, detail: `${plural(ok.length, 'item')}, ${money(total)}, to pay on ${showDate(payDate)}. Prepared by ${c.userName}.`, entity: 'payment_run', entityId: r.id, role: 'finance_manager', due: payDate, high: true });
+    await raiseTask(sys, { not: [c.userId], kind: 'approve_run', title: `Approve payment run ${number}`, detail: `${plural(ok.length, 'item')}, ${money(total)}, to pay on ${showDate(payDate)}. Prepared by ${c.userName}.`, entity: 'payment_run', entityId: r.id, role: 'finance_manager', due: payDate, high: true });
     return { id: r.id, number, count: ok.length, total };
   });
 }
@@ -483,7 +486,7 @@ export async function approveRun(ctx: Ctx, runId: string): Promise<void> {
   await inTx(ctx, async (c) => {
     const run = await one(c, 'select * from payment_runs where org_id = $1 and id = $2 for update', [c.org.id, runId]);
     if (run.status !== 'proposed') throw new UserError(`${run.number} is not waiting for approval.`);
-    if (run.prepared_by === c.userId) throw new UserError('You prepared this payment run, so someone else needs to approve it.');
+    const alone = await signOff(c, 'pay.approve', run.prepared_by, 'You prepared this payment run, so someone else needs to approve it.');
     const totals = await runTotals(c, runId);
     const total = sum(totals, (t) => t.total);
     if (!totals.length) throw new UserError('Every item has been taken out of this run.');
@@ -492,9 +495,9 @@ export async function approveRun(ctx: Ctx, runId: string): Promise<void> {
     const unverified = totals.find((t) => !t.verified);
     if (unverified) throw new UserError(`${unverified.name}'s bank details changed after this run was prepared and have not been verified.`);
     if (total > c.approvalLimit) throw new UserError(`This run is ${money(total)}, above your ${money(c.approvalLimit)} limit. A finance director or chief executive with a higher limit needs to approve it.`);
-    await c.db.q("update payment_runs set status = 'approved', approved_by = $2, approved_at = nb_now() where id = $1", [runId, c.userId]);
+    await c.db.q("update payment_runs set status = 'approved', approved_by = $2, approved_at = nb_now(), one_person = $3 where id = $1", [runId, c.userId, !!alone]);
     await finishTasks(c, 'approve_run', runId);
-    await audit(c, 'payment_run', runId, 'approved', `${run.number} approved: ${money(total)} to ${plural(totals.length, 'supplier')}`);
+    await audit(c, 'payment_run', runId, 'approved', `${run.number} approved${alone}: ${money(total)} to ${plural(totals.length, 'supplier')}`);
   });
 }
 
@@ -623,8 +626,8 @@ export async function saveSupplier(ctx: Ctx, s: SupplierIn, id?: string): Promis
 }
 /** A changed bank account is the commonest payment fraud, so nothing is paid until a second person has checked it. */
 async function bankChanged(ctx: Ctx, id: string, name: string): Promise<void> {
-  await audit(ctx, 'supplier', id, 'bank_changed', `Bank details entered for ${name}. Payments are stopped until a second person verifies them.`);
-  await raiseTask(asSystem(ctx), { kind: 'verify_bank', title: `Verify new bank details for ${name}`, detail: `Entered by ${ctx.userName}. Call the supplier on a number you already hold, not one from the message that asked for the change.`, entity: 'supplier', entityId: id, role: 'finance_manager', due: addDays(ctx.today, 2), high: true });
+  await audit(ctx, 'supplier', id, 'bank_changed', `Bank details entered for ${name}. Payments are stopped until ${byOnePerson(ctx.org) ? 'they have been checked with the supplier' : 'a second person verifies them'}.`);
+  await raiseTask(asSystem(ctx), { not: [ctx.userId], kind: 'verify_bank', title: `Verify new bank details for ${name}`, detail: `Entered by ${ctx.userName}. Call the supplier on a number you already hold, not one from the message that asked for the change.`, entity: 'supplier', entityId: id, role: 'finance_manager', due: addDays(ctx.today, 2), high: true });
 }
 export async function verifyBank(ctx: Ctx, id: string, how: string): Promise<void> {
   need(ctx, 'suppliers.bank');
@@ -634,9 +637,9 @@ export async function verifyBank(ctx: Ctx, id: string, how: string): Promise<voi
     if (!s.bank_account) throw new UserError('There are no bank details to verify.');
     if (s.bank_verified) throw new UserError('These bank details are already verified.');
     const last = await maybe<{ user_id: string }>(c, "select user_id from audit_log where org_id = $1 and entity_id = $2 and action = 'bank_changed' order by id desc limit 1", [c.org.id, id]);
-    if (last?.user_id === c.userId) throw new UserError('You entered these bank details, so someone else needs to verify them.');
+    const alone = await signOff(c, 'suppliers.bank', last?.user_id, 'You entered these bank details, so someone else needs to check them.');
     await c.db.q('update suppliers set bank_verified = true where id = $1', [id]);
-    await audit(c, 'supplier', id, 'bank_verified', `Bank details for ${s.name} verified: ${how}`);
+    await audit(c, 'supplier', id, 'bank_verified', `Bank details for ${s.name} verified${alone}: ${how}`);
     await finishTasks(c, 'verify_bank', id);
   });
 }
@@ -661,13 +664,14 @@ export async function explain(ctx: Ctx, id: string): Promise<Explanation> {
     const [s] = await ctx.db.q('select s.bank_account, s.bank_verified from ap_invoices i join suppliers s on s.id = i.supplier_id where i.org_id = $1 and i.id = $2', [ctx.org.id, id]);
     if (!s.bank_account) return { stage: 'Approved', internal: 'Approved, but no bank details are held for this supplier, so it can\'t go into a payment run.', external: `Invoice ${ref} for ${amount} is approved. We don't hold your bank details yet, so please send them on your letterhead.`, waitingFor: null };
     const back = await maybe(ctx, 'select p.number, p.cancelled_on, p.cancel_reason from payment_allocations a join payments p on p.id = a.payment_id where a.org_id = $1 and a.invoice_id = $2 and p.cancelled_on is not null order by p.cancelled_on desc limit 1', [ctx.org.id, id]);
-    if (!s.bank_verified) return { stage: 'Approved', internal: `${back ? `${back.number} was undone on ${showDate(back.cancelled_on)}: ${back.cancel_reason} ` : ''}Approved, but the supplier's bank details have to be checked by a second person before it can be paid.`, external: back ? `We paid invoice ${ref} for ${amount}, but the payment came back to us. We need to confirm your bank details by phone before we can send it again.` : `Invoice ${ref} for ${amount} is approved. We need to confirm your bank details by phone before we can pay it.`, waitingFor: { name: 'the finance manager', userId: null } };
+    if (!s.bank_verified) return { stage: 'Approved', internal: `${back ? `${back.number} was undone on ${showDate(back.cancelled_on)}: ${back.cancel_reason} ` : ''}Approved, but the supplier's bank details have to be checked ${byOnePerson(ctx.org) ? 'with them' : 'by a second person'} before it can be paid.`, external: back ? `We paid invoice ${ref} for ${amount}, but the payment came back to us. We need to confirm your bank details by phone before we can send it again.` : `Invoice ${ref} for ${amount} is approved. We need to confirm your bank details by phone before we can pay it.`, waitingFor: { name: await whose(ctx, 'finance_manager', 'suppliers.bank'), userId: null } };
     const late = i.due_date < ctx.today;
     return { stage: 'Ready to pay', internal: `Approved. Due ${showDate(i.due_date)}${late ? ` (${relative(i.due_date, ctx.today)})` : ''}, and will be picked up by the next payment run.`, external: `Invoice ${ref} for ${amount} is approved. ${late ? 'It will be included in our next payment run.' : `It is due for payment on ${showDate(i.due_date)}.`}`, waitingFor: null };
   }
   if (i.status === 'approval') {
     const t = await maybe(ctx, "select t.assignee_id, u.name from tasks t left join users u on u.id = t.assignee_id where t.org_id = $1 and t.entity_id = $2 and t.kind = 'approve_invoice' and t.status = 'open'", [ctx.org.id, id]);
-    return { stage: 'Waiting for approval', internal: `Waiting for ${t?.name ?? 'the finance manager'} to approve. There is no purchase order.`, external: `Invoice ${ref} for ${amount} did not quote a purchase order, so it is with the budget holder for approval. Quoting an order number on future invoices will speed up payment.`, waitingFor: { name: t?.name ?? 'the finance manager', userId: t?.assignee_id ?? null } };
+    const who = t?.name ?? (await whose(ctx, 'finance_manager', 'ap.override'));
+    return { stage: 'Waiting for approval', internal: `Waiting for ${who} to approve. There is no purchase order.`, external: `Invoice ${ref} for ${amount} did not quote a purchase order, so it is with the budget holder for approval. Quoting an order number on future invoices will speed up payment.`, waitingFor: { name: who, userId: t?.assignee_id ?? null } };
   }
   const lines = await ctx.db.q('select l.*, p.received, p.qty as ordered, p.invoiced, p.description as item, p.unit_price as agreed from ap_invoice_lines l left join po_line_position p on p.po_line_id = l.po_line_id where l.invoice_id = $1 order by l.line_no', [id]);
   const po = i.po_id ? await maybe(ctx, 'select o.number, o.receiver_id, u.name as receiver from purchase_orders o left join users u on u.id = o.receiver_id where o.id = $1', [i.po_id]) : null;
@@ -680,7 +684,7 @@ export async function explain(ctx: Ctx, id: string): Promise<Explanation> {
   return {
     stage: 'On hold', internal: i.hold_reason ?? 'On hold.',
     external: `Invoice ${ref} for ${amount} is on hold. ${say.join('. ') || 'We are checking it against our order'}.`,
-    waitingFor: short.length ? { name: po?.receiver ?? 'the receiver', userId: po?.receiver_id ?? null } : price.length ? { name: 'the finance manager', userId: null } : extra.length ? { name: 'accounts payable', userId: null } : null,
+    waitingFor: short.length ? { name: po?.receiver ?? 'the receiver', userId: po?.receiver_id ?? null } : price.length ? { name: await whose(ctx, 'finance_manager', 'ap.override'), userId: null } : extra.length ? { name: 'accounts payable', userId: null } : null,
   };
 }
 const l_short = (l: any): number => l.qty - (l.received - l.invoiced);

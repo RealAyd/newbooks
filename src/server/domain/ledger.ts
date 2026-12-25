@@ -1,6 +1,6 @@
 import { kindOf } from './coding';
 import { Ctx, UserError, inTx, need, asSystem } from '../context';
-import { audit, maybe, nextNumber, one, raiseTask, finishTasks } from '../core';
+import { audit, maybe, nextNumber, one, raiseTask, finishTasks, signOff } from '../core';
 import { addDays, addMonths, Day, endOfMonth, fyLabel, fyOf, fyStart, isDay, showDate, showMonth } from '@/lib/dates';
 import { money, sum } from '@/lib/money';
 
@@ -27,7 +27,7 @@ export const CHART: Seed[] = [
   ['0040', 'Plant and machinery: cost', 'asset', 'fixed_assets', undefined, 'capital'], ['0041', 'Plant and machinery: depreciation', 'asset', 'fixed_assets'],
   ['1100', 'Trade debtors', 'asset', 'debtors', 'ar'], ['1150', 'Prepayments', 'asset', 'debtors', 'prepayments'],
   ['1200', 'Current account', 'asset', 'cash', 'bank'], ['1210', 'Reserve account', 'asset', 'cash', 'bank'],
-  ['2100', 'Trade creditors', 'liability', 'creditors', 'ap'], ['2110', 'Goods received not invoiced', 'liability', 'creditors', 'grni'], ['2120', 'Accruals', 'liability', 'creditors', 'accruals'], ['2130', 'Deferred income', 'liability', 'creditors'],
+  ['2100', 'Trade creditors', 'liability', 'creditors', 'ap'], ['2110', 'Goods received not invoiced', 'liability', 'creditors', 'grni'], ['2120', 'Accruals', 'liability', 'creditors', 'accruals'], ['2130', 'Deferred income', 'liability', 'creditors', 'deferred'],
   ['2200', 'VAT on sales', 'liability', 'creditors', 'vat_out'], ['2201', 'VAT on purchases', 'liability', 'creditors', 'vat_in'], ['2202', 'VAT owed to HMRC', 'liability', 'creditors', 'vat_hmrc'],
   ['2210', 'PAYE and National Insurance', 'liability', 'creditors'], ['2220', 'Pension contributions', 'liability', 'creditors'], ['2230', 'Net wages', 'liability', 'creditors'], ['2240', 'Corporation tax', 'liability', 'creditors', 'ct_liability'],
   ['2300', 'Bank loan', 'liability', 'long_term'],
@@ -163,7 +163,7 @@ export async function submitJournal(ctx: Ctx, j: Omit<NewJournal, 'source'>): Pr
     if (locked.length) throw new UserError(`${locked[0].code} ${locked[0].name} is kept in step with its own ledger, so journals can't be posted to it. Raise an invoice or credit note instead.`);
     const r = await draft(c, { ...j, source: 'manual' }, 'pending');
     await audit(c, 'journal', r.id, 'submitted', `${r.number} submitted for approval: ${j.description}`);
-    await raiseTask(c, { kind: 'approve_journal', title: `Approve journal ${r.number}`, detail: `${j.description}, ${money(sum(j.lines, (l) => l.debit ?? 0))}. Prepared by ${c.userName}.`, entity: 'journal', entityId: r.id, role: 'finance_manager', due: addDays(c.today, 2) });
+    await raiseTask(c, { not: [c.userId], kind: 'approve_journal', title: `Approve journal ${r.number}`, detail: `${j.description}, ${money(sum(j.lines, (l) => l.debit ?? 0))}. Prepared by ${c.userName}.`, entity: 'journal', entityId: r.id, role: 'finance_manager', due: addDays(c.today, 2) });
     return r;
   });
 }
@@ -173,13 +173,13 @@ export async function decideJournal(ctx: Ctx, id: string, approve: boolean, comm
   await inTx(ctx, async (c) => {
     const j = await one(c, "select * from journals where org_id = $1 and id = $2 for update", [c.org.id, id]);
     if (j.status !== 'pending') throw new UserError(`${j.number} is not waiting for approval.`);
-    if (j.created_by === c.userId) throw new UserError('You prepared this journal, so someone else needs to approve it.');
+    const alone = await signOff(c, 'journal.approve', j.created_by, 'You prepared this journal, so someone else needs to approve it.');
     if (approve) await c.db.q("update journals set status = 'posted', posted_by = $2, posted_at = nb_now() where id = $1", [id, c.userId]);
     else {
       if (!comment.trim()) throw new UserError('Say why you are rejecting it, so the preparer can correct it.');
       await c.db.q("update journals set status = 'rejected' where id = $1", [id]);
     }
-    await audit(c, 'journal', id, approve ? 'approved' : 'rejected', `${j.number} ${approve ? 'approved and posted' : 'rejected'}${comment ? `: ${comment}` : ''}`);
+    await audit(c, 'journal', id, approve ? 'approved' : 'rejected', `${j.number} ${approve ? `approved and posted${alone}` : 'rejected'}${comment ? `: ${comment}` : ''}`);
     await finishTasks(c, 'approve_journal', id);
   });
 }
@@ -225,7 +225,7 @@ export async function reverseManual(ctx: Ctx, id: string, date: Day, reason: str
   if (!reason.trim()) throw new UserError('Give a reason for the reversal.');
   return inTx(ctx, async (c) => {
     const j = await one(c, 'select * from journals where org_id = $1 and id = $2', [c.org.id, id]);
-    if (!['manual', 'accrual', 'prepayment'].includes(j.source)) throw new UserError('This journal came from another document. Correct that document instead, so the ledgers stay in step.');
+    if (!['manual', 'accrual'].includes(j.source)) throw new UserError('This journal came from another document. Correct that document instead, so the ledgers stay in step.');
     const r = await reverse(c, id, date, reason);
     await audit(c, 'journal', id, 'reversed', `${j.number} reversed by ${r.number}: ${reason}`);
     return r;

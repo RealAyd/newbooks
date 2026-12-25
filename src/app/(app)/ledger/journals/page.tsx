@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { limitOf, linkTo, More } from '@/components/list';
 import { Table } from '@/components/table';
 import { Go, Page, Status, Tabs } from '@/components/ui';
-import { allowed } from '@/server/context';
+import { allowed, byOnePerson } from '@/server/context';
 import { SOURCES } from '@/server/reports/accounts';
 import { Query, query, screen } from '@/server/session';
 
@@ -14,7 +14,7 @@ export default async function Journals({ searchParams }: { searchParams: Query }
   const view = VIEWS[q.view] ? q.view : t.waiting ? 'waiting' : 'people';
   const rows = await c.db.q(`select j.id, j.number, j.date, j.description, j.source, j.status, j.created_by, u.name as prepared, w.name as posted, (select sum(debit) from journal_lines l where l.journal_id = j.id) as amount from journals j left join users u on u.id = j.created_by left join users w on w.id = j.posted_by
     where j.org_id = $1 and (j.number ilike $2 or j.description ilike $2) and ${VIEWS[view][1]} order by j.date desc, j.number desc limit ${n + 1}`, [c.org.id, find]);
-  return <Page title="Journals" lead="NewBooks posts the routine entries itself, each from the document behind it. The ones people enter need a second person to approve them." actions={allowed(c, 'journal.draft') && <Go href="/ledger/journals/new">Enter a journal</Go>}>
+  return <Page title="Journals" lead={`NewBooks posts the routine entries itself, each from the document behind it. The ones people enter ${byOnePerson(c.org) ? 'have to be approved first' : 'need a second person to approve them'}.`} actions={allowed(c, 'journal.draft') && <Go href="/ledger/journals/new">Enter a journal</Go>}>
     <form className="filters" action={PATH}><label className="field search"><span>Find by number or description</span><input type="search" name="q" defaultValue={q.q} /></label>{q.view && <input type="hidden" name="view" value={view} />}<button className="btn" type="submit">Find</button></form>
     <Tabs label="Views" on={view} items={Object.entries(VIEWS).map(([key, [label]]) => ({ key, label, count: t[key], href: linkTo(PATH, { q: q.q, view: key }) }))} />
     <Table caption="Journals" rows={rows.slice(0, n)} href={(j) => `/ledger/journals/${j.id}`} empty={q.q ? 'No journal matches that.' : view === 'waiting' ? 'Nothing is waiting for approval.' : 'No journals yet.'}

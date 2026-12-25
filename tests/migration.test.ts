@@ -10,6 +10,7 @@ import { captureInvoice } from '@/server/domain/payables';
 import { recordReceipt as receiveGoods } from '@/server/domain/purchasing';
 import { importStatement, reconcile } from '@/server/domain/banking';
 import { recordReceipt } from '@/server/domain/receivables';
+import { movesDue, offSchedule, schedule } from '@/server/domain/advance';
 import { depreciationDue } from '@/server/domain/assets';
 import { periodFor } from '@/server/domain/ledger';
 import { search } from '@/server/domain/documents';
@@ -23,6 +24,8 @@ const TB = `Account code,Account name,Debit,Credit
 1200,Business Current Account,"25,400.00",
 2100,Creditors Control Account,,2700.00
 2109,Goods Received Not Invoiced,,800.00
+1500,Prepaid expenses,300.00,
+2400,Deferred revenue,,300.00
 2200,VAT Liability,,1500.00
 3000,Ordinary Share Capital,,100.00
 3200,Profit and Loss Account,,"21,000.00"
@@ -38,6 +41,7 @@ const FILES: [Parameters<typeof addFile>[2], string][] = [
   ['open_orders', 'Order,Date,Supplier,Department,Description,Ordered,Received,Invoiced,Unit price,Account,VAT rate\nP-77,10/09/2026,Northlight Displays Ltd,IT,27 inch monitor,10,8,4,200.00,5555,20%\nP-78,12/09/2026,Old Mill Timber,Workshop,Oak board,5,0,0,30.00,5555,20'],
   ['uncleared', 'Account,Date,Reference,Amount\n1200,29/09/2026,Cheque 10044,-350.00'],
   ['assets', 'Name,Account,Acquired,Cost,Depreciation,Life months\nServer,20,01/10/2025,3600.00,1200.00,36'],
+  ['advance', 'Description,Party,Account,End,Amount\nPolishing machine cover,Old Mill Timber,5555,31/12/2026,300.00\nWorkshop visits,Harbour Hotels Ltd,4000,30/11/2026,300.00'],
   ['contracts', 'Title,Supplier,Start,End,Notice days,Annual value,Auto renews,Licences bought,Licences used\nDisplay support,Northlight Displays Ltd,01/01/2026,31/12/2026,60,1200.00,yes,40,25'],
   ['history', 'Date,Reference,Account,Party,Description,Amount\n14/02/2025,ND-101,5555 Workshop consumables,Northlight Displays Ltd,Boiler room repair,450.00\n03/03/2025,JV-9,7030 Repairs,,Roof repair accrual,120.00'],
 ];
@@ -59,7 +63,7 @@ describe('moving from another system', () => {
   it('recognises each file, by its columns when its name says nothing', () => {
     for (const [kind, csv] of FILES) expect([kind, recognise(`${kind.replace('open_ap', 'unpaid supplier invoices').replace('open_ar', 'unpaid customer invoices')}.csv`, csv)]).toEqual([kind, kind]);
     const by = (kind: string) => recognise('export (3).csv', FILES.find(([k]) => k === kind)![1]);
-    expect(['trial_balance', 'open_ap', 'open_orders', 'assets', 'contracts', 'suppliers'].map(by)).toEqual(['trial_balance', 'open_ap', 'open_orders', 'assets', 'contracts', 'suppliers']);
+    expect(['trial_balance', 'open_ap', 'open_orders', 'assets', 'advance', 'contracts', 'suppliers'].map(by)).toEqual(['trial_balance', 'open_ap', 'open_orders', 'assets', 'advance', 'contracts', 'suppliers']);
     expect(recognise('notes.csv', 'Colour,Size\nRed,4')).toBeNull(); expect(recognise('empty.csv', '')).toBeNull();
     for (const [kind] of FILES) expect(recognise(`${kind.replaceAll('_', ' ')}.csv`, `${headings(kind).join(',')}\n${headings(kind).map(() => '1').join(',')}`), kind).not.toBeNull();
   });
@@ -98,11 +102,11 @@ describe('moving from another system', () => {
     const before = await counts(), r = await rehearse(c, id);
     expect(r.checks.filter((k) => k.state === 'fail')).toEqual([]);
     expect(r.passed).toBe(true);
-    expect(r.compared.every((x) => x.source === x.result)).toBe(true); expect(r.compared).toHaveLength(11);
+    expect(r.compared.every((x) => x.source === x.result)).toBe(true); expect(r.compared).toHaveLength(13);
     expect(r.checks.find((k) => k.key === 'profit')!.detail).toContain('a profit of £3,500.00 and net assets of £24,600.00');
     expect(await counts()).toEqual(before); expect(before).toEqual({ j: 0, s: 0, i: 0, a: 0 });
     expect(r.at.slice(0, 4)).toMatch(/^\d{4}$/);
-    const s = await moveState(c, id); expect([s.current, s.taken, s.accounts.length, s.files.open_ap]).toEqual([true, false, 11, { filename: 'open_ap.csv', rows: 3 }]);
+    const s = await moveState(c, id); expect([s.current, s.taken, s.accounts.length, s.files.open_ap]).toEqual([true, false, 13, { filename: 'open_ap.csv', rows: 3 }]);
     const book = await rehearsalBook(c, id), sheets = [...unzip(book.data).get('xl/workbook.xml')!.toString('utf8').matchAll(/<sheet name="([^"]+)"/g)].map((m) => m[1]);
     expect(book.name).toBe('Move from LedgerPro 2026-09-30.xlsx'); expect(sheets).toEqual(['Checks', 'Accounts compared', 'What was loaded']);
   });
@@ -163,6 +167,20 @@ describe('moving from another system', () => {
   });
   it('depreciates the server from where it left off', async () => {
     expect((await depreciationDue(c, await periodFor(c, '2026-10-31')))[0].amount).toBe(10_000);
+  });
+  it('shares out what was paid in advance from where it left off', async () => {
+    expect((await schedule(c, '2026-09-30')).map((d) => [d.kind, d.description, d.party, d.held, d.unused])).toEqual([['cost', 'Polishing machine cover', 'Old Mill Timber', 300_00, 300_00], ['income', 'Workshop visits', 'Harbour Hotels Ltd', 300_00, 300_00]]);
+    // Three months of cover and two of visits are left, so October takes a third of one and half of the other.
+    expect((await movesDue(c, await periodFor(c, '2026-10-31'))).map((d) => d.move)).toEqual([-100_00, -150_00]);
+    expect((await offSchedule(c, c.today)).map((o) => o.difference)).toEqual([0, 0]);
+  });
+  it('says what is wrong with a list of what was paid in advance', async () => {
+    const org = await createOrganisation(db, { name: 'Late Ltd', sector: 'business', yearStartMonth: 4 }, '2026-10-05'), n = { ...c, org } as Ctx;
+    const x = await createProject(n, { name: '', source: 'LedgerPro', cutover: '2026-09-30' }); await addFile(n, x, 'trial_balance', 'tb.csv', TB); await saveMapping(n, x, MAP);
+    const check = async () => (await moveState(n, x)).checks.find((k) => k.key === 'advance')!;
+    expect(await check()).toMatchObject({ state: 'note', detail: 'The ledger has £300.00 of prepayments and £300.00 of deferred income, and no file of what it is for, so NewBooks can\'t share it over the months it covers.' });
+    await addFile(n, x, 'advance', 'a.csv', 'Description,Account,Last day,Amount\nCover,5555,31/12/2026,250.00\nOld,5555,31/08/2026,10.00\nTill,1200,31/12/2026,5.00\nVisits,4000,30/11/2026,300.00');
+    expect(await check()).toMatchObject({ state: 'fail', rows: ['Old: it ended on 31 Aug 2026, so nothing should be left', 'Till: 1200 isn\'t a cost or an income account', '1150: the trial balance has £300.00 and the costs in the file come to £260.00'] });
   });
   it('keeps the old transactions searchable and links scanned evidence', async () => {
     expect((await searchArchive(c, 'boiler repair')).map((a) => a.reference)).toEqual(['ND-101']);

@@ -68,7 +68,7 @@ const TOPICS: [RegExp, string][] = [
   [/(left|remain|available|headroom).*(budget|spend)|budget.*(left|remain|available)/, 'budget-position'], [/transfer|vir(e|ement)/, 'budget-transfers'],
   [/year[- ]?end|full[- ]year|outlook|heading for|rest of the year/, 'year-end-outlook'], [/restricted|\bfunds?\b|\bgrants?\b/, 'fund-statement'], [/bursar/, 'bursaries'],
   [/trial balance/, 'trial-balance'], [/balance sheet|net assets/, 'balance-sheet'], [/by month|each month|month by month/, 'profit-by-month'], [/(cost|spend|spent|spending).*department|department.*(cost|spend|spent)/, 'department-costs'],
-  [/depreciation|fixed asset|asset register|what assets/, 'asset-register'], [/hours|time.*(sav|remov)|automat|work.*(remov|sav)/, 'work-removed'], [/who (can|has).*(access|sign|log|see)|permission/, 'access'],
+  [/prepa(y|id)|(paid|received|billed) in advance|deferred (income|revenue)/, 'paid-in-advance'], [/depreciation|fixed asset|asset register|what assets/, 'asset-register'], [/hours|time.*(sav|remov)|automat|work.*(remov|sav)/, 'work-removed'], [/who (can|has).*(access|sign|log|see)|permission/, 'access'],
   [/without (an? )?(order|po)|no (purchase )?order/, 'spend-without-order'], [/(spend|spent|spending|buy|bought).*(supplier|with whom|most)|(biggest|largest|top) supplier/, 'spend-by-supplier'], [/(biggest|largest|top|best) customer|sales by customer/, 'sales-by-customer'],
   [/profit|turnover|revenue|surplus|deficit|\bp ?& ?l\b|income statement|how (did|are) we do/, 'profit-and-loss'],
 ];

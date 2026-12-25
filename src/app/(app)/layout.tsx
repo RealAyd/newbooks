@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { Notices } from '@/components/form';
 import { NavGroup, Side } from '@/components/nav';
 import { Ctx, Module, Permission, ROLES, allowed, hasModule } from '@/server/context';
+import { rolesOf } from '@/server/core';
 import { SAID, me } from '@/server/session';
 
 type Item = [string, string, Permission | Permission[] | null, Module?, number?];
@@ -14,7 +15,7 @@ function groups(c: Ctx, work: number, drafts: number): NavGroup[] {
     ['Getting paid', [['/receivables', 'Sales invoices', 'ar.view', 'receivables'], ['/receivables/customers', 'Customers', 'ar.view', 'receivables']]],
     ['Bank', [['/banking', 'Bank accounts', 'bank.view', 'banking'], ['/banking/forecast', 'Cash forecast', 'bank.view', 'banking']]],
     ['Planning', [['/budgets', 'Budgets', ['budget.view', 'budget.own'], 'budgeting'], ['/budgets/scenarios', 'What if', 'budget.view', 'budgeting'], ['/contracts', 'Contracts', 'contracts.view', 'contracts']]],
-    ['Books', [['/ledger', 'Accounts', 'ledger.view'], ['/ledger/journals', 'Journals', 'ledger.view'], ['/assets', 'Assets', 'assets.view', 'assets'], ['/close', 'Month end', 'ledger.view']]],
+    ['Books', [['/ledger', 'Accounts', 'ledger.view'], ['/ledger/journals', 'Journals', 'ledger.view'], ['/assets', 'Assets', 'assets.view', 'assets'], ['/advance', 'Paid in advance', 'ledger.view'], ['/close', 'Month end', 'ledger.view']]],
     ['Reporting', [['/reports', 'Reports', 'reports.view'], ['/pack', 'Management accounts', 'reports.view'], ['/tax/vat', 'VAT', 'tax.view', 'tax'], ...(c.org.sector === 'business' ? [['/tax/corporation', 'Corporation tax', 'tax.view', 'tax'] as Item] : [])]],
     ['Education', [['/education', 'Funds', 'education.view', 'education'], ['/education/bursaries', 'Bursaries', 'education.view', 'education']]],
     ['Audit', [['/audit', 'Requests', 'audit.view', 'audit'], ['/audit/samples', 'Samples', 'audit.view', 'audit']]],
@@ -25,7 +26,7 @@ function groups(c: Ctx, work: number, drafts: number): NavGroup[] {
 export default async function Shell({ children }: { children: ReactNode }) {
   const c = await me({ first: true }), said = (await cookies()).get(SAID)?.value;
   const [[n], orgs] = await Promise.all([
-    c.db.q<{ work: number; drafts: number }>("select (select count(*) from tasks where org_id = $1 and status = 'open' and (assignee_id = $2 or (assignee_id is null and assignee_role = $3))) as work, (select count(*) from messages where org_id = $1 and direction = 'out' and status in ('draft','failed')) as drafts", [c.org.id, c.userId, c.role]),
+    c.db.q<{ work: number; drafts: number }>("select (select count(*) from tasks where org_id = $1 and status = 'open' and (assignee_id = $2 or (assignee_id is null and assignee_role = any($3::text[])))) as work, (select count(*) from messages where org_id = $1 and direction = 'out' and status in ('draft','failed')) as drafts", [c.org.id, c.userId, await rolesOf(c)]),
     c.db.q<{ id: string; name: string }>('select o.id, o.name from memberships m join organisations o on o.id = m.org_id where m.user_id = $1 and m.active order by o.name', [c.userId]),
   ]);
   const nav: NavGroup[] = c.temporary ? [] : c.role === 'supplier' ? [{ name: '', links: [{ href: '/portal', label: 'Your invoices' }, { href: '/portal/orders', label: 'Your orders' }] }] : groups(c, n.work, n.drafts);

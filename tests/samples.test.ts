@@ -3,8 +3,10 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { World, freshDb, invariants } from './world';
 import { signUp, ctxFor } from '@/server/org';
 import { Ctx } from '@/server/context';
+import { movesDue, offSchedule } from '@/server/domain/advance';
 import { importStatement, readStatement, reconcile } from '@/server/domain/banking';
 import { raiseNotices } from '@/server/domain/contracts';
+import { periodFor } from '@/server/domain/ledger';
 import { upload } from '@/server/domain/mail';
 import { addFile, commitMigration, createProject, moveState, recognise, rehearse, saveMapping, searchArchive } from '@/server/domain/migration';
 import { recordReceipt } from '@/server/domain/purchasing';
@@ -26,7 +28,7 @@ describe('the sample files', () => {
   it('are each recognised by what they hold', async () => {
     const names = readdirSync('samples/move').filter((n) => n !== 'unpaid-supplier-invoices-complete.csv');
     for (const n of names) { const kind = recognise(n, csv(n)); expect(kind, n).not.toBeNull(); await addFile(c, id, kind!, n, csv(n)); }
-    expect(Object.keys((await moveState(c, id)).files)).toHaveLength(10);
+    expect(Object.keys((await moveState(c, id)).files)).toHaveLength(11);
   });
   it('leave a missing bill and some accounts for a person to put right', async () => {
     const s = await moveState(c, id);
@@ -56,6 +58,11 @@ describe('the sample files', () => {
     expect((await recordReceipt(c, l.po_id, [{ poLineId: l.po_line_id, qty: 2 }])).released).toEqual(['TP-219']);
     expect((await inv()).status).toBe('posted');
     expect(await invariants({ as: () => c } as unknown as World)).toEqual({ ok: true, why: [] });
+  });
+  it('carry the insurance and the software on, month by month', async () => {
+    const jan = (await ctxFor(db, c.org.id, c.userId!, '2027-01-04'))!;
+    expect((await movesDue(jan, await periodFor(jan, '2026-12-31'))).map((d) => [d.description, d.party, d.move])).toEqual([['Rota software, to 31 January 2027', 'Rotaboard Ltd', -48_00], ['Kitchen and public liability insurance, to 31 March 2027 (Hartwell Mutual Ltd)', null, -131_00]]);
+    expect(await offSchedule(jan, '2026-12-31')).toMatchObject([{ ledger: 620_00, difference: 0 }, { ledger: 0, difference: 0 }]);
   });
   it('keep the old papers findable, and the next notice date in view', async () => {
     expect((await searchArchive(c, 'cold room')).map((l) => l.reference).sort()).toEqual(['CR-071', 'CR-074', 'CR-102']);

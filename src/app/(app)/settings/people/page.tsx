@@ -4,7 +4,7 @@ import { PersonForm } from '@/components/person-form';
 import { SettingsTabs } from '@/components/settings-tabs';
 import { Table } from '@/components/table';
 import { Page, Sect, Tell } from '@/components/ui';
-import { ROLES, Role } from '@/server/context';
+import { ROLES, Role, byOnePerson } from '@/server/context';
 import { departmentList, rolePicks, supplierList } from '@/server/choices';
 import { members } from '@/server/org';
 import { screen } from '@/server/session';
@@ -13,7 +13,7 @@ import { acc } from '@/lib/money';
 export default async function People() {
   const c = await screen('settings.manage'), all = await members(c), on = all.filter((m) => m.active), roles = rolePicks(c), [departments, suppliers] = await Promise.all([departmentList(c), supplierList(c)]);
   const pays = on.filter((m) => ['finance_manager', 'finance_director', 'ceo'].includes(m.role)).length;
-  return <Page title="People" lead={`${on.length === 1 ? 'One person has' : `${on.length} people have`} access to ${c.org.name}.${pays < 2 && on.length < 2 ? ' You need a second person before you can pay suppliers, because whoever prepares a payment can\'t approve it.' : ''}`}>
+  return <Page title="People" lead={`${on.length === 1 ? 'One person has' : `${on.length} people have`} access to ${c.org.name}.${pays > 1 || on.length > 1 ? '' : byOnePerson(c.org) ? ' You can approve what you prepare until someone else is able to.' : ' You need a second person before anything can be approved, because whoever prepares it can\'t. If you run everything by yourself, say so under Limits in Settings.'}`}>
     <SettingsTabs on="people" />
     <Table caption="People" rows={[...on, ...all.filter((m) => !m.active)]} keyOf={(m) => m.user_id} href={(m) => `/settings/people/${m.user_id}`} cols={[
       { key: 'name', label: 'Name' }, { key: 'email', label: 'Email' }, { key: 'role', label: 'Role', cell: (m) => (m.active ? ROLES[m.role] : <Tell tone="quiet">No longer has access</Tell>) },

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { Ctx, UserError, asSystem, inTx, need } from '../context';
 import { audit, maybe, nextNumber, one } from '../core';
+import { bringIn } from './advance';
 import { FS, FsLine, accounts, control, post, periodFor, treatmentOf, trialBalance, typeOf } from './ledger';
 import { tokens } from './coding';
 import { controlChecks } from './close';
@@ -13,7 +14,7 @@ import { lineTotal, money, parseMoney, qtyText, sum } from '@/lib/money';
 
 /**
  * Closing balances are only part of a move. These files also carry what is still open: part-delivered orders,
- * unpaid invoices, money not yet allocated, items the bank has not cleared, contracts and assets.
+ * unpaid invoices, money not yet allocated, items the bank has not cleared, costs paid in advance, contracts and assets.
  */
 export const FILES = {
   trial_balance: { name: 'Trial balance', need: ['code', 'name'], use: 'code, name, debit, credit (or balance)', required: true },
@@ -24,6 +25,7 @@ export const FILES = {
   open_orders: { name: 'Open purchase orders', need: ['order', 'supplier', 'description', 'ordered', 'received', 'invoiced', 'unit_price', 'account'], use: 'order, date, supplier, department, description, ordered, received, invoiced, unit_price, account, vat_rate' },
   uncleared: { name: 'Items the bank has not cleared', need: ['account', 'date', 'reference', 'amount'], use: 'account, date, reference, amount (payments negative)' },
   assets: { name: 'Fixed assets', need: ['name', 'account', 'acquired', 'cost', 'depreciation', 'life_months'], use: 'name, account, acquired, cost, depreciation, life_months, location, serial' },
+  advance: { name: 'Paid in advance', need: ['description', 'account', 'end', 'amount'], use: 'description, party, account, end, amount (what is left at the closing date)' },
   contracts: { name: 'Contracts', need: ['title', 'supplier', 'start', 'end', 'annual_value'], use: 'title, supplier, start, end, notice_days, annual_value, auto_renews, licences_bought, licences_used' },
   history: { name: 'Past transactions', need: ['date', 'reference', 'account', 'amount'], use: 'date, reference, account, party, description, amount' },
 } as const;
@@ -44,12 +46,12 @@ export async function createProject(ctx: Ctx, p: { name: string; source: string;
   });
 }
 const project = (ctx: Ctx, id: string, lock = false) => one<Project>(ctx, `select * from migrations_in where org_id = $1 and id = $2${lock ? ' for update' : ''}`, [ctx.org.id, id]);
-const ALIAS: Record<string, string> = { account_code: 'code', nominal_code: 'code', nominal: 'code', account_name: 'name', invoice_number: 'reference', invoice_no: 'reference', ref: 'reference', invoice_date: 'date', due: 'due_date', outstanding: 'amount', balance_due: 'amount', order_number: 'order', po_number: 'order', order_no: 'order', qty_ordered: 'ordered', qty_received: 'received', qty_invoiced: 'invoiced', price: 'unit_price', start_date: 'start', end_date: 'end', accumulated_depreciation: 'depreciation', purchase_date: 'acquired', supplier_name: 'supplier', customer_name: 'customer', notice: 'notice_days', vat_no: 'vat_number', payment_terms: 'terms_days' };
+const ALIAS: Record<string, string> = { account_code: 'code', nominal_code: 'code', nominal: 'code', account_name: 'name', invoice_number: 'reference', invoice_no: 'reference', ref: 'reference', invoice_date: 'date', due: 'due_date', outstanding: 'amount', balance_due: 'amount', order_number: 'order', po_number: 'order', order_no: 'order', qty_ordered: 'ordered', qty_received: 'received', qty_invoiced: 'invoiced', price: 'unit_price', start_date: 'start', end_date: 'end', last_day: 'end', accumulated_depreciation: 'depreciation', purchase_date: 'acquired', supplier_name: 'supplier', customer_name: 'customer', notice: 'notice_days', vat_no: 'vat_number', payment_terms: 'terms_days' };
 
 const rowsOf = (csv: string): Row[] => parseCsv(csv).map((r) => { const out: Row = {}; for (const [k, v] of Object.entries(r)) { const to = ALIAS[k] ?? k; if (!(to in out) || !out[to]) out[to] = v; } return out; });
 const has = (kind: FileKind, cols: Row): boolean => FILES[kind].need.every((n) => n in cols) && (kind !== 'trial_balance' || 'balance' in cols || ('debit' in cols && 'credit' in cols));
 const OWED = '(unpaid|open|outstanding|aged|invoices?|items?)', HINTS: [RegExp, FileKind][] = [
-  [/\btrial|\btb\b|\bnominal/i, 'trial_balance'], [/histor|transactions?\b|archive|\bpast\b/i, 'history'], [/unclear|unpresent|not cleared|reconcil/i, 'uncleared'], [/\bassets?\b/i, 'assets'], [/contract|agreement/i, 'contracts'], [/\borders?\b/i, 'open_orders'],
+  [/\btrial|\btb\b|\bnominal/i, 'trial_balance'], [/\bprepa|\bin advance\b|\bdeferred\b/i, 'advance'], [/histor|transactions?\b|archive|\bpast\b/i, 'history'], [/unclear|unpresent|not cleared|reconcil/i, 'uncleared'], [/\bassets?\b/i, 'assets'], [/contract|agreement/i, 'contracts'], [/\borders?\b/i, 'open_orders'],
   [new RegExp(`${OWED}.*(supplier|creditor|payable|purchase)|(supplier|creditor|payable|purchase).*${OWED}|\\b${OWED} ap\\b`, 'i'), 'open_ap'], [new RegExp(`${OWED}.*(customer|debtor|receivable|sales)|(customer|debtor|receivable|sales).*${OWED}|\\b${OWED} ar\\b`, 'i'), 'open_ar'],
   [/supplier|creditor|vendor/i, 'suppliers'], [/customer|debtor|client/i, 'customers'],
 ];
@@ -104,7 +106,7 @@ const KNOWN: [RegExp, string][] = [
   [/\b(sales|output) (tax|vat)\b/i, '2200'], [/\b(purchase|input) (tax|vat)\b/i, '2201'], [/\bvat\b|\bvalue added/i, '2202'],
   [/\bemployer.*\b(ni|nic|n\.i|national insurance)\b|\b(ni|nic|national insurance)\b.*\bemployer/i, '6010'], [/\bpensions?\b/i, '6020'], [/\bpensions?\b/i, '2220'], [/\b(paye|p\.a\.y\.e|national insurance|nic)\b/i, '2210'], [/\bwages\b/i, '2230'], [/\bcorporation tax\b/i, '2240'], [/\bcorporation tax\b/i, '9000'],
   [/\bsavings?\b|\b(reserve|deposit) account\b/i, '1210'], [/\b(current|business) account\b|\bbank\b(?!.*(loan|charge|fee|interest))/i, '1200'], [/^(?!.*\bdirector).*\bloans?\b/i, '2300'],
-  [/\bretained|profit and loss (account|reserve)|\breserves?\b|\bbrought forward\b/i, '3100'], [/\bshares?\b/i, '3000'], [/\bsuspense\b/i, '2900'], [/\bprepay/i, '1150'], [/\baccruals?\b/i, '2120'], [/\bdeferred income/i, '2130'],
+  [/\bretained|profit and loss (account|reserve)|\breserves?\b|\bbrought forward\b/i, '3100'], [/\bshares?\b/i, '3000'], [/\bsuspense\b/i, '2900'], [/\bprepa(y|id)|\bpaid in advance\b/i, '1150'], [/\baccruals?\b/i, '2120'], [/\bdeferred (income|revenue)|\breceived in advance\b/i, '2130'],
   [/^(sales|turnover|revenue)\b/i, '4000'], [/\b(other|sundry|misc\w*) (income|revenue|sales)\b/i, '4900'], [/\binterest (received|receivable|income|earned)\b|\bbank interest\b/i, '4910'],
   [/^(purchases|materials?|cost of (goods|sales))\b/i, '5000'], [/\bsub-?contract/i, '5010'], [/\b(equipment|plant|tools?|machinery) hire\b/i, '5020'],
   [/^(?!.*\bdirect\b).*\b(wages|salar\w+|payroll|remuneration)\b/i, '6000'], [/\brecruit/i, '6030'], [/\btraining\b/i, '6040'], [/\bagency (staff|workers?|labour)\b/i, '6050'],
@@ -183,6 +185,7 @@ function read(f: Partial<Record<FileKind, { rows: Row[] }>>, cutover: Day) {
     orders: each('open_orders', (r, i, x): Order => { const tax = VAT[(r.vat_rate ?? '').replace(/%/g, '').trim().toUpperCase()]; if (!tax) x.bad.push(`Open purchase orders, row ${i + 2}: VAT rate "${r.vat_rate}" is not one NewBooks knows`); return { order: x.text(i, r, 'order'), date: x.date(i, r, 'date', cutover), supplier: x.text(i, r, 'supplier'), department: r.department ?? '', description: x.text(i, r, 'description'), ordered: x.num(i, r, 'ordered'), received: x.num(i, r, 'received'), invoiced: x.num(i, r, 'invoiced'), price: x.money(i, r, 'unit_price'), account: x.text(i, r, 'account'), tax: tax ?? 'S' }; }),
     uncleared: each('uncleared', (r, i, x) => ({ account: x.text(i, r, 'account'), date: x.date(i, r, 'date'), ref: x.text(i, r, 'reference'), amount: x.money(i, r, 'amount') })),
     assets: each('assets', (r, i, x) => ({ name: x.text(i, r, 'name'), account: x.text(i, r, 'account'), acquired: x.date(i, r, 'acquired'), cost: x.money(i, r, 'cost'), dep: Math.abs(x.money(i, r, 'depreciation', 0)), life: x.num(i, r, 'life_months'), location: r.location || null, serial: r.serial || null })),
+    advance: each('advance', (r, i, x) => ({ description: x.text(i, r, 'description'), party: r.party || r.supplier || r.customer || null, account: x.text(i, r, 'account'), end: x.date(i, r, 'end'), amount: x.money(i, r, 'amount') })),
     contracts: each('contracts', (r, i, x) => ({ title: x.text(i, r, 'title'), supplier: x.text(i, r, 'supplier'), start: x.date(i, r, 'start'), end: x.date(i, r, 'end'), notice: x.num(i, r, 'notice_days', 30), value: x.money(i, r, 'annual_value'), renews: /^(y|yes|true|1)$/i.test(r.auto_renews ?? ''), bought: r.licences_bought ? x.num(i, r, 'licences_bought') : null, used: r.licences_used ? x.num(i, r, 'licences_used') : null })),
     history: each('history', (r, i, x) => ({ date: x.date(i, r, 'date'), ref: x.text(i, r, 'reference'), account: x.text(i, r, 'account'), party: r.party || null, description: r.description || r.reference, amount: x.money(i, r, 'amount') })),
   };
@@ -237,6 +240,20 @@ export async function inspect(ctx: Ctx, m: Project, from?: Files): Promise<{ dat
     for (const a of d.assets) if (a.dep > a.cost || !(a.life > 0) || !(a.cost > 0)) bad.push(`${a.name}: check its cost, depreciation and life`);
     say('assets', 'The asset register agrees', bad, `${d.assets.length} assets agree to the ledger.`);
   } else if (mapped(capital)) out.push({ key: 'assets', title: 'The asset register agrees', state: 'note', detail: `The ledger has ${money(mapped(capital))} of fixed assets and no asset file, so NewBooks can't work out future depreciation.` });
+  const kinds = new Map((await accounts(ctx)).map((a) => [a.code, a.type])), typeFor = (code: string) => { const v = m.mapping[code] ?? code; return v.startsWith('new:') ? typeOf(v.slice(4) as FsLine) : kinds.get(v); };
+  if (d.advance.length) {
+    const bad: string[] = [];
+    for (const a of d.advance) {
+      if (!['expense', 'income'].includes(typeFor(a.account) ?? '')) bad.push(`${a.description}: ${a.account} isn't a cost or an income account`);
+      if (!(a.amount > 0)) bad.push(`${a.description}: what is left has to be more than nothing`);
+      if (a.end <= m.cutover) bad.push(`${a.description}: it ended on ${showDate(a.end)}, so nothing should be left`);
+    }
+    for (const [type, code, ledger] of [['expense', '1150', mapped(['1150'])], ['income', '2130', -mapped(['2130']) || 0]] as const) {
+      const listed = sum(d.advance.filter((a) => typeFor(a.account) === type), (a) => a.amount);
+      if (ledger !== listed) bad.push(`${code}: the trial balance has ${money(ledger)} and the ${type === 'expense' ? 'costs' : 'income'} in the file come to ${money(listed)}`);
+    }
+    say('advance', 'What is paid in advance agrees', bad, `${d.advance.length} amount${d.advance.length === 1 ? ' agrees' : 's agree'} to the ledger.`);
+  } else if (mapped(['1150']) || mapped(['2130'])) out.push({ key: 'advance', title: 'What is paid in advance agrees', state: 'note', detail: `The ledger has ${[mapped(['1150']) && `${money(mapped(['1150']))} of prepayments`, mapped(['2130']) && `${money(-mapped(['2130']))} of deferred income`].filter(Boolean).join(' and ')}, and no file of what it is for, so NewBooks can't share it over the months it covers.` });
   const banks = (await ctx.db.q<{ code: string }>('select a.code from bank_accounts b join accounts a on a.id = b.account_id where b.org_id = $1', [ctx.org.id])).map((a) => a.code);
   say('uncleared', 'Uncleared bank items use a bank account', d.uncleared.filter((u) => !banks.includes(m.mapping[u.account] ?? u.account)).map((u) => `${u.ref} is on ${u.account}`), 'They do.');
   say('contracts', 'Contract dates make sense', d.contracts.filter((c) => c.end <= c.start).map((c) => c.title), 'They do.');
@@ -321,6 +338,7 @@ async function load(ctx: Ctx, m: Project, d: Data): Promise<MigrationReport['loa
     const cost = m.mapping[a.account] ?? a.account;
     await ctx.db.q('insert into assets (org_id, number, name, serial, location, cost_account_id, dep_account_id, acquired, cost, life_months, accumulated) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)', [ctx.org.id, await nextNumber(ctx, 'asset'), a.name, a.serial, a.location, code.get(cost), code.get(String(Number(cost) + 1).padStart(4, '0')), a.acquired, a.cost, Math.round(a.life), a.dep]);
   }
+  await bringIn(ctx, m.cutover, m.source_system, d.advance.map((a) => ({ ...a, description: a.party && !suppliers.has(key(a.party)) && !customers.has(key(a.party)) ? `${a.description} (${a.party})` : a.description, accountId: target(a.account)!, supplierId: suppliers.get(key(a.party ?? '')) ?? null, customerId: customers.get(key(a.party ?? '')) ?? null })));
   for (const c of d.contracts) await ctx.db.q('insert into contracts (org_id, number, title, supplier_id, start_date, end_date, notice_days, auto_renews, annual_value, licences_bought, licences_used) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)', [ctx.org.id, await nextNumber(ctx, 'contract'), c.title, suppliers.get(key(c.supplier)), c.start, c.end, Math.round(c.notice), c.renews, c.value, c.bought, c.used]);
   for (let i = 0; i < d.history.length; i += 1000)
     await ctx.db.q('insert into archive_lines (org_id, migration_id, date, reference, account, party, description, amount) select $1, $2, * from unnest($3::date[], $4::text[], $5::text[], $6::text[], $7::text[], $8::bigint[])', [ctx.org.id, m.id, ...(['date', 'ref', 'account', 'party', 'description', 'amount'] as const).map((f) => d.history.slice(i, i + 1000).map((h) => h[f]))]);
@@ -329,7 +347,7 @@ async function load(ctx: Ctx, m: Project, d: Data): Promise<MigrationReport['loa
     { what: 'Accounts with a balance', count: d.tb.filter((t) => t.balance).length, value: null }, { what: 'Suppliers', count: d.suppliers.length, value: null }, { what: 'Customers', count: d.customers.length, value: null },
     { what: 'Unpaid supplier items', count: d.ap.length, value: sum(d.ap, value) }, { what: 'Unpaid customer items', count: d.ar.length, value: sum(d.ar, value) },
     { what: 'Open orders', count: orders.size, value: sum(d.orders, (o) => lineTotal(remaining(o).qty, o.price)) }, { what: 'Uncleared bank items', count: d.uncleared.length, value: late },
-    { what: 'Fixed assets', count: d.assets.length, value: sum(d.assets, (a) => a.cost - a.dep) }, { what: 'Contracts', count: d.contracts.length, value: sum(d.contracts, (c) => c.value) }, { what: 'Past transactions', count: d.history.length, value: null },
+    { what: 'Fixed assets', count: d.assets.length, value: sum(d.assets, (a) => a.cost - a.dep) }, { what: 'Paid in advance', count: d.advance.length, value: sum(d.advance, (a) => a.amount) }, { what: 'Contracts', count: d.contracts.length, value: sum(d.contracts, (c) => c.value) }, { what: 'Past transactions', count: d.history.length, value: null },
   ].filter((x) => x.count);
 }
 
@@ -448,12 +466,13 @@ export async function rehearsalBook(ctx: Ctx, id: string): Promise<{ name: strin
 /** A second organisation holding the same verified balances, to try NewBooks with real figures before moving. */
 export async function trialCopy(ctx: Ctx, id: string): Promise<string> {
   need(ctx, 'migration.run');
-  const { createOrganisation, ctxFor } = await import('../org');
+  const { OWNER_LIMIT, createOrganisation, ctxFor } = await import('../org');
   return inTx(ctx, async (c) => {
     const m = await project(c, id);
     if (!m.last_report?.passed || m.last_report.fingerprint !== (await fingerprint(c, m))) throw new UserError('Pass a rehearsal first. The trial then uses the same figures.');
-    const org = await createOrganisation(c.db, { name: `${c.org.name} trial`, sector: c.org.sector, yearStartMonth: c.org.year_start_month, vatNumber: c.org.vat_number, companyNumber: c.org.company_number, modules: c.org.modules as any, settings: { ...c.org.settings, trial: true } }, c.today);
-    await c.db.q('insert into memberships (org_id, user_id, role, approval_limit) values ($1,$2,$3,$4)', [org.id, c.userId, c.role, c.approvalLimit]);
+    const org = await createOrganisation(c.db, { name: `${c.org.name} trial`, sector: c.org.sector, yearStartMonth: c.org.year_start_month, vatNumber: c.org.vat_number, companyNumber: c.org.company_number, modules: c.org.modules as any, settings: { ...c.org.settings, trial: true, alone: true } }, c.today);
+    // It is theirs to try everything in, whatever their job is, and nobody else is there to approve anything.
+    await c.db.q("insert into memberships (org_id, user_id, role, approval_limit) values ($1,$2,'finance_director',$3)", [org.id, c.userId, OWNER_LIMIT]);
     const t = (await ctxFor(c.db, org.id, c.userId!, c.today))!;
     const [p] = await c.db.q("insert into migrations_in (org_id, name, source_system, cutover, mapping, created_by) values ($1,$2,$3,$4,$5,$6) returning id", [org.id, m.name, m.source_system, m.cutover, JSON.stringify(m.mapping), c.userId]);
     await c.db.q('insert into migration_files (org_id, migration_id, kind, filename, rows) select $1, $2, kind, filename, rows from migration_files where org_id = $3 and migration_id = $4', [org.id, p.id, c.org.id, id]);

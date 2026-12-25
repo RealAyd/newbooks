@@ -25,7 +25,7 @@ export async function journal(f: FormData): Promise<Said> {
     }
     const date = v.day('date', 'The date');
     const j = await submitJournal(c, { date, description: v.text('description'), lines, autoReverseOn: v.yes('reverse') ? addMonths(startOfMonth(date), 1) : null });
-    return { go: `/ledger/journals/${j.id}`, said: `${j.number} sent for approval. It counts once someone else approves it.` };
+    return { go: `/ledger/journals/${j.id}`, said: `${j.number} sent for approval. It counts once it has been approved.` };
   });
 }
 export async function decideOne(f: FormData): Promise<Said> { return act(f, async (c, v) => { const yes = v.text('do') === 'approve'; await decideJournal(c, v.id(), yes, v.text('comment')); return yes ? 'Approved and posted.' : 'Declined. The person who prepared it can see why.'; }); }

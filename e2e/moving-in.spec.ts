@@ -3,7 +3,7 @@ import { said } from './people';
 
 // A new organisation moves in with the files in samples/, matching the accounts NewBooks didn't recognise, and carries straight on with its work.
 test.describe.configure({ mode: 'serial' });
-const all = ['trial-balance', 'suppliers', 'customers', 'unpaid-supplier-invoices', 'unpaid-customer-invoices', 'open-orders', 'uncleared-bank-items', 'equipment', 'contracts', 'past-transactions'].map((n) => `samples/move/${n}.csv`);
+const all = ['trial-balance', 'suppliers', 'customers', 'unpaid-supplier-invoices', 'unpaid-customer-invoices', 'open-orders', 'uncleared-bank-items', 'equipment', 'paid-in-advance', 'contracts', 'past-transactions'].map((n) => `samples/move/${n}.csv`);
 let page: Page, move = '';
 test.beforeAll(async ({ browser }) => { page = await (await browser.newContext()).newPage(); });
 const home = (name: string) => page.getByLabel(new RegExp(`^Where \\d+ ${name} goes$`));

@@ -1,6 +1,8 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { accept, decide, dispute, recode, reject } from '../do';
+import { share } from '../../advance/do';
+import { Covers, ShareOut } from '@/components/advance';
 import { Field, Form, Open, Send } from '@/components/form';
 import { Options } from '@/components/lines';
 import { Papers } from '@/components/papers';
@@ -9,6 +11,7 @@ import { Checks, History, Slips } from '@/components/trail';
 import { Facts, Go, Head, Mark, Note, Sect, Status, Tone } from '@/components/ui';
 import { allowed } from '@/server/context';
 import { accountsFor, departmentList, fundList } from '@/server/choices';
+import { coversFor } from '@/server/domain/advance';
 import { canApprove, explain, mayOpenInvoice } from '@/server/domain/payables';
 import { TAX, TaxCode, reclaims } from '@/server/domain/tax-codes';
 import { trail } from '@/server/domain/trail';
@@ -23,9 +26,9 @@ export default async function Invoice({ params }: { params: Promise<{ id: string
   const [i] = await c.db.q('select i.*, s.name as supplier, o.number as po, d.name as department, x.supplier_ref as credits, j.number as journal, w.name as override_name from ap_invoices i join suppliers s on s.id = i.supplier_id left join purchase_orders o on o.id = i.po_id left join departments d on d.id = i.department_id left join ap_invoices x on x.id = i.credits_invoice_id left join journals j on j.id = i.journal_id left join users w on w.id = i.override_by where i.org_id = $1 and i.id = $2', [c.org.id, id]);
   if (!i || !(await mayOpenInvoice(c, id))) notFound();
   const finance = allowed(c, 'ap.view'), process = allowed(c, 'ap.process'), open = ['captured', 'on_hold', 'approval'].includes(i.status), credit = i.kind === 'credit_note';
-  const [lines, t, e, can] = await Promise.all([
+  const [lines, t, e, can, covers] = await Promise.all([
     c.db.q('select l.*, a.code, a.name as account, a.vat_blocked, d.name as department, f.name as fund from ap_invoice_lines l join accounts a on a.id = l.account_id left join departments d on d.id = l.department_id left join funds f on f.id = l.fund_id where l.org_id = $1 and l.invoice_id = $2 order by l.line_no', [c.org.id, id]),
-    trail(c, 'ap_invoice', id), explain(c, id), canApprove(c, id)]);
+    trail(c, 'ap_invoice', id), explain(c, id), canApprove(c, id), credit ? [] : coversFor(c, 'bill', id)]);
   const free = open && (process || can.ok) ? lines.filter((l) => !l.po_line_id) : [], [accounts, departments, funds] = free.length ? await Promise.all([accountsFor(c, 'buying'), departmentList(c), fundList(c)]) : [[], [], []];
   const extra = lines.filter((l) => l.match_status === 'no_line'), settle = i.status === 'on_hold' && !i.disputed && allowed(c, 'ap.override') && lines.every((l) => ['matched', 'price', 'no_line'].includes(l.match_status)) && lines.some((l) => l.match_status !== 'matched');
   const posted = ['posted', 'paid'].includes(i.status), kept = sum(lines, (l) => (posted ? l.cost_vat : l.vat_blocked || !reclaims(c.org, i.invoice_date) ? l.vat : 0));
@@ -42,10 +45,11 @@ export default async function Invoice({ params }: { params: Promise<{ id: string
           {extra.map((l) => <div key={l.id}><input type="hidden" name="extra" value={l.id} /><Field label={`Account for ${l.description}, ${money(l.net)}`}><select name={`account:${l.id}`} defaultValue={l.account_id}><Options list={accounts} none="Choose" /></select></Field></div>)}
           <Field label="Reason"><input name="reason" required maxLength={400} /></Field><div className="buttons"><Send>Accept and post</Send></div></Form></Sect>}
         <Sect title="What was billed"><Table caption="Invoice lines" rows={lines} total={{ description: 'Total', net: money(i.net, { symbol: false }), vat: money(i.vat, { symbol: false }) }}
-          cols={[{ key: 'description', label: 'Item', wide: true, cell: (l) => <>{l.description}<span className="sub">{[`${l.code} ${l.account}`, l.department, l.fund].filter(Boolean).join(', ')}</span>{MATCH[l.match_status] && <span className={`status ${MATCH[l.match_status][0]}`}><Mark tone={MATCH[l.match_status][0]} />{l.match_note || MATCH[l.match_status][1]}</span>}</> }, { key: 'qty', label: 'Quantity', kind: 'qty' }, { key: 'unit_price', label: 'Price each', kind: 'money' }, { key: 'net', label: 'Before VAT', kind: 'money' }, { key: 'vat', label: 'VAT', kind: 'money', cell: (l) => <>{money(l.vat, { symbol: false })}<span className="sub">{TAX[l.tax_code as TaxCode].label}</span></> }]} />
+          cols={[{ key: 'description', label: 'Item', wide: true, cell: (l) => <>{l.description}<span className="sub">{[`${l.code} ${l.account}`, l.department, l.fund].filter(Boolean).join(', ')}</span><Covers line={covers.find((x) => x.id === l.id)} link={allowed(c, 'ledger.view')} />{MATCH[l.match_status] && <span className={`status ${MATCH[l.match_status][0]}`}><Mark tone={MATCH[l.match_status][0]} />{l.match_note || MATCH[l.match_status][1]}</span>}</> }, { key: 'qty', label: 'Quantity', kind: 'qty' }, { key: 'unit_price', label: 'Price each', kind: 'money' }, { key: 'net', label: 'Before VAT', kind: 'money' }, { key: 'vat', label: 'VAT', kind: 'money', cell: (l) => <>{money(l.vat, { symbol: false })}<span className="sub">{TAX[l.tax_code as TaxCode].label}</span></> }]} />
           {kept > 0 && <p className="more">{`${kept === i.vat ? 'The VAT' : `${money(kept)} of the VAT`} can't be reclaimed, so it ${posted ? 'is' : 'will be'} part of the cost.`}</p>}
           <div className="buttons">
             {free.length > 0 && <Open label="Change the coding"><Form act={recode}><input type="hidden" name="id" value={id} />{free.map((l) => <fieldset className="row" key={l.id}><legend>{l.description}</legend><input type="hidden" name="line" value={l.id} /><Field label="Account"><select name={`account:${l.id}`} defaultValue={l.account_id}><Options list={accounts} /></select></Field><Field label="Department"><select name={`department:${l.id}`} defaultValue={l.department_id ?? ''}><Options list={departments} none="None" /></select></Field>{funds.length > 0 && <Field label="Fund"><select name={`fund:${l.id}`} defaultValue={l.fund_id ?? ''}><Options list={funds} none="No fund" /></select></Field>}</fieldset>)}<div className="buttons"><Send>Save the coding</Send></div></Form></Open>}
+            {allowed(c, 'journal.draft') && <ShareOut lines={covers} act={share} />}
             {process && !['paid', 'rejected'].includes(i.status) && (i.disputed ? <Form act={dispute} className="plain-form"><input type="hidden" name="id" value={id} /><input type="hidden" name="on" value="no" /><Send kind="plain">The dispute is settled</Send></Form> : <Open label="Dispute it"><Form act={dispute}><input type="hidden" name="id" value={id} /><input type="hidden" name="on" value="yes" /><Field label="What is wrong"><input name="reason" required maxLength={400} /></Field><div className="buttons"><Send>Mark as in dispute</Send></div></Form></Open>)}
             {process && !credit && i.status !== 'rejected' && <Go plain href={`/payables/add?kind=credit_note&supplier=${i.supplier_id}&credits=${encodeURIComponent(i.supplier_ref)}`}>Enter a credit note</Go>}
             {process && open && !can.ok && <Open label="Reject" kind="stop"><Form act={reject}><input type="hidden" name="id" value={id} /><Field label="Why"><input name="reason" required maxLength={400} /></Field><div className="buttons"><Send kind="stop">Reject the invoice</Send></div></Form></Open>}

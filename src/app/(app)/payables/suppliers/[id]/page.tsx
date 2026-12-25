@@ -7,7 +7,7 @@ import { History } from '@/components/trail';
 import { Facts, Go, Note, Page, Sect, Status, Tell } from '@/components/ui';
 import { allowed, hasModule } from '@/server/context';
 import { accountsFor } from '@/server/choices';
-import { one } from '@/server/core';
+import { one, second } from '@/server/core';
 import { eventsFor } from '@/server/domain/trail';
 import { found, idOf, screen } from '@/server/session';
 import { showDate } from '@/lib/dates';
@@ -23,13 +23,14 @@ export default async function Supplier({ params }: { params: Promise<{ id: strin
     hasModule(c.org, 'contracts') && allowed(c, 'contracts.view') ? c.db.q('select id, title, end_date, annual_value from contracts where org_id = $1 and supplier_id = $2 order by end_date', [c.org.id, id]) : [],
     allowed(c, 'messages.manage') ? c.db.q("select id, subject, direction, status, on_date from messages where org_id = $1 and supplier_id = $2 and kind in ('enquiry','enquiry_reply','other') order by created_at desc limit 6", [c.org.id, id]) : [],
     eventsFor(c, [id]), process ? accountsFor(c, 'buying') : []]);
-  const usual = accounts.find((a) => a.id === s.default_account_id), entered = [...events].reverse().find((e) => e.action === 'bank_changed'), mine = entered?.actor_name === c.userName;
+  const usual = accounts.find((a) => a.id === s.default_account_id), entered = [...events].reverse().find((e) => e.action === 'bank_changed'), may = s.bank_account && !s.bank_verified && check && (await second(c, 'suppliers.bank', entered?.user_id, 'You entered these bank details, so someone else needs to check them.'));
   return <Page title={s.name} back={{ href: '/payables/suppliers', label: 'Suppliers' }} lead={t.owed ? `You owe ${money(t.owed)}${t.late ? `, of which ${money(t.late)} is past due` : ', none of it past due'}.` : 'Nothing is owed at the moment.'} actions={process && <Go plain href={`/payables/add?supplier=${id}`}>Enter an invoice</Go>}>
-    {s.bank_account && !s.bank_verified && <Note tone="hold"><p>Payments to this supplier are stopped until someone other than the person who entered the bank details has checked them.</p></Note>}
+    {s.bank_account && !s.bank_verified && <Note tone="hold"><p>Payments to this supplier are stopped until {may && may.both ? 'the bank details have been checked with them' : 'someone other than the person who entered the bank details has checked them'}.</p></Note>}
     <div className="main-side sect">
       <div>
-        {s.bank_account && !s.bank_verified && check && (mine ? <Note>You entered these bank details, so someone else needs to check them.</Note> : <Sect title="Check the bank details" lead={`Sort code ${s.bank_sort_code.replace(/(\d\d)(?=\d)/g, '$1-')}, account ${s.bank_account}, entered by ${entered?.actor_name ?? 'the previous system'}. Ring the supplier and ask them to read theirs out before you compare.`}>
-          <Form act={verify}><input type="hidden" name="id" value={id} /><label className="tick"><input type="checkbox" name="called" /><span>I called on a number we already held, not one from the message that asked for the change.</span></label><Field label="Who you spoke to, and the number you called"><input name="how" required maxLength={300} /></Field><div className="buttons"><Send>They match. Allow payments</Send></div></Form></Sect>)}
+        {may && may.why && <Note>{may.why}</Note>}
+        {may && may.ok && <Sect title="Check the bank details" lead={`Sort code ${s.bank_sort_code.replace(/(\d\d)(?=\d)/g, '$1-')}, account ${s.bank_account}, entered by ${entered?.actor_name ?? 'the previous system'}. Ring the supplier and ask them to read theirs out before you compare.`}>
+          <Form act={verify}><input type="hidden" name="id" value={id} /><label className="tick"><input type="checkbox" name="called" /><span>I called on a number we already held, not one from the message that asked for the change.</span></label><Field label="Who you spoke to, and the number you called"><input name="how" required maxLength={300} /></Field><div className="buttons"><Send>They match. Allow payments</Send></div></Form></Sect>}
         <Sect title="Invoices" aside={t.n > 15 && <Link href={`/payables?view=all&q=${encodeURIComponent(s.name)}`}>{`All ${t.n}`}</Link>}><Table caption="Invoices" rows={invoices} href={(i) => `/payables/${i.id}`} empty="No invoices yet." cols={[{ key: 'supplier_ref', label: 'Their number', cell: (i) => <>{i.supplier_ref}{i.kind === 'credit_note' && ' (credit note)'}</> }, { key: 'invoice_date', label: 'Date', kind: 'date' }, { key: 'due_date', label: 'Due', kind: 'date' }, { key: 'gross', label: 'Total', kind: 'money' }, { key: 'status', label: 'Status', cell: (i) => <Status of="ap_invoice" is={i.disputed && i.status !== 'paid' ? 'on_hold' : i.status}>{i.disputed && i.status !== 'paid' ? 'In dispute' : undefined}</Status> }]} /></Sect>
         {orders.length > 0 && allowed(c, 'purchasing.view') && <Sect title="Orders"><Table caption="Orders" rows={orders} href={(o) => `/purchasing/orders/${o.id}`} cols={[{ key: 'number', label: 'Order' }, { key: 'date', label: 'Date', kind: 'date' }, { key: 'title', label: 'For', wide: true }, { key: 'status', label: 'Status', cell: (o) => <Status of="po" is={o.status} /> }]} /></Sect>}
         {process && <Sect title="Change their details"><Open label="Edit this supplier"><SupplierForm accounts={accounts} start={{ id, name: s.name, email: s.email, address: s.address, vat: s.vat_number, terms: s.terms_days, sort: s.bank_sort_code, account: s.bank_account, usual: s.default_account_id }} /></Open></Sect>}
