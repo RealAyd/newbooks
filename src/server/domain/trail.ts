@@ -133,7 +133,7 @@ async function saleTrail(ctx: Ctx, id: string): Promise<Trail> {
     slips.push({ stage: 'journal', state: 'done', title: 'Written off', number: w.number, date: w.date, amount: w.amount, who: w.name, href: `/ledger/journals/${w.journal}`, entity: { type: 'journal', id: w.journal }, docs: [], journal: await journalOf(ctx, w.journal), lines: [w.description.replace(/^Written off: \S+\.\s*/, '')] });
   }
   const left = i.gross - i.paid;
-  if (left && i.kind === 'invoice') slips.push({ stage: 'payment', state: i.due_date < ctx.today ? 'held' : 'waiting', title: 'Money received', number: null, date: i.due_date, amount: left, who: i.customer, href: null, entity: null, docs: [], journal: null, lines: [i.disputed ? 'Waiting until the dispute is settled.' : i.due_date < ctx.today ? `Overdue. ${i.chase_stage ? `Reminder ${i.chase_stage} sent.` : 'Not chased yet.'}` : `Due ${showDate(i.due_date)}`] });
+  if (left && i.kind === 'invoice') slips.push({ stage: 'payment', state: i.due_date < ctx.today ? 'held' : 'waiting', title: 'Money received', number: null, date: i.due_date, amount: left, who: i.customer, href: null, entity: null, docs: [], journal: null, lines: [i.disputed ? 'Waiting until the dispute is settled.' : i.due_date < ctx.today ? `Overdue. ${i.last_chased ? `Last chased on ${showDate(i.last_chased)}.` : 'Not chased yet.'}` : `Due ${showDate(i.due_date)}`] });
   return finish(ctx, `Invoice ${i.number}`, i.customer, slips, evidence, related);
 }
 

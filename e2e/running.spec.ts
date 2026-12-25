@@ -109,12 +109,29 @@ test.describe('a new organisation', () => {
     await owner.getByRole('link', { name: 'New invoice' }).click(); const line = owner.locator('fieldset.line').first(), day = await owner.getByLabel('Date', { exact: true }).inputValue();
     expect(await line.locator('select').first().locator('option').allInnerTexts()).toEqual(['No VAT', 'Exempt']);
     await line.getByLabel('What it is').fill('Wedding cakes'); await line.getByLabel('Price each').fill('90,500'); await line.getByLabel('Account').selectOption({ label: '4000 Sales' }); await expect(owner.locator('.sums')).toHaveText('Total £90,500.00');
-    await owner.getByRole('button', { name: 'Send the invoice' }).click(); await said(owner, 'posted and sent');
+    await owner.getByRole('button', { name: 'Send the invoice' }).click(); await said(owner, 'posted, but not sent. Email isn\'t connected.');
     await owner.goto('/tax/vat'); await expect(owner.getByRole('row', { name: /Over the limit by/ })).toContainText('£500.00'); await expect(owner.getByRole('button', { name: 'We don\'t have to register' })).toBeVisible();
     await owner.getByRole('link', { name: 'Add your VAT number' }).click(); await owner.getByLabel('VAT number').fill('GB 900 0500 50'); await owner.getByRole('button', { name: 'Save details' }).click(); await expect(owner.locator('.note.bad')).toContainText('Enter the day your VAT registration began');
     await owner.getByLabel('Registered from').fill(day); await owner.getByRole('button', { name: 'Save details' }).click(); await said(owner, 'Details saved');
     await owner.goto('/receivables/new'); await expect(owner.locator('fieldset.line').first().locator('select').first()).toHaveValue('S');
     await owner.goto('/tax/vat'); await expect(owner.getByRole('heading', { level: 1 })).toHaveText('VAT return'); await expect(owner.locator('main')).toContainText('1 sales invoice dated from'); await expect(owner.locator('main')).toContainText('credit it and send it again');
+  });
+  test('never says it sent something when there is no email, and keeps to what somebody says they sent', async () => {
+    await owner.goto('/receivables'); await owner.getByRole('link', { name: /^All/ }).click(); await owner.getByRole('link', { name: /^INV-/ }).first().click();
+    await expect(owner.locator('.doc-head .status')).toHaveText('Waiting to be paid'); await expect(owner.locator('.note.hold')).toContainText('This invoice hasn\'t been sent to the customer. Email isn\'t connected. Download it and send it yourself.');
+    await owner.goto('/messages'); await expect(owner.locator('.note.hold')).toContainText('Email isn\'t connected, so 1 invoice hasn\'t been sent.');
+    await owner.getByRole('link', { name: /^Invoice INV-/ }).click(); await expect(owner.locator('.note.hold')).toContainText('Copy it and send it yourself'); await expect(owner.getByRole('button', { name: 'Send it now' })).toHaveCount(0);
+    const paper = owner.getByRole('link', { name: 'The invoice', exact: true }), file = await owner.request.get(await paper.getAttribute('href') as string); expect(file.headers()['content-type']).toBe('application/pdf');
+    await owner.getByRole('button', { name: 'I\'ve sent it myself' }).click(); await said(owner, 'Marked as sent by you.'); await expect(owner.locator('.note.hold')).toHaveCount(0);
+    await owner.goto('/messages'); await expect(owner.locator('.note.hold')).toHaveCount(0);
+  });
+  test('lists who to chase when it can\'t remind them, and counts what was said', async () => {
+    await owner.goto('/receivables/customers/new'); await owner.getByLabel('Name', { exact: true }).fill('Village Hall Trust'); await owner.getByRole('button', { name: 'Add the customer' }).click(); await said(owner, 'Customer added.'); const theirs = owner.url();
+    await owner.getByRole('link', { name: 'New invoice' }).click(); const line = owner.locator('fieldset.line').first(), day = await owner.getByLabel('Date', { exact: true }).inputValue(), ago = (n: number) => new Date(Date.parse(day) - n * 86_400_000).toISOString().slice(0, 10);
+    await owner.getByLabel('Date', { exact: true }).fill(ago(20)); await owner.locator('[name=due]').fill(ago(10)); await line.getByLabel('What it is').fill('Bread for the fair'); await line.getByLabel('Price each').fill('40'); await line.locator('select').first().selectOption({ label: 'Outside VAT' }); await line.getByLabel('Account').selectOption({ label: '4000 Sales' });
+    await owner.getByRole('button', { name: 'Send the invoice' }).click(); await said(owner, 'posted, but not sent.'); await expect(owner.locator('main')).toContainText('10 days late. Not chased yet. Email isn\'t connected, so NewBooks can\'t remind them.');
+    await owner.goto(theirs); await owner.getByRole('button', { name: 'Record that you chased them' }).click(); await owner.getByLabel('How, and what they said').fill('Rang the secretary, who will pay on Friday'); await owner.getByRole('button', { name: 'Save', exact: true }).click(); await said(owner, 'Recorded against everything they owe that is late.');
+    await expect(owner.locator('.history')).toContainText('Rang the secretary, who will pay on Friday.'); await owner.getByRole('link', { name: /^INV-/ }).first().click(); await expect(owner.locator('main')).toContainText('Last chased on');
   });
   test('says who to ask when a password is forgotten and email isn\'t set up', async ({ page }) => { await page.goto('/login'); await page.getByRole('link', { name: 'I\'ve forgotten my password' }).click(); await expect(page.getByRole('heading', { level: 1 })).toHaveText('Get back in'); await expect(page.locator('main')).toContainText('Ask whoever manages settings'); });
 });

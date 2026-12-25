@@ -14,7 +14,7 @@ import { Result, Row, col, make } from './types';
 import { explainResult, lastMonth, reasonsTable } from './variance';
 import { addDays, daysBetween, showDate, showDay, showMon } from '@/lib/dates';
 import { money, sum } from '@/lib/money';
-import { full } from '@/lib/words';
+import { full, listed } from '@/lib/words';
 
 export interface Point { /** The subject, shown in bold before the sentence. */ lead?: string; text: string; href?: string; tone?: 'good' | 'bad' }
 /** Drawn by the screen and by PowerPoint from the same numbers, in pence. */
@@ -25,7 +25,6 @@ export interface Figure { label: string; value: number; says: string; tone: 'goo
 export interface Pack { period: Period; name: string; organisation: string; draft: string | null; latest: boolean; figures: Figure[]; sections: Section[] }
 
 const whole = (p: number) => money(p, { round: true });
-const list = (xs: string[]) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}`);
 const than = (v: number, more: string, less: string) => (v === 0 ? 'the same as' : `${whole(Math.abs(v))} ${v > 0 ? more : less}`);
 
 /** Finished months with anything in them, newest first. */
@@ -70,8 +69,8 @@ async function build(ctx: Ctx, periodId?: string): Promise<Pack> {
 
   const summary: Point[] = [
     { text: `The year so far shows ${business ? 'an' : 'a'} ${resultWords(ctx, year, true)}, ${yearGap === 0 ? 'in line with' : `${whole(Math.abs(yearGap))} ${yearGap > 0 ? 'better' : 'worse'} than`} budget.`, href: `/reports/profit-and-loss?from=${y.start}&to=${to}`, tone: yearGap < 0 ? 'bad' : yearGap > 0 ? 'good' : undefined },
-    ...(worse.length ? [{ text: `What cost most against budget: ${list(worse.map(spoken))}.`, href: '#reasons', tone: 'bad' as const }] : []),
-    ...(better.length ? [{ text: `What helped: ${list(better.map(spoken))}.`, href: '#reasons', tone: 'good' as const }] : []),
+    ...(worse.length ? [{ text: `What cost most against budget: ${listed(worse.map(spoken))}.`, href: '#reasons', tone: 'bad' as const }] : []),
+    ...(better.length ? [{ text: `What helped: ${listed(better.map(spoken))}.`, href: '#reasons', tone: 'good' as const }] : []),
     { text: `There was ${whole(cash)} in the bank at the end of the month, ${than(moved, 'more than', 'less than')} a month earlier.`, href: `/reports/cash-movement?${range}` },
     ...(ahead ? [{ text: `Counting only what is already known, cash is lowest at ${whole(ahead.lowest.amount)} in the week of ${showDay(ahead.lowest.week)}.`, href: '/banking/forecast', tone: ahead.lowest.amount < 0 ? 'bad' as const : undefined }] : []),
     ...(late(sales) ? [{ text: `Customers were late with ${whole(late(sales))}${late(sales, 60) ? `, and ${whole(late(sales, 60))} of that is more than 60 days late` : ''}.`, href: `/reports/aged-debtors?at=${to}`, tone: late(sales, 60) ? 'bad' as const : undefined }] : []),
@@ -102,7 +101,7 @@ async function build(ctx: Ctx, periodId?: string): Promise<Pack> {
   });
 
   sections.push({
-    id: 'reasons', title: 'Why the result differs from budget', headline: why.causes.length ? `${capital(list(why.causes.slice(0, 2).map((c) => c.account.name.replace(/^([A-Z])(?![A-Z])/, (l) => l.toLowerCase()))))} explain most of the difference` : 'Nothing differed from budget',
+    id: 'reasons', title: 'Why the result differs from budget', headline: why.causes.length ? `${capital(listed(why.causes.slice(0, 2).map((c) => c.account.name.replace(/^([A-Z])(?![A-Z])/, (l) => l.toLowerCase()))))} explain most of the difference` : 'Nothing differed from budget',
     points: why.causes.slice(0, 4).flatMap((c): Point[] => { const r = c.reasons.find((x) => x.links.length) ?? c.reasons[0]; return r ? [{ lead: c.account.name, text: `${r.text}.`, href: r.links[0]?.href ?? `/ledger/accounts/${c.account.id}?${range}`, tone: c.effect < 0 ? 'bad' : 'good' }] : []; }),
     chart: why.causes.length ? { kind: 'bars', title: `Effect on the result, ${period.name}`, signed: true, labels: [...why.causes.map((c) => c.account.name), ...(why.rest.effect ? [`${why.rest.count} other accounts`] : [])], series: [{ name: 'Effect on the result', values: [...why.causes.map((c) => c.effect), ...(why.rest.effect ? [why.rest.effect] : [])] }] } : undefined,
     table: reasonsTable(why, from, to),

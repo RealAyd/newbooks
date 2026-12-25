@@ -1,5 +1,7 @@
 /** Ends a sentence that a person typed without a full stop, so the next one can follow it. */
 export const full = (s: string): string => { const t = s.trim(); return !t || /[.!?]["')]?$/.test(t) ? t : `${t}.`; };
+/** "a, b and c" */
+export const listed = (xs: string[]): string => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}`);
 /** Capitalises the first letter and leaves the rest alone. */
 export const upper = (s: string): string => (s ? s[0].toUpperCase() + s.slice(1) : s);
 

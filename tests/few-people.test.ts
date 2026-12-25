@@ -113,18 +113,18 @@ describe('one person running everything', () => {
     expect(byOnePerson(me.org)).toBe(true);
     sup = await saveSupplier(me, { name: 'Paper Mill Ltd', email: 'a@mill.example', vatNumber: '', termsDays: 0, sortCode: '20-00-00', accountNumber: '12345678' });
     await verifyBank(me, sup, 'Called the number on their website');
-    expect(await said(sup)).toBe('Bank details for Paper Mill Ltd verified by the person who prepared it, because nobody else can approve it: Called the number on their website');
+    expect(await said(sup)).toBe('Bank details for Paper Mill Ltd verified by the person who entered these bank details, because nobody else can check them: Called the number on their website');
     const i = await captureInvoice(me, { supplierId: sup, supplierRef: 'PM-1', invoiceDate: T, departmentId: dept, lines: [{ ...L('Paper', 2, 5_000), accountId: await acc('7040') }] }); bill = i.id;
     expect(i.status).toBe('approval'); expect(await rolesOf(me)).toContain('finance_manager');
-    expect(await canApprove(me, bill)).toEqual({ ok: true, both: true, why: 'You prepared this yourself. Nobody else here can approve it, so it is recorded that you did both.' });
-    await decideInvoice(me, bill, true); expect(await said(bill)).toMatch(/approved for payment by the person who prepared it, because nobody else can approve it$/);
+    expect(await canApprove(me, bill)).toEqual({ ok: true, both: true, why: 'You entered this invoice. Nobody else here can approve it, so it is recorded that you did both.' });
+    await decideInvoice(me, bill, true); expect(await said(bill)).toMatch(/approved for payment by the person who entered this invoice, because nobody else can approve it$/);
     const p = await proposeRun(me, T, w.bank); run = p.id;
     await approveRun(me, run); await releaseRun(me, run); expect((await db.q('select status, one_person from payment_runs where id = $1', [run]))[0]).toEqual({ status: 'released', one_person: true });
     expect(await invariants(w)).toEqual({ ok: true, why: [] });
   });
   it('lets them order something, enter a journal and approve a budget', async () => {
     const r = await createRequisition(me, { title: 'Desk', departmentId: dept, supplierId: sup, lines: [{ ...L('Desk', 1, 20_000), accountId: await acc('7100') }] });
-    expect(await canDecide(me, r.id)).toMatchObject({ ok: true, why: expect.stringMatching(/You prepared this yourself/) });
+    expect(await canDecide(me, r.id)).toMatchObject({ ok: true, why: 'You raised this request. Nobody else here can approve it, so it is recorded that you did both.' });
     const o = await decideRequisition(me, r.id, true); expect(o.poNumber).toBe('PO-00001');
     await recordReceipt(me, o.poId!, [{ poLineId: (await db.q('select id from po_lines where po_id = $1', [o.poId]))[0].id, qty: 1 }]);
     const j = await submitJournal(me, { date: T, description: 'Money put in', lines: [{ accountId: await acc('1200'), debit: 100_000 }, { accountId: await acc('3000'), credit: 100_000 }] });

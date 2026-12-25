@@ -76,7 +76,7 @@ export async function runNow(f: FormData): Promise<Said> {
     const { need } = await import('@/server/context'), { sweep } = await import('@/server/domain/automation');
     need(ctx, 'messages.manage');
     const s = await sweep(ctx), many = (n: number, one: string, more: string) => (n ? `${n} ${n === 1 ? one : more}` : '');
-    const did = [many(s.reminders, 'reminder', 'reminders'), many(s.escalations, 'escalation', 'escalations'), many(s.chased, 'invoice chased', 'invoices chased'), many(s.notices, 'contract notice', 'contract notices'), many(s.matched, 'bank line matched', 'bank lines matched'), many(s.sent, 'message sent', 'messages sent')].filter(Boolean);
+    const did = [many(s.reminders, 'reminder', 'reminders'), many(s.escalations, 'escalation', 'escalations'), many(s.chased, 'customer reminded', 'customers reminded'), many(s.notices, 'contract notice', 'contract notices'), many(s.matched, 'bank line matched', 'bank lines matched'), many(s.sent, 'message sent', 'messages sent')].filter(Boolean);
     return did.length ? `Done: ${did.join(', ')}.` : 'Everything was already up to date.';
   });
 }

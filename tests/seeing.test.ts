@@ -70,7 +70,7 @@ describe('who can see and change what', () => {
     await expect(payList(w.as('assistant'), run.id)).rejects.toThrow(/bank details changed/);
     await expect(releaseRun(w.as('assistant'), run.id)).rejects.toThrow(/bank details changed/);
     await verifyBank(w.as('manager'), w.supplier.clean, 'Rang the number on their first invoice');
-    expect(await releaseRun(w.as('assistant'), run.id)).toEqual({ payments: 1, total: 34_800 });
+    expect(await releaseRun(w.as('assistant'), run.id)).toEqual({ payments: [expect.any(String)], total: 34_800 });
     // Afterwards the list still shows where the money went, whatever happens to the supplier's record.
     await saveSupplier(w.as('assistant'), { ...s, accountNumber: '99990000' }, w.supplier.clean);
     expect((await payList(w.as('assistant'), run.id)).lines.map((l) => l.account)).toEqual(['87654321']);

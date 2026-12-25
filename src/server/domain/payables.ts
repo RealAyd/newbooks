@@ -1,5 +1,5 @@
 import { Ctx, UserError, asSystem, inTx, need, allowed, byOnePerson } from '../context';
-import { audit, automated, finishTasks, maybe, nextNumber, one, raiseTask, remind, second, sendMessage, signOff, whose } from '../core';
+import { audit, automated, finishTasks, maybe, nextNumber, one, raiseTask, readdress, remind, second, sendMessage, signOff, unsend, whose } from '../core';
 import { control, post, postingDate, reverse, withdrawAccruals, Line } from './ledger';
 import { afterCredit } from './advance';
 import { VAT_BACK, VAT_KEPT, similarity, suggestAccount } from './coding';
@@ -517,9 +517,10 @@ export async function payList(ctx: Ctx, runId: string): Promise<{ number: string
   if (run.status === 'approved') await audit(ctx, 'payment_run', runId, 'listed', `Payment list for ${run.number} downloaded`);
   return { number: run.number, lines: rows.map((r) => ({ supplier_id: r.supplier_id, name: r.name, sort_code: r.sort_code ?? '', account: r.account ?? '', amount: r.amount, reference: run.number })) };
 }
-export async function releaseRun(ctx: Ctx, runId: string): Promise<{ payments: number; total: number }> {
+export async function releaseRun(ctx: Ctx, runId: string): Promise<{ payments: string[]; total: number }> {
   need(ctx, 'pay.prepare');
   return inTx(ctx, async (c) => {
+    const paid: string[] = [];
     const run = await one(c, 'select r.*, b.account_id as bank_gl, b.name as bank from payment_runs r join bank_accounts b on b.id = r.bank_account_id where r.org_id = $1 and r.id = $2 for update of r', [c.org.id, runId]);
     if (run.status !== 'approved') throw new UserError(`${run.number} must be approved first.`);
     const ap = await control(c, 'ap');
@@ -544,11 +545,12 @@ export async function releaseRun(ctx: Ctx, runId: string): Promise<{ payments: n
         body: `We have paid ${money(t.total)} to your account on ${showDate(date)}.\n\n${items.map((it) => `${it.kind === 'credit_note' ? 'Credit note' : 'Invoice'} ${it.supplier_ref}, ${showDate(it.invoice_date)}: ${money(it.amount)}`).join('\n')}\n\nTotal ${money(t.total)}\nOur reference ${number}\n\n${c.org.name}`,
       });
       await automated(sys, 'remittance', 'payment', p.id);
+      paid.push(p.id);
     }
     await c.db.q("update payment_runs set status = 'released', released_at = nb_now() where id = $1", [runId]);
     const total = sum(totals, (t) => t.total);
     await audit(c, 'payment_run', runId, 'released', `${run.number} recorded as paid from ${run.bank}: ${plural(totals.length, 'payment')}, ${money(total)}`);
-    return { payments: totals.length, total };
+    return { payments: paid, total };
   });
 }
 /**
@@ -569,6 +571,7 @@ export async function undoPayment(ctx: Ctx, id: string, o: { reason: string; dat
     const back = await c.db.q("update ap_invoices i set paid = i.paid - abs(a.amount), status = 'posted' from (select invoice_id, sum(amount) as amount from payment_allocations where org_id = $1 and payment_id = $2 group by invoice_id) a where i.id = a.invoice_id returning i.id, i.number", [c.org.id, id]);
     await c.db.q('update payments set cancelled_on = $2, cancel_journal_id = $3, cancel_reason = $4 where id = $1', [id, date, j.id, why]);
     for (const i of back) await audit(c, 'ap_invoice', i.id, 'payment_undone', `${p.number} ${o.returned ? 'was returned by the bank' : 'was never made'}, so ${i.number} is owed again. ${why}`);
+    await unsend(c, 'remittance', id);
     await audit(c, 'payment', id, 'undone', `${p.number}, ${money(p.amount)} to ${p.supplier}, ${o.returned ? 'returned by the bank' : 'not made'}. Undone by ${j.number}. ${why}`);
     if (o.returned) {
       await c.db.q('update suppliers set bank_verified = false where id = $1', [p.supplier_id]);
@@ -619,6 +622,7 @@ export async function saveSupplier(ctx: Ctx, s: SupplierIn, id?: string): Promis
     const changed = old.bank_sort_code !== sc || old.bank_account !== an;
     await c.db.q('update suppliers set name=$2, email=$3, vat_number=$4, terms_days=$5, bank_sort_code=$6, bank_account=$7, default_account_id=$8, bank_verified = case when $9 then false else bank_verified end, address=$10 where id = $1',
       [id, s.name.trim(), s.email || null, s.vatNumber || null, s.termsDays, sc, an, s.defaultAccountId || null, changed, s.address?.trim() || null]);
+    await readdress(c, 'supplier_id', id, old.email, s.email || null);
     await audit(c, 'supplier', id, 'updated', `${s.name} updated`, { emailWas: old.email });
     if (changed) await bankChanged(c, id, s.name);
     return id;
@@ -652,9 +656,9 @@ export async function explain(ctx: Ctx, id: string): Promise<Explanation> {
   const i = await getInvoice(ctx, id);
   const ref = i.supplier_ref, amount = money(i.gross);
   if (i.status === 'paid') {
-    const p = await maybe(ctx, 'select p.number, p.date from payment_allocations a join payments p on p.id = a.payment_id where a.org_id = $1 and a.invoice_id = $2 and p.cancelled_on is null order by p.date desc limit 1', [ctx.org.id, id]);
+    const p = await maybe(ctx, "select p.number, p.date, exists (select 1 from messages m where m.org_id = p.org_id and m.entity_type = 'payment' and m.entity_id = p.id and m.kind = 'remittance' and m.status = 'sent') as told from payment_allocations a join payments p on p.id = a.payment_id where a.org_id = $1 and a.invoice_id = $2 and p.cancelled_on is null order by p.date desc limit 1", [ctx.org.id, id]);
     const on = p ? ` on ${showDate(p.date)}, reference ${p.number}` : '';
-    return { stage: 'Paid', internal: `Paid${on}.`, external: `Invoice ${ref} for ${amount} was paid${on}. Remittance advice has been sent.`, waitingFor: null };
+    return { stage: 'Paid', internal: `Paid${on}.`, external: `Invoice ${ref} for ${amount} was paid${on}.${p?.told ? ' Remittance advice has been sent.' : ''}`, waitingFor: null };
   }
   if (i.status === 'rejected') return { stage: 'Rejected', internal: `Rejected: ${i.hold_reason}`, external: `Invoice ${ref} for ${amount} was not accepted. A colleague will write to you with the reason.`, waitingFor: null };
   if (i.disputed) return { stage: 'In dispute', internal: i.hold_reason ?? 'In dispute.', external: `Invoice ${ref} for ${amount} is being queried by our team. A colleague will contact you about it.`, waitingFor: null };
@@ -671,7 +675,7 @@ export async function explain(ctx: Ctx, id: string): Promise<Explanation> {
   if (i.status === 'approval') {
     const t = await maybe(ctx, "select t.assignee_id, u.name from tasks t left join users u on u.id = t.assignee_id where t.org_id = $1 and t.entity_id = $2 and t.kind = 'approve_invoice' and t.status = 'open'", [ctx.org.id, id]);
     const who = t?.name ?? (await whose(ctx, 'finance_manager', 'ap.override'));
-    return { stage: 'Waiting for approval', internal: `Waiting for ${who} to approve. There is no purchase order.`, external: `Invoice ${ref} for ${amount} did not quote a purchase order, so it is with the budget holder for approval. Quoting an order number on future invoices will speed up payment.`, waitingFor: { name: who, userId: t?.assignee_id ?? null } };
+    return { stage: 'Waiting for approval', internal: `Waiting for ${who} to approve. There is no purchase order.`, external: `Invoice ${ref} for ${amount} did not quote a purchase order, so somebody here has to approve it first. Quoting an order number on future invoices will speed up payment.`, waitingFor: { name: who, userId: t?.assignee_id ?? null } };
   }
   const lines = await ctx.db.q('select l.*, p.received, p.qty as ordered, p.invoiced, p.description as item, p.unit_price as agreed from ap_invoice_lines l left join po_line_position p on p.po_line_id = l.po_line_id where l.invoice_id = $1 order by l.line_no', [id]);
   const po = i.po_id ? await maybe(ctx, 'select o.number, o.receiver_id, u.name as receiver from purchase_orders o left join users u on u.id = o.receiver_id where o.id = $1', [i.po_id]) : null;

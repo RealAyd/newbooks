@@ -3,6 +3,7 @@ import { act, linesFrom, type Said } from '@/server/act';
 import { UserError, need } from '@/server/context';
 import { BudgetCheck, checkBudget, closeOrder, createRequisition, decideRequisition, recordReceipt, withdraw } from '@/server/domain/purchasing';
 import { suggestAccount } from '@/server/domain/coding';
+import { unsent } from '@/server/domain/mail';
 import { isId, me } from '@/server/session';
 import { parseMoney } from '@/lib/money';
 
@@ -27,7 +28,10 @@ export async function ask(f: FormData): Promise<Said> {
 export async function decide(f: FormData): Promise<Said> {
   return act(f, async (c, v) => {
     const yes = v.text('decision') === 'approve', r = await decideRequisition(c, v.id(), yes, v.text('comment'));
-    return !yes ? 'Declined. The person who asked has been told why.' : r.poNumber ? `Approved. ${r.poNumber} has been raised and is on its way to the supplier.` : 'Approved. It now needs one more approval.';
+    if (!yes) return 'Declined. Your reason is on their list of work.';
+    if (!r.poId) return 'Approved. It now needs one more approval.';
+    const not = await unsent(c, 'purchase_order', [r.poId]);
+    return `Approved. ${r.poNumber} has been raised${not ? `, but it hasn't been sent to the supplier. ${not.why}.` : ' and is on its way to the supplier.'}`;
   });
 }
 export async function takeBack(f: FormData): Promise<Said> {

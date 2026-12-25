@@ -47,7 +47,7 @@ test('the payment is matched from the bank statement, once', async () => {
 test('a receipt can be undone, and the bank line goes back to be explained', async () => {
   await priya.goto(saleUrl); await priya.locator('.slips a', { hasText: 'REC-' }).click(); await priya.getByRole('button', { name: 'Undo this receipt' }).click();
   await priya.getByLabel('Reason').fill('It was for something else'); await priya.getByRole('button', { name: 'Undo the receipt' }).click(); await said(priya, 'Undone. The invoices it paid are owed again.');
-  await priya.goto(saleUrl); await expect(priya.locator('.doc-head .status')).toHaveText('Sent');
+  await priya.goto(saleUrl); await expect(priya.locator('.doc-head .status')).toHaveText('Waiting to be paid');
   await priya.goto('/banking'); await expect(line('LARKFIELD')).toContainText('Someone undid the match');
 });
 test('a person says who it was from, and the invoice is paid again', async () => {

@@ -1,6 +1,6 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { fakeClaude, reply, say, withAi } from './claude';
-import { World, invariants, world } from './world';
+import { World, invariants, mail, world } from './world';
 import { createRequisition, decideRequisition, recordReceipt } from '@/server/domain/purchasing';
 import { pdfText, search, store } from '@/server/domain/documents';
 import { readByRules, readInvoice } from '@/server/domain/extract';
@@ -128,7 +128,8 @@ describe('documents, email and evidence', () => {
     const { replyId } = await receive(w.as('system'), { from: 'accounts@screens.example', subject: 'Payment?', body: 'When will ND-2041 be paid?', attachments: [] });
     const [m] = await w.db.q('select * from messages where id = $1', [replyId]);
     expect(m.status).toBe('draft'); expect(m.body).toContain('ND-2041 for £2,220.00 is approved');
-    await sendDraft(w.as('assistant'), replyId!, m.body);
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect(await mail('away', () => sendDraft(w.as('assistant'), replyId!, m.body))).toBe(false); quiet.mockRestore();
     await deliver(w.as('system'), undefined, { sendMail: async () => { throw new Error('Mailbox full'); } });
     expect((await w.db.q('select status, error from messages where id = $1', [replyId]))[0]).toEqual({ status: 'failed', error: 'Mailbox full' });
   });

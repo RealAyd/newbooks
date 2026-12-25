@@ -7,6 +7,7 @@ import { ReceiveForm } from '@/components/receive-form';
 import { Table } from '@/components/table';
 import { Checks, History, Slips } from '@/components/trail';
 import { Facts, Get, Head, Sect, Status } from '@/components/ui';
+import { Unsent } from '@/components/unsent';
 import { allowed } from '@/server/context';
 import { mayOpen } from '@/server/domain/purchasing';
 import { trail } from '@/server/domain/trail';
@@ -28,6 +29,7 @@ export default async function Order({ params }: { params: Promise<{ id: string }
     <Slips slips={t.slips} on={id} />
     <div className="main-side sect">
       <div>
+        <Unsent c={c} kind="purchase_order" about={[id]} what={() => 'This order hasn\'t been sent to the supplier'} />
         {mayConfirm && <Sect title="What has arrived?" lead={o.receiver_id === c.userId ? 'Count what came and enter it here. The invoice is checked against your number.' : `${o.receiver ?? 'The receiver'} has been asked to confirm this. You can do it for them.`}><ReceiveForm id={id} today={c.today} from={o.date} lines={left.map((l) => ({ id: l.id, description: l.description, left: l.qty - l.received, qty: l.qty }))} /></Sect>}
         <Sect title="What was ordered"><Table caption="Items ordered" rows={lines.map((l) => ({ ...l, net: lineTotal(l.qty, l.unit_price) }))} tone={(l) => (l.received < l.qty && !open ? 'off' : undefined)} total={{ description: 'Total', net: money(value, { symbol: false }) }}
           cols={[{ key: 'description', label: 'Item', wide: true, cell: (l) => <>{l.description}<span className="sub">{[l.account, l.fund].filter(Boolean).join(', ')}</span></> }, { key: 'qty', label: 'Ordered', kind: 'qty' }, { key: 'received', label: 'Arrived', kind: 'qty' }, { key: 'invoiced', label: 'Billed', kind: 'qty' }, { key: 'unit_price', label: 'Price each', kind: 'money' }, { key: 'net', label: 'Before VAT', kind: 'money' }]} />

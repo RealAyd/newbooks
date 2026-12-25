@@ -86,7 +86,7 @@ describe('undoing money', () => {
     expect((await eligibility(w.as('assistant'), '2026-10-16')).find((e) => e.id === i.id)?.reason).toMatch(/not been verified/);
     expect(await w.db.q("select 1 from tasks where org_id = $1 and kind = 'verify_bank' and entity_id = $2 and status = 'open'", [w.org.id, w.supplier.clean])).toHaveLength(1);
     await verifyBank(w.as('manager'), w.supplier.clean, 'Spoke to their accounts team on the number we hold');
-    const again = await proposeRun(w.as('assistant'), '2026-10-16', w.bank); await approveRun(w.as('manager'), again.id); expect(await releaseRun(w.as('assistant'), again.id)).toEqual({ payments: 1, total: 60_000 });
+    const again = await proposeRun(w.as('assistant'), '2026-10-16', w.bank); await approveRun(w.as('manager'), again.id); expect(await releaseRun(w.as('assistant'), again.id)).toEqual({ payments: [expect.any(String)], total: 60_000 });
     expect((await explain(w.as('assistant'), i.id)).stage).toBe('Paid');
     const slips = (await trail(w.as('manager'), 'ap_invoice', i.id)).slips.filter((s) => s.stage === 'payment');
     expect(slips).toHaveLength(1); expect(slips[0].number).not.toBe(p.number);

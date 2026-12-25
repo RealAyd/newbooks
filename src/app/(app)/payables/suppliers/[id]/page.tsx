@@ -4,7 +4,7 @@ import { Field, Form, Open, Send } from '@/components/form';
 import { SupplierForm } from '@/components/supplier-form';
 import { Table } from '@/components/table';
 import { History } from '@/components/trail';
-import { Facts, Go, Note, Page, Sect, Status, Tell } from '@/components/ui';
+import { Facts, Go, Note, Page, Sect, Status, Tell, messageState, statusLabel } from '@/components/ui';
 import { allowed, hasModule } from '@/server/context';
 import { accountsFor } from '@/server/choices';
 import { one, second } from '@/server/core';
@@ -21,7 +21,7 @@ export default async function Supplier({ params }: { params: Promise<{ id: strin
     c.db.q("select id, supplier_ref, kind, invoice_date, due_date, status, disputed, case when kind = 'credit_note' then -gross else gross end as gross from ap_invoices where org_id = $1 and supplier_id = $2 order by (status not in ('paid','rejected')) desc, invoice_date desc, number desc limit 15", [c.org.id, id]),
     c.db.q("select o.id, o.number, o.date, o.title, o.status from purchase_orders o where o.org_id = $1 and o.supplier_id = $2 order by (o.status in ('open','part_received')) desc, o.date desc limit 8", [c.org.id, id]),
     hasModule(c.org, 'contracts') && allowed(c, 'contracts.view') ? c.db.q('select id, title, end_date, annual_value from contracts where org_id = $1 and supplier_id = $2 order by end_date', [c.org.id, id]) : [],
-    allowed(c, 'messages.manage') ? c.db.q("select id, subject, direction, status, on_date from messages where org_id = $1 and supplier_id = $2 and kind in ('enquiry','enquiry_reply','other') order by created_at desc limit 6", [c.org.id, id]) : [],
+    allowed(c, 'messages.manage') ? c.db.q("select id, subject, kind, direction, status, on_date from messages where org_id = $1 and supplier_id = $2 and status <> 'discarded' and (kind in ('enquiry','enquiry_reply','other') or (direction = 'out' and status in ('draft','failed'))) order by created_at desc limit 6", [c.org.id, id]) : [],
     eventsFor(c, [id]), process ? accountsFor(c, 'buying') : []]);
   const usual = accounts.find((a) => a.id === s.default_account_id), entered = [...events].reverse().find((e) => e.action === 'bank_changed'), may = s.bank_account && !s.bank_verified && check && (await second(c, 'suppliers.bank', entered?.user_id, 'You entered these bank details, so someone else needs to check them.'));
   return <Page title={s.name} back={{ href: '/payables/suppliers', label: 'Suppliers' }} lead={t.owed ? `You owe ${money(t.owed)}${t.late ? `, of which ${money(t.late)} is past due` : ', none of it past due'}.` : 'Nothing is owed at the moment.'} actions={process && <Go plain href={`/payables/add?supplier=${id}`}>Enter an invoice</Go>}>
@@ -38,7 +38,7 @@ export default async function Supplier({ params }: { params: Promise<{ id: strin
       <div>
         <Sect title="Details"><Facts items={[['Email', s.email], ['Address', s.address && <span key="a" className="lines">{s.address}</span>], ['VAT number', s.vat_number ?? 'None held'], ['Days to pay', String(s.terms_days)], ['Usual account', usual?.label], ['Bought in the last year', `${money(t.bought)} before VAT`], ['Bank details', !s.bank_account ? <Tell key="b" tone="quiet">None held</Tell> : <span key="b">{`${s.bank_sort_code.replace(/(\d\d)(?=\d)/g, '$1-')}, ending ${s.bank_account.slice(-4)}`} {s.bank_verified ? <Tell tone="good">Checked</Tell> : <Tell tone="hold">To be checked</Tell>}</span>]]} /></Sect>
         {contracts.length > 0 && <Sect title="Contracts"><ul className="papers">{contracts.map((k) => <li key={k.id}><Link href={`/contracts/${k.id}`}>{k.title}</Link><small>{`${money(k.annual_value)} a year, ends ${showDate(k.end_date)}`}</small></li>)}</ul></Sect>}
-        {messages.length > 0 && <Sect title="Messages"><ul className="papers">{messages.map((m) => <li key={m.id}><Link href={`/messages/${m.id}`}>{m.subject}</Link><small>{`${m.direction === 'in' ? 'From them' : m.status === 'draft' ? 'Reply to check' : 'To them'}, ${showDate(m.on_date)}`}</small></li>)}</ul></Sect>}
+        {messages.length > 0 && <Sect title="Messages"><ul className="papers">{messages.map((m) => <li key={m.id}><Link href={`/messages/${m.id}`}>{m.subject}</Link><small>{`${m.direction === 'in' ? 'From them' : statusLabel('message', messageState(m))}, ${showDate(m.on_date)}`}</small></li>)}</ul></Sect>}
         <Sect title="What happened"><History events={events} limit={15} /></Sect>
       </div>
     </div>

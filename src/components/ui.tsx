@@ -17,10 +17,10 @@ const SAYS: Record<string, Known> = {
   po: { open: ['Waiting for delivery', 'wait'], part_received: ['Partly delivered', 'hold'], received: ['Delivered', 'good'], closed: ['Closed', 'quiet'], cancelled: ['Cancelled', 'quiet'] },
   ap_invoice: { captured: ['Being checked', 'wait'], on_hold: ['On hold', 'hold'], approval: ['Waiting for approval', 'wait'], posted: ['Approved', 'good'], paid: ['Paid', 'good'], rejected: ['Rejected', 'bad'] },
   run: { proposed: ['Waiting for approval', 'wait'], approved: ['Approved, not paid yet', 'wait'], released: ['Paid', 'good'], cancelled: ['Cancelled', 'quiet'] },
-  sale: { draft: ['Draft', 'quiet'], issued: ['Sent', 'wait'], paid: ['Paid', 'good'], written_off: ['Written off', 'bad'], late: ['Late', 'bad'], disputed: ['In dispute', 'hold'] },
+  sale: { draft: ['Draft', 'quiet'], issued: ['Waiting to be paid', 'wait'], credit: ['Not used yet', 'wait'], paid: ['Paid', 'good'], written_off: ['Written off', 'bad'], late: ['Late', 'bad'], disputed: ['In dispute', 'hold'] },
   journal: { draft: ['Draft', 'quiet'], pending: ['Waiting for approval', 'wait'], posted: ['Posted', 'good'], rejected: ['Declined', 'bad'] },
   period: { open: ['Open', 'wait'], closed: ['Closed', 'good'] },
-  message: { received: ['Received', 'quiet'], draft: ['Ready to check', 'wait'], queued: ['Waiting to send', 'wait'], sent: ['Sent', 'good'], failed: ['Couldn\'t be sent', 'bad'], discarded: ['Discarded', 'quiet'] },
+  message: { received: ['Received', 'quiet'], draft: ['Ready to check', 'wait'], unsent: ['Not sent', 'hold'], queued: ['Waiting to send', 'wait'], sent: ['Sent', 'good'], failed: ['Couldn\'t be sent', 'bad'], discarded: ['Discarded', 'quiet'] },
   transfer: { requested: ['Waiting for approval', 'wait'], approved: ['Approved', 'good'], rejected: ['Declined', 'bad'] },
   audit: { open: ['Waiting for an answer', 'wait'], answered: ['Answered', 'good'], closed: ['Closed', 'quiet'] },
   bursary: { assessed: ['Waiting for approval', 'wait'], approved: ['Approved', 'good'], rejected: ['Declined', 'bad'] },
@@ -31,6 +31,10 @@ export function Status({ of, is, children }: { of: keyof typeof SAYS; is: string
   const [label, tone] = SAYS[of]?.[is] ?? [is, 'quiet' as Tone];
   return <span className={`status ${tone}`}><Mark tone={tone} />{children ?? label}</span>;
 }
+/** Where a sales invoice or credit note stands today. */
+export const saleState = (i: { kind: string; status: string; disputed: boolean; due_date: string }, left: number, today: string): string => (i.disputed ? 'disputed' : i.status !== 'issued' ? i.status : i.kind === 'credit_note' ? 'credit' : left > 0 && i.due_date < today ? 'late' : 'issued');
+/** A reply is written for somebody to check. Anything else that is still a draft had nowhere to go. */
+export const messageState = (m: { kind: string; status: string }): string => (m.status === 'draft' && m.kind !== 'enquiry_reply' ? 'unsent' : m.status);
 export const statusLabel = (of: string, is: string): string => SAYS[of]?.[is]?.[0] ?? is;
 export const Tell = ({ tone, children }: { tone: Tone; children: ReactNode }) => <span className={`status ${tone}`}><Mark tone={tone} />{children}</span>;
 

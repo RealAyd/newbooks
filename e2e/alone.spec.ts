@@ -19,7 +19,7 @@ test('new bank details still have to be checked with the supplier', async () => 
   await sole.goto('/payables/suppliers/new');
   await sole.getByLabel('Name', { exact: true }).fill('Clay and Kiln Ltd'); await sole.locator('[name=sort]').fill('99-00-07'); await sole.locator('[name=account]').fill('10000070'); await sole.getByRole('button', { name: 'Add the supplier' }).click();
   await expect(sole.getByRole('heading', { level: 1 })).toHaveText('Clay and Kiln Ltd'); await expect(sole.locator('.note.hold')).toContainText('stopped until the bank details have been checked with them');
-  await sole.getByLabel(/^I called on a number we already held/).check(); await sole.getByLabel('Who you spoke to, and the number you called').fill('Rory, on the number on their van'); await sole.getByRole('button', { name: 'They match. Allow payments' }).click();
+  await expect(sole.locator('main')).toContainText('You entered these bank details. Nobody else here can check them, so it is recorded that you did both.'); await sole.getByLabel(/^I called on a number we already held/).check(); await sole.getByLabel('Who you spoke to, and the number you called').fill('Rory, on the number on their van'); await sole.getByRole('button', { name: 'They match. Allow payments' }).click();
   await expect(sole.locator('.note.hold')).toHaveCount(0);
 });
 test('a bill they type in waits for them to approve it', async () => {
@@ -27,7 +27,7 @@ test('a bill they type in waits for them to approve it', async () => {
   await sole.locator('[name=supplier]').selectOption({ label: 'Clay and Kiln Ltd' }); await sole.getByLabel('Invoice number').fill('CK-88'); await sole.getByLabel('Date on it').fill(today); await sole.locator('[name=due]').fill(today);
   const line = sole.locator('fieldset.line').first(); await line.getByLabel('What it is').fill('Stoneware clay, 25kg'); await line.getByLabel('Quantity').fill('4'); await line.getByLabel(/^Price each/).fill('18.50'); await line.getByLabel('Account').selectOption({ label: '5000 Materials' });
   await sole.getByRole('button', { name: 'Enter the invoice' }).click(); await sole.waitForURL(/payables\/[0-9a-f-]{36}/); bill = sole.url();
-  await sole.goto('/work'); await sole.getByRole('link', { name: 'Approve Clay and Kiln Ltd invoice CK-88' }).click(); await expect(sole.locator('main')).toContainText('You prepared this yourself. Nobody else here can approve it, so it is recorded that you did both.');
+  await sole.goto('/work'); await sole.getByRole('link', { name: 'Approve Clay and Kiln Ltd invoice CK-88' }).click(); await expect(sole.locator('main')).toContainText('You entered this invoice. Nobody else here can approve it, so it is recorded that you did both.');
   await sole.getByRole('button', { name: 'Approve for payment' }).click(); await expect(sole.locator('.doc-head')).not.toContainText('Waiting for approval');
 });
 test('and so does the payment', async () => {

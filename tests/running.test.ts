@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { World, freshDb, invariants, world } from './world';
+import { World, freshDb, invariants, mail, world } from './world';
 import { changePassword, checkSignIn, demoOn, demoPeople, demoSession, endOthers, linkWorks, passwordLink, readSession, startSession, useLink } from '@/server/auth';
 import { sendMessage } from '@/server/core';
 import { addMember, ctxFor, saveBank, saveDepartment, setPassword, signUp, updateMember } from '@/server/org';
@@ -83,8 +83,9 @@ describe('email that leaves', () => {
     expect(await deliver(w.as('system'), undefined, mailbox())).toBe(0);
     await w.db.q("update messages set claimed_at = now() - interval '11 minutes' where id = $1", [ids[0]]);
     expect(await deliver(w.as('system'), undefined, mailbox())).toBe(1);
-    // Somebody can correct the message and send it again. There is no mail server here, so it waits in the queue.
-    expect(await sendDraft(w.as('assistant'), ids[1]!, 'Hello again')).toBe(false); expect((await states(w, [ids[1]!]))[0]).toEqual({ status: 'queued', error: null, claimed: false });
+    // Somebody can correct the message and send it again. If the mail server is away by then, it waits and goes with the next round.
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect(await mail('away', () => sendDraft(w.as('assistant'), ids[1]!, 'Hello again'))).toBe(false); expect((await states(w, [ids[1]!]))[0]).toMatchObject({ status: 'queued', claimed: false }); quiet.mockRestore();
   });
   it.each(['demo', 'trial'])('never sends anything from a %s organisation', async (kind) => {
     const c = w.as('system'), id = await queue(c, 'real.customer@one.example'), box = mailbox();

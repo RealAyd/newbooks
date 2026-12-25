@@ -4,7 +4,7 @@ import { act, Fields, inWords, linesFrom, type Said } from '@/server/act';
 import { UserError } from '@/server/context';
 import type { InvoiceIn } from '@/server/domain/payables';
 import { acceptDifference, approveRun, cancelRun, captureInvoice, decideInvoice, proposeRun, recodeInvoice, rejectInvoice, releaseRun, saveSupplier, setDispute, toggleRunItem, verifyBank } from '@/server/domain/payables';
-import { enterChecked, setAside, upload } from '@/server/domain/mail';
+import { enterChecked, setAside, unsent, upload } from '@/server/domain/mail';
 import { isId, me } from '@/server/session';
 import { money } from '@/lib/money';
 
@@ -43,7 +43,12 @@ export async function propose(f: FormData): Promise<Said> {
 }
 export async function toggle(f: FormData): Promise<Said> { return act(f, async (c, v) => { const on = v.text('on') === 'yes'; await toggleRunItem(c, v.id('run'), v.id('item'), on); return on ? 'Put back into the run.' : 'Taken out of the run.'; }); }
 export async function approve(f: FormData): Promise<Said> { return act(f, async (c, v) => { await approveRun(c, v.id()); return 'Approved. It can now be paid.'; }); }
-export async function release(f: FormData): Promise<Said> { return act(f, async (c, v) => { const r = await releaseRun(c, v.id()); return `${money(r.total)} recorded as paid to ${r.payments} supplier${r.payments === 1 ? '' : 's'}. Remittance advice is on its way.`; }); }
+export async function release(f: FormData): Promise<Said> {
+  return act(f, async (c, v) => {
+    const r = await releaseRun(c, v.id()), n = r.payments.length, not = await unsent(c, 'remittance', r.payments);
+    return `${money(r.total)} recorded as paid to ${n} supplier${n === 1 ? '' : 's'}. ${not ? `${not.ids.length < n ? 'Some remittance advice' : 'Remittance advice'} hasn't been sent. ${not.why}.` : 'Remittance advice is on its way.'}`;
+  });
+}
 export async function cancel(f: FormData): Promise<Said> { return act(f, async (c, v) => { await cancelRun(c, v.id()); return 'Cancelled. The invoices can go into another run.'; }); }
 export async function supplier(f: FormData): Promise<Said> {
   return act(f, async (c, v) => {

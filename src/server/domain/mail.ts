@@ -1,5 +1,5 @@
 import { Ctx, UserError, asSystem, inTx, need } from '../context';
-import { audit, finishTasks, maybe, one, raiseTask, sendMessage } from '../core';
+import { audit, canEmail, finishTasks, keepsMail, mailReady, maybe, noEmail, one, raiseTask, sendMessage } from '../core';
 import { InvoiceIn, answerEnquiry, captureInvoice, recorded } from './payables';
 import { Reading, Transcript, check, transcribe } from './extract';
 import { Opened, openFile, shaOf, store } from './documents';
@@ -157,15 +157,47 @@ export async function enterReading(ctx: Ctx, r: Reading, documentId: string, sou
 
 // Outgoing ---------------------------------------------------------------------------------------
 
-export const mailReady = (): boolean => !!process.env.SMTP_URL && !!process.env.MAIL_FROM;
+export { canEmail, keepsMail, mailReady };
+/** What goes out with a record. It is still true however late it goes, so several can be sent, or marked as sent, together. A reminder or a reply has to be read first. */
+export const PAPERS = ['purchase_order', 'sales_invoice', 'credit_note', 'remittance'];
+/** Not on its way to anybody at this moment. */
+const STILL = "direction = 'out' and (status in ('draft','failed') or (status = 'queued' and (claimed_at is null or claimed_at < now() - interval '10 minutes')))";
+export interface Unsent { ids: string[]; /** Why it can't go by email, or null when it can now. */ why: string | null; /** What the mail server said. */ error: string | null }
+/** The messages of one kind about these records that won't go until a person does something, or null when they have gone or will. Whoever set them off would otherwise think it was done. */
+export async function unsent(ctx: Ctx, kind: string, about: string[]): Promise<Unsent | null> {
+  const rows = await ctx.db.q<{ id: string; who: string; to_addr: string | null; error: string | null }>("select m.id, coalesce(s.name, k.name) as who, m.to_addr, m.error from messages m left join suppliers s on s.id = m.supplier_id left join customers k on k.id = m.customer_id where m.org_id = $1 and m.direction = 'out' and m.kind = $2 and m.entity_id = any($3::uuid[]) and m.status in ('draft','failed') order by who, m.id", [ctx.org.id, kind, about]);
+  if (!rows.length) return null;
+  const none = [...new Set(rows.filter((r) => !r.to_addr).map((r) => r.who))];
+  return { ids: rows.map((r) => r.id), error: rows.find((r) => r.error)?.error ?? null, why: !canEmail(ctx.org) || none.length === 1 ? noEmail(ctx, none[0] ?? '', null) : none.length ? `${none.length === 2 ? none.join(' and ') : `${none.length} of them`} have no email address` : null };
+}
+/** Lets papers go that were waiting for a person. They leave as they were written. */
+export async function sendPapers(ctx: Ctx, ids: string[]): Promise<number> {
+  need(ctx, 'messages.manage');
+  if (!canEmail(ctx.org)) throw new UserError('Email isn\'t connected, so nothing can be sent from here.');
+  return inTx(ctx, async (c) => {
+    const done = await c.db.q("update messages set status = 'queued', queued_at = nb_now(), error = null where org_id = $1 and id = any($2::uuid[]) and direction = 'out' and kind = any($3) and status in ('draft','failed') and to_addr is not null returning id, subject, to_addr", [c.org.id, ids, PAPERS]);
+    for (const m of done) await audit(c, 'message', m.id, 'approved', `"${m.subject}" approved to send to ${m.to_addr}`);
+    return done.length;
+  });
+}
+/** For whatever somebody sent another way, such as by post or from their own email. */
+export async function sentByHand(ctx: Ctx, ids: string[]): Promise<number> {
+  need(ctx, 'messages.manage');
+  return inTx(ctx, async (c) => {
+    const done = await c.db.q(`update messages set status = 'sent', sent_at = nb_now(), claimed_at = null, error = null where org_id = $1 and id = any($2::uuid[]) and ${STILL} returning id, subject, entity_type, entity_id`, [c.org.id, ids]);
+    for (const m of done) await audit(c, m.entity_type ?? 'message', m.entity_id ?? m.id, 'sent', `"${m.subject}" sent outside NewBooks`);
+    return done.length;
+  });
+}
 export async function sendDraft(ctx: Ctx, id: string, body: string): Promise<boolean> {
   need(ctx, 'messages.manage');
   if (!body.trim()) throw new UserError('The message is empty.');
   await inTx(ctx, async (c) => {
     const m = await one(c, "select * from messages where org_id = $1 and id = $2 and direction = 'out' for update", [c.org.id, id]);
     if (!['draft', 'failed'].includes(m.status)) throw new UserError('This message has already been approved to send.');
-    if (!m.to_addr) throw new UserError('There is no email address for this person. Add one to their record first.');
-    await c.db.q("update messages set status = 'queued', body = $2, error = null where id = $1", [id, body]);
+    const not = noEmail(c, 'This person', m.to_addr);
+    if (not) throw new UserError(`${not}, so this can't be sent from here.`);
+    await c.db.q("update messages set status = 'queued', queued_at = nb_now(), body = $2, error = null where id = $1", [id, body]);
     await audit(c, 'message', id, 'approved', `"${m.subject}" approved to send to ${m.to_addr}${body !== m.body ? ', after editing' : ''}`);
   });
   return (await deliver(ctx, [id])) > 0;
@@ -177,7 +209,7 @@ export async function reply(ctx: Ctx, messageId: string, body: string): Promise<
   const id = await inTx(ctx, async (c) => {
     const m = await one(c, "select * from messages where org_id = $1 and id = $2 and direction = 'in' for update", [c.org.id, messageId], 'That message was not found.');
     const out = await sendMessage(c, { kind: 'enquiry_reply', to: m.from_addr, status: 'queued', supplierId: m.supplier_id, customerId: m.customer_id, replyTo: messageId, subject: /^re:/i.test(m.subject) ? m.subject : `Re: ${m.subject}`, body: body.trim() });
-    await audit(c, 'message', messageId, 'answered', `Reply sent to ${m.from_addr}`, { replyId: out });
+    await audit(c, 'message', messageId, 'answered', `Reply written to ${m.from_addr}`, { replyId: out });
     await finishTasks(c, 'read_message', messageId);
     return out;
   });
@@ -202,8 +234,6 @@ export async function discardDraft(ctx: Ctx, id: string): Promise<void> {
   });
 }
 
-/** Organisations whose email never leaves NewBooks. */
-export const keepsMail = (org: Ctx['org']): boolean => !!(org.settings.demo || org.settings.trial);
 /** Where bills and questions for one organisation can be sent, on a server that receives email. The first part is its own and hard to guess. */
 export const inboxOf = (org: Ctx['org']): string | null => (process.env.INBOUND_SECRET && process.env.INBOUND_DOMAIN ? `${boxOf(org.id)}@${process.env.INBOUND_DOMAIN}` : null);
 export const boxOf = (orgId: string): string => orgId.replaceAll('-', '').slice(0, 12);
@@ -221,12 +251,13 @@ export async function sendDirect(m: { to: string; subject: string; text: string 
 
 /** Faults in reaching the mail server or signing in to it, from the list in nodemailer. */
 const AWAY = new Set(['ECONNECTION', 'ETIMEDOUT', 'ESOCKET', 'EDNS', 'ETLS', 'EREQUIRETLS', 'EPROTOCOL', 'EAUTH', 'ENOAUTH', 'EOAUTH2', 'EPROXY', 'ECONFIG']);
-/** Sends whatever is queued. Without SMTP settings nothing is sent and messages stay queued. */
+/** Sends whatever is queued. What the mail server couldn't take for a week comes back to a person, because it may no longer be true. */
 export async function deliver(ctx: Ctx, only?: string[], transport?: Transport): Promise<number> {
   // Messages from the demonstration, or from a trial copy that holds real customers' addresses, are only ever marked as sent, even with a mail server connected.
   const pretend: Transport | null = keepsMail(ctx.org) ? { sendMail: async () => undefined } : null;
   if (!transport && !pretend && !mailReady()) return 0;
   const t = pretend ?? transport ?? (await server()), from = { name: ctx.org.name, address: addressOf(process.env.MAIL_FROM ?? '') || 'accounts@localhost' }, replyTo = ctx.org.email ?? inboxOf(ctx.org) ?? undefined;
+  if (!only && !pretend) await ctx.db.q("update messages set status = 'failed' where org_id = $1 and direction = 'out' and status = 'queued' and coalesce(queued_at, created_at) < now() - interval '7 days' and (claimed_at is null or claimed_at < now() - interval '10 minutes')", [ctx.org.id]);
   for (let sent = 0; ;) {
     // Claimed first and sent afterwards, so a slow mail server never holds up anyone else, and two runs at once can't send the same message twice.
     const [m] = await ctx.db.q("update messages set claimed_at = now() where id = (select id from messages where org_id = $1 and direction = 'out' and status = 'queued' and to_addr is not null and (claimed_at is null or claimed_at < now() - interval '10 minutes') and ($2::uuid[] is null or id = any($2::uuid[])) order by created_at limit 1 for update skip locked) returning *", [ctx.org.id, only ?? null]);
@@ -242,7 +273,7 @@ export async function deliver(ctx: Ctx, only?: string[], transport?: Transport):
       // The mail server is at fault, not the message, and nothing else would get through either. Everything waits for the next try.
       if (AWAY.has(x.code ?? '') || x.responseCode === 421) { console.error('The mail server could not be used', x.code, error); await ctx.db.q('update messages set claimed_at = null, error = $2 where id = $1', [m.id, error]); return sent; }
       // "Try again later" is how many servers answer a sender they don't know yet. The claim holds this one back for ten minutes.
-      if (x.responseCode && x.responseCode >= 400 && x.responseCode < 500 && Date.now() - new Date(m.created_at).getTime() < 3 * 86_400_000) { await ctx.db.q('update messages set error = $2 where id = $1', [m.id, error]); continue; }
+      if (x.responseCode && x.responseCode >= 400 && x.responseCode < 500 && Date.now() - new Date(m.queued_at ?? m.created_at).getTime() < 3 * 86_400_000) { await ctx.db.q('update messages set error = $2 where id = $1', [m.id, error]); continue; }
     }
     await ctx.db.q("update messages set status = case when $2::text is null then 'sent' else 'failed' end, error = $2::text, sent_at = case when $2::text is null then nb_now() end, claimed_at = null where id = $1 and status = 'queued'", [m.id, error]);
   }

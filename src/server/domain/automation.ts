@@ -1,13 +1,13 @@
 import { Ctx, Org, asSystem, inTx } from '../context';
 import type { Db } from '../db/client';
 import { systemCtx } from '../org';
-import { maybe, raiseTask, remind } from '../core';
+import { maybe, noEmail, raiseTask, remind, roleFor } from '../core';
 import { chaseOverdue } from './receivables';
 import { raiseNotices } from './contracts';
 import { bankAccounts, autoMatch } from './banking';
 import { watchTurnover } from './tax';
 import { deliver, mailReady } from './mail';
-import { daysBetween, today, weekday } from '@/lib/dates';
+import { daysBetween, showDate, today, weekday } from '@/lib/dates';
 
 export interface Sweep { reminders: number; escalations: number; chased: number; notices: number; matched: number; sent: number }
 const REPEAT = 3, ESCALATE_AFTER = 3;
@@ -21,15 +21,18 @@ export async function sweep(ctx: Ctx): Promise<Sweep> {
       `select t.*, u.name, u.email from tasks t join users u on u.id = t.assignee_id
        where t.org_id = $1 and t.status = 'open' and t.kind in ('confirm_receipt','approve_requisition','approve_invoice') and (t.due_on < $2 or (t.priority = 'high' and t.created_on < $2)) for update of t`, [c.org.id, c.today]);
     for (const t of late) {
-      if (t.last_reminded && daysBetween(t.last_reminded, c.today) < REPEAT) continue;
-      await remind(c, t.id);
-      r.reminders++;
-      if (t.reminders + 1 >= ESCALATE_AFTER && !t.escalated) {
-        const boss = await maybe(c, 'select d.manager_user_id as id, d.name from memberships m join departments d on d.id = m.department_id where m.org_id = $1 and m.user_id = $2 and d.manager_user_id is distinct from $2', [c.org.id, t.assignee_id]);
-        await raiseTask(c, { kind: `escalated_${t.kind}`, title: `Overdue after ${t.reminders + 1} reminders: ${t.title}`, detail: `${t.name} has not responded. ${t.detail ?? ''}`, entity: t.entity_type, entityId: t.entity_id, assignee: boss?.id, role: 'finance_manager', high: true });
-        await c.db.q('update tasks set escalated = true where id = $1', [t.id]);
-        r.escalations++;
-      }
+      // Someone who can't be emailed can't be reminded either, so after the same time it goes to somebody who can ask them.
+      const not = noEmail(c, t.name, t.email);
+      if (not ? daysBetween(t.created_on, c.today) < REPEAT * ESCALATE_AFTER : t.last_reminded && daysBetween(t.last_reminded, c.today) < REPEAT) continue;
+      const sent = await remind(c, t.id);
+      if (sent) r.reminders++;
+      if (t.escalated || (sent && sent.reminders < ESCALATE_AFTER)) continue;
+      const boss = await maybe(c, 'select d.manager_user_id as id, d.name from memberships m join departments d on d.id = m.department_id where m.org_id = $1 and m.user_id = $2 and d.manager_user_id is distinct from $2', [c.org.id, t.assignee_id]);
+      // Nobody else to tell, so the reminder on their own list is all there is.
+      if (!boss?.id && !(await roleFor(c, 'finance_manager', [t.assignee_id]))) continue;
+      await raiseTask(c, { kind: `escalated_${t.kind}`, title: sent ? `Overdue after ${sent.reminders} reminders: ${t.title}` : `Still not done: ${t.title}`, detail: `${sent ? `${t.name} has not responded.` : `It has been on ${t.name}'s list since ${showDate(t.created_on)}. ${not}, so NewBooks hasn't reminded them.`} ${t.detail ?? ''}`, entity: t.entity_type, entityId: t.entity_id, assignee: boss?.id, role: 'finance_manager', high: true, not: [t.assignee_id] });
+      await c.db.q('update tasks set escalated = true where id = $1', [t.id]);
+      r.escalations++;
     }
     // An escalation ends when the work it was about is done.
     await c.db.q("update tasks e set status = 'done', done_at = nb_now() where e.org_id = $1 and e.status = 'open' and e.kind like 'escalated\\_%' and not exists (select 1 from tasks t where t.org_id = e.org_id and t.entity_id = e.entity_id and t.status = 'open' and 'escalated_' || t.kind = e.kind)", [c.org.id]);

@@ -1,5 +1,5 @@
 import { Ctx, type Role, UserError, asSystem, can, inTx, need, allowed } from '../context';
-import { audit, automated, finishTasks, maybe, nextNumber, one, raiseTask, roleFor, second, sendMessage, signOff } from '../core';
+import { audit, automated, finishTasks, maybe, nextNumber, one, raiseTask, roleFor, second, sendMessage, signOff, unsend } from '../core';
 import { control, post, postingDate } from './ledger';
 import { position } from './budgets';
 import { rematch } from './payables';
@@ -255,6 +255,7 @@ export async function closeOrder(ctx: Ctx, poId: string, reason: string): Promis
     const held = await maybe(c, "select supplier_ref from ap_invoices where org_id = $1 and po_id = $2 and status = 'on_hold' limit 1", [c.org.id, poId]);
     if (held) throw new UserError(`Invoice ${held.supplier_ref} is still on hold against this order. Resolve that first.`);
     await c.db.q("update purchase_orders set status = 'closed' where id = $1", [poId]);
+    await unsend(c, 'purchase_order', poId);
     await audit(c, 'po', poId, 'closed', `${po.number} closed: ${reason}`);
     await finishTasks(asSystem(c), 'confirm_receipt', poId, 'cancelled');
   });

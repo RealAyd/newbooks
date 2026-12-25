@@ -1,19 +1,22 @@
 'use server';
 import { act, linesFrom, type Said } from '@/server/act';
-import { UserError } from '@/server/context';
-import { allocate, createSale, discardSale, issueSale, recordReceipt, saveCustomer, setSaleDispute, writeOff } from '@/server/domain/receivables';
+import { type Ctx, UserError } from '@/server/context';
+import { unsent } from '@/server/domain/mail';
+import { allocate, chasedByHand, createSale, discardSale, issueSale, recordReceipt, saveCustomer, setSaleDispute, writeOff } from '@/server/domain/receivables';
 import { isId } from '@/server/session';
 import { money, parseMoney } from '@/lib/money';
+import { upper } from '@/lib/words';
 
+const posted = async (c: Ctx, id: string, credit: boolean): Promise<string> => { const not = await unsent(c, credit ? 'credit_note' : 'sales_invoice', [id]); return not ? `posted, but not sent. ${not.why}.` : 'posted and sent.'; };
 export async function sell(f: FormData): Promise<Said> {
   return act(f, async (c, v) => {
     const credit = v.text('kind') === 'credit_note', send = v.text('do') !== 'draft';
     const r = await createSale(c, { kind: credit ? 'credit_note' : 'invoice', customerId: v.id('customer', 'a customer'), date: v.day('date', 'The date'), dueDate: v.dayOr('due'), reference: v.text('reference'), creditsInvoiceId: credit ? v.id('credits', 'the invoice this credits') : null, lines: linesFrom(v.rows()) }, send);
-    return { go: `/receivables/${r.id}`, said: send ? `${r.number} posted and sent.` : `${r.number} saved as a draft.` };
+    return { go: `/receivables/${r.id}`, said: send ? `${r.number} ${await posted(c, r.id, credit)}` : `${r.number} saved as a draft.` };
   });
 }
 export async function issue(f: FormData): Promise<Said> {
-  return act(f, async (c, v) => { if (v.text('do') === 'discard') { await discardSale(c, v.id()); return { go: '/receivables', said: 'Draft discarded.' }; } await issueSale(c, v.id()); return 'Posted and sent.'; });
+  return act(f, async (c, v) => { if (v.text('do') === 'discard') { await discardSale(c, v.id()); return { go: '/receivables', said: 'Draft discarded.' }; } await issueSale(c, v.id()); return upper(await posted(c, v.id(), v.text('kind') === 'credit_note')); });
 }
 export async function received(f: FormData): Promise<Said> {
   return act(f, async (c, v) => {
@@ -31,6 +34,7 @@ export async function match(f: FormData): Promise<Said> {
   });
 }
 export async function dispute(f: FormData): Promise<Said> { return act(f, async (c, v) => { const on = v.text('on') === 'yes'; await setSaleDispute(c, v.id(), on, v.text('reason')); return on ? 'Marked as in dispute. Reminders have stopped.' : 'Settled. Reminders will start again if it stays unpaid.'; }); }
+export async function chased(f: FormData): Promise<Said> { return act(f, async (c, v) => { await chasedByHand(c, v.id(), v.text('how')); return 'Recorded against everything they owe that is late.'; }); }
 export async function lose(f: FormData): Promise<Said> { return act(f, async (c, v) => { await writeOff(c, v.id(), v.text('reason')); return 'Written off to bad debts.'; }); }
 export async function customer(f: FormData): Promise<Said> {
   return act(f, async (c, v) => {

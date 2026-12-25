@@ -13,6 +13,8 @@ import { sum } from '@/lib/money';
 import { type Day, addDays } from '@/lib/dates';
 
 export const T: Day = '2026-10-14';
+// A mail server that takes everything and passes nothing on. Tests about having no email take it away.
+process.env.SMTP_URL = 'smtp://localhost?jsonTransport=true'; process.env.MAIL_FROM = 'NewBooks <post@newbooks.example>';
 // Whatever a test leaves open is closed when its file ends, so nothing is left behind on a real server.
 const open = new Set<Db>();
 afterAll(async () => { for (const d of open) await d.close(); });
@@ -35,6 +37,12 @@ async function make(): Promise<Db> {
 }
 
 export interface World { db: Db; org: Org; as(who: string): Ctx; acc(code: string): string; dept(code: string): string; supplier: Record<string, string>; customer: Record<string, string>; bank: string; at(d: Day): World }
+/** Does something with no mail server set up at all, or with one that doesn't answer. */
+export async function mail<T>(how: 'off' | 'away', fn: () => Promise<T>): Promise<T> {
+  const url = process.env.SMTP_URL;
+  if (how === 'off') delete process.env.SMTP_URL; else process.env.SMTP_URL = 'smtp://127.0.0.1:9';
+  try { return await fn(); } finally { process.env.SMTP_URL = url; }
+}
 const PEOPLE: [string, Role, string | null, number][] = [
   ['assistant', 'finance_assistant', null, 0], ['accountant', 'management_accountant', null, 0], ['manager', 'finance_manager', null, 5_000_000], ['director', 'finance_director', null, 50_000_000],
   ['ceo', 'ceo', null, 100_000_000], ['holder', 'budget_holder', 'IT', 500_000], ['staff', 'staff', 'IT', 0], ['auditor', 'auditor', null, 0], ['practice', 'practice_accountant', null, 0],

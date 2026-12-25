@@ -1,12 +1,12 @@
 import { Ctx, UserError, asSystem, inTx, need } from '../context';
-import { audit, automated, finishTasks, maybe, nextNumber, one, raiseTask, sendMessage } from '../core';
+import { audit, automated, finishTasks, maybe, nextNumber, noEmail, one, raiseTask, readdress, sendMessage } from '../core';
 import { control, post, postingDate, reverse, Line } from './ledger';
 import { afterCredit } from './advance';
 import { coverOf, schoolYear } from './cover';
 import { isTaxCode, registered, vatOn } from './tax-codes';
 import { addDays, Day, daysBetween, isDay, showDate } from '@/lib/dates';
 import { lineTotal, money, qtyText, sum } from '@/lib/money';
-import { quoting } from '@/lib/words';
+import { full, quoting } from '@/lib/words';
 
 export interface SaleLine { description: string; qty: number; unitPrice: number; taxCode: string; accountId: string; departmentId?: string | null; fundId?: string | null }
 export interface NewSale { kind?: 'invoice' | 'credit_note'; customerId: string; date: Day; dueDate?: Day | null; reference?: string; creditsInvoiceId?: string | null; lines: SaleLine[] }
@@ -89,7 +89,7 @@ export async function discardSale(ctx: Ctx, id: string): Promise<void> {
   need(ctx, 'ar.process');
   await inTx(ctx, async (c) => {
     const i = await one(c, 'select * from ar_invoices where org_id = $1 and id = $2 for update', [c.org.id, id], 'That invoice was not found.');
-    if (i.status !== 'draft') throw new UserError(`${i.number} has been sent. Raise a credit note instead.`);
+    if (i.status !== 'draft') throw new UserError(`${i.number} is already in the ledger. Raise a credit note instead.`);
     await c.db.q('delete from ar_invoice_lines where org_id = $1 and invoice_id = $2', [c.org.id, id]);
     await c.db.q('delete from ar_invoices where org_id = $1 and id = $2', [c.org.id, id]);
     await audit(c, 'ar_invoice', id, 'discarded', `${i.number} for ${money(i.gross)} was discarded before it was sent. The number will not be used again.`);
@@ -108,7 +108,9 @@ async function settle(ctx: Ctx, invoiceId: string, amount: number, date: Day, fr
   await ctx.db.q("update ar_invoices set paid = paid + $2, status = case when paid + $2 = gross then $3 else status end where id = $1", [invoiceId, amount, from.writeOff ? 'written_off' : 'paid']);
   if (from.receipt) await ctx.db.q('update receipts set allocated = allocated + $2 where id = $1', [from.receipt, amount]);
   if (from.credit) await ctx.db.q("update ar_invoices set paid = paid + $2, status = case when paid + $2 = gross then 'paid' else status end where id = $1", [from.credit, amount]);
-  if (amount === i.gross - i.paid) await finishTasks(ctx, ['call_customer', 'dispute'], invoiceId);
+  if (amount < i.gross - i.paid) return;
+  await finishTasks(ctx, ['call_customer', 'dispute'], invoiceId);
+  if (!(await overdue(ctx, i.customer_id)).size) await finishTasks(ctx, 'chase_customer', i.customer_id);
 }
 
 export interface NewReceipt { customerId: string; date: Day; amount: number; bankAccountId: string; reference?: string; allocate?: { invoiceId: string; amount: number }[] | 'auto' }
@@ -197,6 +199,8 @@ export async function setSaleDispute(ctx: Ctx, id: string, disputed: boolean, re
     if (i.status !== 'issued') throw new UserError(`${i.number} is ${i.status === 'draft' ? 'not issued yet' : 'already settled'}.`);
     await c.db.q('update ar_invoices set disputed = $2, dispute_reason = $3 where id = $1', [id, disputed, disputed ? reason : null]);
     await audit(c, 'ar_invoice', id, disputed ? 'disputed' : 'dispute_settled', `${i.number} ${disputed ? `disputed: ${reason}. Reminders have stopped.` : 'is no longer disputed. Reminders will resume.'}`);
+    // They have answered, so there is nobody to ring about a reminder.
+    if (disputed) await finishTasks(c, 'call_customer', id);
     if (disputed) await raiseTask(asSystem(c), { kind: 'dispute', title: `Settle the dispute on ${i.number}`, detail: `${i.customer}: ${reason}`, entity: 'ar_invoice', entityId: id, role: 'finance_manager', due: addDays(c.today, 7) });
     else await finishTasks(c, 'dispute', id);
   });
@@ -219,31 +223,61 @@ export async function writeOff(ctx: Ctx, id: string, reason: string): Promise<vo
 
 // Chasing --------------------------------------------------------------------------------------
 
-const STAGES = [{ stage: 3, after: 30 }, { stage: 2, after: 14 }, { stage: 1, after: 3 }];
+const STAGES = [{ stage: 3, after: 30 }, { stage: 2, after: 14 }, { stage: 1, after: 3 }], APART = 7;
 export const stageFor = (daysLate: number): number => STAGES.find((s) => daysLate >= s.after)?.stage ?? 0;
-/** One message per customer covering everything overdue, sent only when something has reached a new stage. */
-export async function chaseOverdue(ctx: Ctx): Promise<number> {
-  const rows = await ctx.db.q("select i.*, u.name as customer, u.email from ar_invoices i join customers u on u.id = i.customer_id where i.org_id = $1 and i.kind = 'invoice' and i.status = 'issued' and i.gross > i.paid and not i.disputed and u.chase and i.due_date < $2 order by i.customer_id, i.due_date", [ctx.org.id, ctx.today]);
+/** The reminder an invoice is ready for, or 0. They go in order and a week apart, so the first thing a customer hears is never a final demand. */
+const nextStage = (i: { due_date: Day; chase_stage: number; last_chased: Day | null }, today: Day): number =>
+  (stageFor(daysBetween(i.due_date, today)) > i.chase_stage && (!i.last_chased || daysBetween(i.last_chased, today) >= APART) ? i.chase_stage + 1 : 0);
+/** Everything late and not in dispute, for each customer. */
+async function overdue(ctx: Ctx, customerId: string | null = null): Promise<Map<string, any[]>> {
+  const rows = await ctx.db.q("select i.*, u.name as customer, u.email, u.chase from ar_invoices i join customers u on u.id = i.customer_id where i.org_id = $1 and i.kind = 'invoice' and i.status = 'issued' and i.gross > i.paid and not i.disputed and i.due_date < $2 and ($3::uuid is null or i.customer_id = $3) order by i.customer_id, i.due_date", [ctx.org.id, ctx.today, customerId]);
   const by = new Map<string, any[]>();
   for (const r of rows) by.set(r.customer_id, [...(by.get(r.customer_id) ?? []), r]);
+  return by;
+}
+async function chased(ctx: Ctx, i: any, stage: number, said: string): Promise<void> {
+  await ctx.db.q('update ar_invoices set chase_stage = $2, last_chased = $3 where id = $1', [i.id, stage, ctx.today]);
+  await audit(ctx, 'ar_invoice', i.id, 'chased', said);
+}
+/** For a customer somebody has rung or written to themselves. It counts as the next reminder, so the one after it comes in its turn. */
+export async function chasedByHand(ctx: Ctx, customerId: string, how: string): Promise<void> {
+  need(ctx, 'ar.process');
+  const said = how.trim();
+  if (said.length < 3) throw new UserError('Say how you chased them, and what they said.');
+  await inTx(ctx, async (c) => {
+    const inv = (await overdue(c, customerId)).get(customerId);
+    if (!inv) throw new UserError('Nothing they owe is late.');
+    for (const i of inv) { await chased(c, i, nextStage(i, c.today) || i.chase_stage, `${i.customer} chased about ${i.number}. ${full(said)}`); await finishTasks(c, 'call_customer', i.id); }
+    await audit(c, 'customer', customerId, 'chased', `${inv[0].customer} chased for ${money(sum(inv, (i) => i.gross - i.paid))}. ${full(said)}`);
+    await finishTasks(c, 'chase_customer', customerId);
+  });
+}
+/** One message per customer covering everything overdue, sent only when something has reached a new stage. Somebody who can't be emailed becomes a task. */
+export async function chaseOverdue(ctx: Ctx): Promise<number> {
+  const byHand: string[] = [];
   let sent = 0;
-  for (const [customerId, inv] of by) {
-    const moved = inv.filter((i) => stageFor(daysBetween(i.due_date, ctx.today)) > i.chase_stage);
-    if (!moved.length) continue;
-    const stage = Math.max(...moved.map((i) => stageFor(daysBetween(i.due_date, ctx.today))));
-    const total = sum(inv, (i) => i.gross - i.paid);
+  for (const [customerId, inv] of await overdue(ctx)) {
+    const moved = inv.filter((i) => nextStage(i, ctx.today));
+    if (!inv[0].chase || !moved.length) continue;
+    const stage = Math.max(...moved.map((i) => nextStage(i, ctx.today))), total = sum(inv, (i) => i.gross - i.paid), not = noEmail(ctx, inv[0].customer, inv[0].email);
+    if (not) {
+      byHand.push(customerId);
+      await raiseTask(ctx, { kind: 'chase_customer', title: `Chase ${inv[0].customer} for ${money(total)}`, detail: `${not}, so NewBooks can't remind them. ${inv.slice(0, 5).map((i) => `${i.number} was due on ${showDate(i.due_date)}`).join(', ')}${inv.length > 5 ? `, and ${inv.length - 5} more` : ''}.`, entity: 'customer', entityId: customerId, role: 'finance_assistant', due: addDays(ctx.today, 3) });
+      continue;
+    }
     const list = inv.map((i) => `${i.number}, due ${showDate(i.due_date)}: ${money(i.gross - i.paid)}`).join('\n');
-    const open = stage === 1 ? `Our records show ${money(total)} is now overdue. If you have paid in the last few days, please ignore this message.` : stage === 2 ? `We wrote to you recently about ${money(total)} that is overdue. Please arrange payment, or tell us if there is a problem with any of these invoices.` : `${money(total)} remains unpaid and is now seriously overdue. Please pay within seven days or call us to agree a plan.`;
+    const open = stage === 1 ? `Our records show ${money(total)} is now overdue. If you have paid in the last few days, please ignore this message.` : stage === 2 ? `We contacted you recently about ${money(total)} that is overdue. Please arrange payment, or tell us if there is a problem with any of these invoices.` : `${money(total)} remains unpaid and is now seriously overdue. Please pay within seven days or call us to agree a plan.`;
     await sendMessage(ctx, { kind: 'chase', to: inv[0].email, status: 'queued', entity: 'customer', entityId: customerId, customerId, subject: stage === 3 ? `Overdue account with ${ctx.org.name}: please respond` : `Payment reminder from ${ctx.org.name}`, body: `${open}\n\n${list}\n\nTotal ${money(total)}\n\nPlease quote the invoice number when you pay.\n\nCredit control\n${ctx.org.name}` });
     for (const i of moved) {
-      const s = stageFor(daysBetween(i.due_date, ctx.today));
-      await ctx.db.q('update ar_invoices set chase_stage = $2, last_chased = $3 where id = $1', [i.id, s, ctx.today]);
-      await audit(ctx, 'ar_invoice', i.id, 'chased', `Reminder ${s} prepared for ${i.customer}, ${daysBetween(i.due_date, ctx.today)} days after ${i.number} was due`);
+      const s = nextStage(i, ctx.today);
+      await chased(ctx, i, s, `Reminder ${s} prepared for ${i.customer}, ${daysBetween(i.due_date, ctx.today)} days after ${i.number} was due`);
       if (s === 3) await raiseTask(ctx, { kind: 'call_customer', title: `Call ${i.customer} about ${i.number}`, detail: `${money(i.gross - i.paid)} was due on ${showDate(i.due_date)}, and two reminders have gone unanswered.`, entity: 'ar_invoice', entityId: i.id, role: 'finance_manager', due: addDays(ctx.today, 2), high: true });
     }
     await automated(ctx, 'chase', 'customer', customerId);
     sent++;
   }
+  // Nobody has to chase someone who has paid, or who can be emailed after all.
+  await ctx.db.q("update tasks set status = 'done', done_at = nb_now() where org_id = $1 and kind = 'chase_customer' and status = 'open' and not entity_id = any($2::uuid[])", [ctx.org.id, byHand]);
   return sent;
 }
 
@@ -306,8 +340,9 @@ export async function saveCustomer(ctx: Ctx, s: CustomerIn, id?: string): Promis
   if (!Number.isInteger(s.termsDays) || s.termsDays < 0 || s.termsDays > 365) throw new UserError('Payment terms must be between 0 and 365 days.');
   return inTx(ctx, async (c) => {
     if (id) {
-      await one(c, 'select id from customers where org_id = $1 and id = $2 for update', [c.org.id, id]);
+      const old = await one(c, 'select email from customers where org_id = $1 and id = $2 for update', [c.org.id, id]);
       await c.db.q('update customers set name = $2, email = $3, terms_days = $4, chase = $5, address = $6 where id = $1', [id, s.name.trim(), s.email || null, s.termsDays, s.chase, s.address?.trim() || null]);
+      await readdress(c, 'customer_id', id, old.email, s.email || null);
       await audit(c, 'customer', id, 'updated', `${s.name} updated`);
       return id;
     }

@@ -132,7 +132,7 @@ To show the demonstration from a database of your own, run `npm run db:migrate` 
 
 ### Sending email
 
-Set `SMTP_URL` and `MAIL_FROM`. Until both are set, orders, reminders and remittances wait in Messages and nothing is sent. The demonstration and trial copies never send email.
+Set `SMTP_URL` and `MAIL_FROM`. Until both are set, nothing is sent. NewBooks says so on each order, invoice and remittance, so you can download it, send it yourself and mark it as sent. Late customers go on somebody's list to chase. Connecting email later doesn't send what was written before. The demonstration and trial copies never send email.
 
 ### Receiving email
 

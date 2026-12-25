@@ -1,4 +1,4 @@
-import type { Ctx, Permission, Role } from './context';
+import type { Ctx, Org, Permission, Role } from './context';
 import { ROLES, UserError, byOnePerson, can } from './context';
 import { type Day, showDate } from '@/lib/dates';
 
@@ -78,19 +78,21 @@ export async function rolesOf(ctx: Ctx): Promise<Role[]> {
   return [ctx.role, ...(Object.keys(STAND_IN) as Role[]).filter((r) => !held.has(r) && STAND_IN[r]!.find((x) => held.has(x)) === ctx.role)];
 }
 
+/** A reason names both steps, "You entered these, so someone else needs to check them.", so the same words serve when one person does both. */
+const STEPS = /^You (.+), so someone else needs to (.+)\.$/;
 export interface Second { ok: boolean; /** They prepared it too, and that is recorded. */ both: boolean; why: string }
 /** Whoever prepared something can't approve it, unless one person runs everything here, has said so in Settings, and nobody else could. */
 export async function second(ctx: Ctx, p: Permission, by: string | null | undefined, why: string): Promise<Second> {
   if (!by || by !== ctx.userId) return { ok: true, both: false, why: '' };
   if ([...(await rolesHeld(ctx, [by]))].some((r) => can(r, p))) return { ok: false, both: false, why };
-  if (byOnePerson(ctx.org)) return { ok: true, both: true, why: 'You prepared this yourself. Nobody else here can approve it, so it is recorded that you did both.' };
+  if (byOnePerson(ctx.org)) return { ok: true, both: true, why: why.replace(STEPS, 'You $1. Nobody else here can $2, so it is recorded that you did both.') };
   return { ok: false, both: false, why: `${why} Nobody else here can. ${can(ctx.role, 'settings.manage') ? 'Add someone in Settings, or say there that you run everything by yourself.' : 'Ask whoever manages settings to add someone.'}` };
 }
 /** The same rule for the change itself. Gives the words the audit trail adds when one person did both. */
 export async function signOff(ctx: Ctx, p: Permission, by: string | null | undefined, why: string): Promise<string> {
   const s = await second(ctx, p, by, why);
   if (!s.ok) throw new UserError(s.why);
-  return s.both ? ' by the person who prepared it, because nobody else can approve it' : '';
+  return s.both ? why.replace(STEPS, ' by the person who $1, because nobody else can $2') : '';
 }
 
 export interface NewTask { kind: string; title: string; detail?: string; entity: string; entityId: string; assignee?: string | null; role?: Role | null; due?: Day | null; high?: boolean; /** Whoever prepared it, when a second person has to look. */ not?: Out }
@@ -113,10 +115,29 @@ export async function finishTasks(ctx: Ctx, kind: string | string[], entityId: s
   return r.length;
 }
 
-/** Reminds the person who has the work, by email as well as on their list, and records that it was done. */
+// Email. Something only counts as sent, chased or reminded when it had somewhere to go.
+
+export const mailReady = (): boolean => !!process.env.SMTP_URL && !!process.env.MAIL_FROM;
+/** Organisations whose email never leaves NewBooks. What they send is only marked as sent. */
+export const keepsMail = (org: Pick<Org, 'settings'>): boolean => !!(org.settings?.demo || org.settings?.trial);
+export const canEmail = (org: Pick<Org, 'settings'>): boolean => keepsMail(org) || mailReady();
+/** Why an email to somebody can't go, or null when it can. */
+export const noEmail = (ctx: Ctx, name: string, to: string | null | undefined): string | null => (!canEmail(ctx.org) ? 'Email isn\'t connected' : to ? null : `${name} has no email address`);
+/** An address that is added or corrected also reaches whatever hasn't gone yet. A reply still goes to whoever asked. */
+export async function readdress(ctx: Ctx, whose: 'supplier_id' | 'customer_id', id: string, was: string | null, now: string | null): Promise<void> {
+  if (was === now) return;
+  await ctx.db.q(`update messages set to_addr = $3, status = case when $3::text is null then 'draft' else status end where org_id = $1 and ${whose} = $2 and direction = 'out' and kind <> 'enquiry_reply' and status in ('draft','queued','failed') and to_addr is not distinct from $4`, [ctx.org.id, id, now, was]);
+}
+
+/** An order or a payment that no longer stands. If the message about it hasn't gone, it never should. */
+export async function unsend(ctx: Ctx, kind: string, entityId: string): Promise<void> {
+  await ctx.db.q("update messages set status = 'discarded' where org_id = $1 and direction = 'out' and kind = $2 and entity_id = $3 and status in ('draft','queued','failed')", [ctx.org.id, kind, entityId]);
+}
+
+/** Emails the person who has the work, and records that it was done. Without email there is nothing to record, and it stays on their list. */
 export async function remind(ctx: Ctx, taskId: string, why?: string): Promise<{ reminders: number; name: string } | null> {
   const [t] = await ctx.db.q("select t.*, u.name, u.email from tasks t join users u on u.id = t.assignee_id where t.org_id = $1 and t.id = $2 and t.status = 'open'", [ctx.org.id, taskId]);
-  if (!t) return null;
+  if (!t || noEmail(ctx, t.name, t.email)) return null;
   await ctx.db.q('update tasks set reminders = reminders + 1, last_reminded = $2 where id = $1', [t.id, ctx.today]);
   await sendMessage(ctx, { kind: 'reminder', to: t.email, status: 'queued', entity: t.entity_type, entityId: t.entity_id, subject: t.title, body: `${t.name},\n\n${t.detail ?? t.title}\n\n${why ? `${why} ` : ''}${t.due_on && t.due_on < ctx.today ? `This was due on ${showDate(t.due_on)}. ` : ''}Please open NewBooks to complete it.\n\n${ctx.org.name}` });
   await audit(ctx, t.entity_type, t.entity_id, 'reminded', `${t.name} reminded: ${t.title}${why ? ` ${why}` : ''}`);
@@ -125,10 +146,11 @@ export async function remind(ctx: Ctx, taskId: string, why?: string): Promise<{ 
 }
 
 export interface NewMessage { kind: string; to: string | null; subject: string; body: string; status: 'draft' | 'queued'; entity?: string; entityId?: string; supplierId?: string; customerId?: string; replyTo?: string }
+/** What has nowhere to go when it is written waits for a person, so connecting email later never sends a pile of old messages. */
 export async function sendMessage(ctx: Ctx, m: NewMessage): Promise<string> {
   const [r] = await ctx.db.q<{ id: string }>(
-    `insert into messages (org_id, direction, kind, to_addr, subject, body, status, entity_type, entity_id, supplier_id, customer_id, in_reply_to, prepared_by, on_date)
-     values ($1,'out',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) returning id`,
-    [ctx.org.id, m.kind, m.to, m.subject, m.body, m.to ? m.status : 'draft', m.entity ?? null, m.entityId ?? null, m.supplierId ?? null, m.customerId ?? null, m.replyTo ?? null, ctx.system ? 'system' : 'user', ctx.today]);
+    `insert into messages (org_id, direction, kind, to_addr, subject, body, status, entity_type, entity_id, supplier_id, customer_id, in_reply_to, prepared_by, on_date, queued_at)
+     values ($1,'out',$2,$3,$4,$5,$6::text,$7,$8,$9,$10,$11,$12,$13, case when $6::text = 'queued' then nb_now() end) returning id`,
+    [ctx.org.id, m.kind, m.to, m.subject, m.body, noEmail(ctx, '', m.to) ? 'draft' : m.status, m.entity ?? null, m.entityId ?? null, m.supplierId ?? null, m.customerId ?? null, m.replyTo ?? null, ctx.system ? 'system' : 'user', ctx.today]);
   return r.id;
 }

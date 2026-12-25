@@ -51,14 +51,17 @@ describe('receivables and banking', () => {
     expect(aged.find((x) => x.party === 'Harbour Hotels Ltd')).toMatchObject({ total: 140_000, buckets: [0, 140_000, 0, 0, 0] });
     for (const d of ['2026-08-31', '2026-09-30', '2026-10-11', '2026-10-12']) { const [{ l }] = await w.db.q("select coalesce(sum(amount),0) as l from ledger_lines where org_id = $1 and control = 'ar' and date <= $2", [w.org.id, d]); expect(sum(await openSales(w.as('manager'), d), (x) => x.outstanding)).toBe(l); }
   });
-  it('chases once per stage and never while disputed', async () => {
-    const sys = asSystem(w.as('manager'));
-    expect(await chaseOverdue(sys)).toBe(1); expect(await chaseOverdue(sys)).toBe(0);
-    w.at('2026-10-16'); expect(await chaseOverdue(asSystem(w.as('manager')))).toBe(1);
+  it('chases in order and a week apart, and never while disputed', async () => {
+    const chase = () => chaseOverdue(asSystem(w.as('manager'))), stages = async () => [(await get(b)).chase_stage, (await get(c)).chase_stage];
+    expect(await chase()).toBe(1); expect(await chase()).toBe(0);
+    // Two weeks late by now, but they heard from us two days ago.
+    w.at('2026-10-16'); expect(await chase()).toBe(0); expect(await stages()).toEqual([1, 0]);
+    w.at('2026-10-21'); expect(await chase()).toBe(1); expect(await stages()).toEqual([2, 0]);
     w.at('2026-11-20'); await setSaleDispute(w.as('assistant'), b, true, 'Snagging list open');
-    expect(await chaseOverdue(asSystem(w.as('manager')))).toBe(1); // Eastmere only
-    expect((await get(b)).chase_stage).toBe(2);
-    await setSaleDispute(w.as('assistant'), b, false); expect(await chaseOverdue(asSystem(w.as('manager')))).toBe(1);
+    expect(await chase()).toBe(1); // Eastmere only
+    // However late it is, the first thing a customer hears is polite.
+    expect(await stages()).toEqual([2, 1]); expect((await w.db.q("select body from messages where kind = 'chase' and customer_id = $1", [w.customer.council]))[0].body).toContain('If you have paid in the last few days');
+    await setSaleDispute(w.as('assistant'), b, false); expect(await chase()).toBe(1); expect(await stages()).toEqual([3, 1]);
     expect((await w.db.q("select count(*) as n from tasks where kind = 'call_customer' and status = 'open'"))[0].n).toBe(1);
   });
   it('reads both statement layouts and refuses a bad row', () => {
