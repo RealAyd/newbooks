@@ -14,7 +14,7 @@ import { money } from '@/lib/money';
 export interface EmployerRow {
   org_id: string; paye_office: string | null; paye_reference: string | null; accounts_reference: string | null; starts_on: Day; small_employer: boolean; allowance: boolean; levy: boolean; quarterly: boolean;
   before: { year?: number; allowance?: number; recovered?: number; compensation?: number; levy?: number; paybill?: number }; pension_name: string | null; pension_reference: string | null; pension_relief: Scheme['relief'] | null; pension_on: Scheme['on'] | null;
-  pension_employer: number | null; pension_employee: number | null; pension_occupational: boolean; pension_wait: number; reenrol_on: Day | null; bank_account_id: string | null; each_person: boolean;
+  pension_employer: number | null; pension_employee: number | null; pension_occupational: boolean; pension_wait: number; reenrol_on: Day | null; bank_account_id: string | null; each_person: boolean; /** Their part of the levy allowance, when connected employers share it. */ levy_share: number | null;
   /** How people reach the pension provider to opt out. */ pension_contact: string | null; email_slips: boolean;
 }
 export interface ScheduleRow extends Schedule { id: string; name: string; active: boolean }
@@ -52,6 +52,7 @@ export async function payAccounts(c: Ctx): Promise<Record<PayAccount, Account>> 
 export interface EmployeeRow {
   id: string; number: string; user_id: string | null; schedule_id: string; title: string | null; first_names: string; last_name: string; nino: string | null; born: Day; gender: 'F' | 'M' | null; address: string | null; postcode: string | null; country: string | null; email: string | null; job: string | null;
   started_on: Day; paid_from: Day; left_on: Day | null; died: boolean; tax_code: string; tax_week1: boolean; tax_from: Day; ni_basis: Person['niBasis']; ni_until: Day | null; apprentice_from: Day | null; workplace_postcode: string | null; director_from: Day | null; director_to: Day | null; director_way: 'yearly' | 'usual'; loan_plan: Person['plan']; postgrad: boolean;
+  /** What the system before called them. */ old_number: string | null; /** Taken on for one payment only. */ once: boolean;
   statement: 'A' | 'B' | 'C' | null; /** They gave us the P45 from their last job. */ p45: boolean; earlier_year: number | null; earlier_pay: number; earlier_tax: number; irregular: boolean; pension: Person['pension']; pension_from: Day | null; pension_left: Day | null; pension_refund: boolean; pension_why: string | null; pension_told: Day | null; pension_notice: Day | null; pension_employee: number | null; pension_employer: number | null;
   sort_code: string | null; account_number: string | null; account_name: string | null; bank_by: string | null; bank_on: Day | null;
 }
@@ -75,7 +76,7 @@ export async function load(c: Ctx, ids: string[], not?: string): Promise<(Person
   return rows.map((e) => {
     const b = before.filter((x) => x.employee_id === e.id).sort((x, y) => y.year - x.year)[0];
     return {
-      row: e, id: e.id, number: e.number, name: fullName(e), born: e.born, started: e.started_on, paidFrom: e.paid_from, left: e.left_on, died: e.died, nino: e.nino, payee: e.account_number ? `${e.sort_code} ${e.account_number}` : null, bankOn: e.bank_on, bankBy: e.bank_name,
+      row: e, id: e.id, number: e.number, name: fullName(e), born: e.born, started: e.started_on, paidFrom: e.paid_from, left: e.left_on, died: e.died, once: e.once, nino: e.nino, payee: e.account_number ? `${e.sort_code} ${e.account_number}` : null, bankOn: e.bank_on, bankBy: e.bank_name,
       code: e.tax_code, week1: e.tax_week1, taxFrom: e.tax_from, niBasis: e.ni_basis, niUntil: e.ni_until, apprenticeFrom: e.apprentice_from, directorFrom: e.director_from, directorTo: e.director_to, directorWay: e.director_way, plan: e.loan_plan, postgrad: e.postgrad,
       earlier: e.earlier_year ? { year: e.earlier_year, pay: e.earlier_pay, tax: e.earlier_tax } : null, pension: e.pension, pensionFrom: e.pension_from, pensionLeft: e.pension_left, refund: e.pension_refund, pensionEmployee: e.pension_employee, pensionEmployer: e.pension_employer,
       pay: (P.get(e.id) ?? []).map((x) => ({ from: x.from_date, basis: x.basis, amount: x.amount, hours: x.hours, works: [...x.works].map(Number), departmentId: x.department_id, fundId: x.fund_id, by: x.who })),
@@ -95,7 +96,7 @@ export async function load(c: Ctx, ids: string[], not?: string): Promise<(Person
 
 // Time away ----------------------------------------------------------------------------------------
 
-export interface AbsenceRow { id: string; employee_id: string; kind: Leave; starts_on: Day; ends_on: Day | null; about: Day | null; entitled: boolean; why_not: string | null; awe: number | null; awe_how: string | null; awe_typed: boolean; full_pay: boolean; weeks: number | null; linked_to: string | null; had: number; settled_to: Day | null; ssp1_on: Day | null; void: boolean }
+export interface AbsenceRow { id: string; employee_id: string; kind: Leave; starts_on: Day; ends_on: Day | null; about: Day | null; entitled: boolean; why_not: string | null; awe: number | null; awe_how: string | null; awe_typed: boolean; full_pay: boolean; weeks: number | null; linked_to: string | null; had: number; settled_to: Day | null; ssp1_on: Day | null; void: boolean; /** The other parent, whom HMRC asks about for shared parental pay. */ partner_first: string | null; partner_last: string | null; partner_nino: string | null; /** For bereavement pay in Northern Ireland. */ ni_postcode: string | null; miscarriage: boolean | null }
 /** How each reason for having no sick pay begins, which is also how the right box on form SSP1 is found. */
 export const NO_SICK = { baby: 'There is no sick pay in the 39 weeks', years: 'This is one of a series of linked spells', had: 'They have had the most sick pay there is', nothing: 'They were paid nothing in the eight weeks before' } as const;
 const spell = (x: AbsenceRow) => ({ id: x.id, kind: x.kind, start: x.starts_on, end: x.ends_on, linkedTo: x.linked_to, void: x.void });

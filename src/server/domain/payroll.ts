@@ -10,11 +10,12 @@ import { STANDING } from '../payroll/deductions';
 import { Working, explain } from '../payroll/explain';
 import { LEAVE, Leave, isFamily } from '../payroll/leave';
 import { LINES, LineKind, STATUTORY } from '../payroll/slip';
+import { levyDue } from '../payroll/rti';
 import { LAST } from '../payroll/years';
 import type { Scheme } from '../payroll/deductions';
 import { Day, addDays, addMonths, isDay, showDate } from '@/lib/dates';
 import { parseCsv } from '@/lib/csv';
-import { bp, lineTotal, money, mulDiv, parseHours, sum } from '@/lib/money';
+import { bp, lineTotal, money, parseHours, sum } from '@/lib/money';
 import { linesOf, listed, plain, upper } from '@/lib/words';
 
 export interface Run {
@@ -34,7 +35,7 @@ async function workOut(c: Ctx, r: Run & { schedule: ScheduleRow }): Promise<Work
   const e = await theEmployer(c), y = yearFor(r.pay_day), flags: RunFlag[] = [];
   const typed = Map.groupBy(await c.db.q<any>('select s.employee_id, l.*, u.name as who from payslip_lines l join payslips s on s.id = l.payslip_id join users u on u.id = l.by_hand where l.org_id = $1 and s.run_id = $2 order by l.line_no', [c.org.id, r.id]), (l) => l.employee_id as string);
   const ids = r.kind === 'extra' ? await c.db.q<{ id: string }>('select employee_id as id from payslips where org_id = $1 and run_id = $2', [c.org.id, r.id])
-    : await c.db.q<{ id: string }>('select id from employees where org_id = $1 and schedule_id = $2 and started_on <= $3 and paid_from <= $3 and (left_on is null or left_on >= $4)', [c.org.id, r.schedule_id, r.ends_on, addMonths(r.starts_on, -15)]);
+    : await c.db.q<{ id: string }>('select id from employees where org_id = $1 and schedule_id = $2 and started_on <= $3 and paid_from <= $3 and not once and (left_on is null or left_on >= $4)', [c.org.id, r.schedule_id, r.ends_on, addMonths(r.starts_on, -15)]);
   const made: Worked['made'] = [];
   for (const p of await load(c, ids.map((x) => x.id), r.id)) {
     const flag = (level: Flag['level'], text: string) => flags.push({ level, text, employeeId: p.id, name: p.name });
@@ -138,6 +139,8 @@ export async function prepareExtra(ctx: Ctx, o: { scheduleId: string; payDay: Da
     const e = await theEmployer(c), s = await one<ScheduleRow>(c, 'select * from pay_schedules where org_id = $1 and id = $2', [c.org.id, o.scheduleId]);
     if (o.payDay < e.starts_on) throw new UserError(`Pay before ${showDate(e.starts_on)} was worked out somewhere else.`);
     const who = await c.db.q<{ id: string; schedule_id: string }>('select id, schedule_id from employees where org_id = $1 and id = any($2::uuid[])', [c.org.id, o.employeeIds]);
+    const had = await maybe<EmployeeRow & { run: string }>(c, "select e.*, r.number as run from employees e join payslips s on s.employee_id = e.id join pay_runs r on r.id = s.run_id where e.org_id = $1 and e.id = any($2::uuid[]) and e.once and r.status <> 'cancelled' order by r.number limit 1", [c.org.id, o.employeeIds]);
+    if (had) throw new UserError(`${fullName(had)} was taken on for one payment, and ${had.run} has it. If there is more work for them, add them again.`);
     if (who.length !== new Set(o.employeeIds).size || who.some((x) => x.schedule_id !== s.id)) throw new UserError('Choose people who are paid on the same days.');
     const next = await nextUnpaid(c, s, e);
     if (next.pays <= o.payDay && next.pays >= e.starts_on) throw new UserError(`Work out the pay for ${periodName(s, next)} first. Each payslip carries on from the one before.`);
@@ -152,6 +155,19 @@ export async function prepareExtra(ctx: Ctx, o: { scheduleId: string; payDay: Da
     await audit(c, 'pay_run', id, 'prepared', `${r.number} started for ${runName(r, s)}: ${who.length} ${who.length === 1 ? 'person' : 'people'}`);
     await raiseTask(asSystem(c), { kind: 'check_pay', title: `Finish ${runName(r, s)}`, detail: `Enter what each person is being paid in ${r.number}, then send it for approval.`, entity: 'pay_run', entityId: id, assignee: c.userId, role: 'management_accountant', due: r.bank_day });
     return { id, number: r.number };
+  });
+}
+
+/** Starts the one payment for somebody who was taken on for a single piece of work, with the amount already in it. */
+export async function payOnce(ctx: Ctx, o: { employeeId: string; payDay: Day; amount: number; name?: string | null }): Promise<{ id: string; number: string }> {
+  need(ctx, 'payroll.run');
+  if (!(o.amount > 0)) throw new UserError('Enter what they are being paid.');
+  return inTx(ctx, async (c) => {
+    const p = await one<EmployeeRow>(c, 'select * from employees where org_id = $1 and id = $2', [c.org.id, o.employeeId], 'That person was not found.');
+    if (!p.once) throw new UserError(`${fullName(p)} is paid with everybody else.`);
+    const r = await prepareExtra(c, { scheduleId: p.schedule_id, payDay: o.payDay, employeeIds: [p.id] });
+    await typeLine(c, { runId: r.id, employeeId: p.id, kind: 'other', name: o.name?.trim() || `Work from ${showDate(p.started_on)} to ${showDate(p.left_on)}`, amount: o.amount });
+    return r;
   });
 }
 
@@ -340,7 +356,7 @@ async function employerSide(c: Ctx, e: EmployerRow, r: Run): Promise<Pick<Run, '
   return {
     allowance: e.allowance ? Math.min(y.allowance, employerNi) - had.allowance - (b.allowance ?? 0) : 0,
     recovered: (e.small_employer ? family : bp(family, y.recover.usual)) - had.recovered - (b.recovered ?? 0), compensation: (e.small_employer ? bp(family, y.recover.small - 10_000) : 0) - had.compensation - (b.compensation ?? 0),
-    levy: e.levy ? Math.max(0, bp(s.bill + (b.paybill ?? 0), y.levy.rate) - mulDiv(y.levy.allowance, r.tax_month, 12)) - had.levy - (b.levy ?? 0) : 0,
+    levy: e.levy ? levyDue(s.bill + (b.paybill ?? 0), y.levy.rate, e.levy_share ?? y.levy.allowance, r.tax_month) - had.levy - (b.levy ?? 0) : 0,
   };
 }
 
@@ -529,7 +545,7 @@ export async function undoPayment(c: Ctx, j: { id: string; date: Day }, why: str
 
 /** The day NewBooks works a pay out by itself: far enough ahead for the hours to go in and a second person to look. */
 const startsOn = (s: Schedule, p: Period): Day => addDays(p.bank, s.frequency === 'month' ? -10 : -4);
-const due = (c: Ctx, s: ScheduleRow, p: Period): Promise<{ n: number }[]> => c.db.q<{ n: number }>(`select count(*) as n from employees e where e.org_id = $1 and e.schedule_id = $2 and e.started_on <= $3 and ${HERE('$4::date', '$3::date')}`, [c.org.id, s.id, p.end, p.start]);
+const due = (c: Ctx, s: ScheduleRow, p: Period): Promise<{ n: number }[]> => c.db.q<{ n: number }>(`select count(*) as n from employees e where e.org_id = $1 and e.schedule_id = $2 and e.started_on <= $3 and not e.once and ${HERE('$4::date', '$3::date')}`, [c.org.id, s.id, p.end, p.start]);
 export interface Ahead { schedule: ScheduleRow; period: Period; name: string; /** When NewBooks works it out by itself. */ works: Day; people: number; /** The rates for its tax year are held. */ known: boolean; /** A pay on the same days that is still being checked, which has to be finished first. */ draft: string | null }
 /** The next pay on each pay day in use that nobody has started yet. */
 export async function ahead(ctx: Ctx): Promise<Ahead[]> {

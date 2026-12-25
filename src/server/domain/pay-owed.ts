@@ -194,7 +194,7 @@ export async function payChecks(ctx: Ctx, p: { start_date: Day; end_date: Day; n
   const out: PayCheck[] = [], missing: string[] = [], had: string[] = [];
   for (const s of await schedules(ctx)) for (let k = periodOn(s, addMonths(p.start_date, -1)); (k.end < k.pays ? k.end : k.pays) <= p.end_date; k = nextPeriod(s, k)) {
     if ((k.end < k.pays ? k.end : k.pays) < p.start_date || k.pays < e.starts_on) continue;
-    if (!(await maybe(ctx, 'select 1 from employees where org_id = $1 and schedule_id = $2 and started_on <= $3 and paid_from <= $3 and (left_on is null or left_on >= $4) limit 1', [ctx.org.id, s.id, k.end, k.start]))) continue;
+    if (!(await maybe(ctx, 'select 1 from employees where org_id = $1 and schedule_id = $2 and started_on <= $3 and paid_from <= $3 and not once and (left_on is null or left_on >= $4) limit 1', [ctx.org.id, s.id, k.end, k.start]))) continue;
     const ok = await maybe(ctx, `select 1 from pay_runs where org_id = $1 and schedule_id = $2 and starts_on = $3 and kind = 'regular' and status in ${STANDS}`, [ctx.org.id, s.id, k.start]);
     (ok ? had : missing).push(runName({ kind: 'regular', starts_on: k.start, ends_on: k.end, pay_day: k.pays }, s));
   }

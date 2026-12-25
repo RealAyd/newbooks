@@ -25,6 +25,9 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      # HMRC's own layouts and business rules, over payroll reports that NewBooks makes.
+      - run: python3 -m venv .data/python && .data/python/bin/pip install --quiet lxml==6.1.3
+      - run: PYTHON=.data/python/bin/python npm run check:hmrc
 
   # The embedded database is the newest Postgres. This is the oldest one NewBooks supports.
   postgres:

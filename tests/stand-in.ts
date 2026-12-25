@@ -16,7 +16,7 @@ export async function standIns(start: Partial<Record<ServiceKey, State>>, day: s
       const [, k, ...rest] = (q.url ?? '').split('?')[0].split('/') as [string, ServiceKey, ...string[]], body = Buffer.concat(parts).toString('utf8'), headers = Object.fromEntries(Object.entries(q.headers).map(([n, v]) => [n, String(v)]));
       seen.push({ method: q.method ?? '', path: q.url ?? '', headers, body });
       try {
-        const r = await STAND_INS[k].answer(new Request(`http://stand.in${q.url}`, { method: q.method, headers, ...(body ? { body } : {}) }), `/${rest.join('/')}`, state[k], hour());
+        const r = await STAND_INS[k].answer(new Request(`http://${headers.host}${q.url}`, { method: q.method, headers, ...(body ? { body } : {}) }), `/${rest.join('/')}`, state[k], hour());
         a.writeHead(r.status, Object.fromEntries(r.headers)); a.end(Buffer.from(await r.arrayBuffer()));
       } catch (e) { if ((e as Error).message !== 'lost') console.error(e); q.socket.destroy(); }
     });

@@ -7,7 +7,7 @@ import { type Owes, payEach, payOwed, undoOwed } from '@/server/domain/pay-owed'
 import { dropP45, gaveForms, gaveSsp1, makeP45, makeP60s, sendPension, toldPension } from '@/server/domain/pay-papers';
 import { type Imported, importPeople } from '@/server/domain/pay-import';
 import { employer } from '@/server/domain/pay-records';
-import { approvePay, bringHours, cancelPay, clearLine, prepareExtra, prepareRun, recordPaid, returnPay, sendBack, submitPay, typeHours, typeLine, undoPaid } from '@/server/domain/payroll';
+import { approvePay, bringHours, cancelPay, clearLine, payOnce, prepareExtra, prepareRun, recordPaid, returnPay, sendBack, submitPay, typeHours, typeLine, undoPaid } from '@/server/domain/payroll';
 import type { OrderKind, PensionOn, Relief } from '@/server/payroll/deductions';
 import type { Frequency } from '@/server/payroll/calendar';
 import { LEAVE, type Leave } from '@/server/payroll/leave';
@@ -33,7 +33,7 @@ export async function employerForm(f: FormData): Promise<Said> {
     const paye = v.text('paye'), m = /^(\d{3})\s*\/?\s*([A-Za-z0-9]{1,10})$/.exec(paye), first = !(await employer(c)), owed = (k: string, label: string) => v.moneyOr(k, label, 0);
     if (paye && !m) throw new UserError('An employer PAYE reference is three figures, a slash, and up to ten letters and figures, such as 123/AB456.');
     await staff.saveEmployer(c, {
-      payeOffice: m?.[1] ?? null, payeReference: m?.[2] ?? null, accountsReference: v.maybe('accounts'), startsOn: v.day('starts', 'The first pay day here'), small: v.yes('small'), allowance: v.yes('allowance'), levy: v.yes('levy'), quarterly: v.text('often') === 'quarter', bankAccountId: v.idOrNone('bank'), eachPerson: v.text('each') === 'each', emailSlips: v.yes('email'),
+      payeOffice: m?.[1] ?? null, payeReference: m?.[2] ?? null, accountsReference: v.maybe('accounts'), startsOn: v.day('starts', 'The first pay day here'), small: v.yes('small'), allowance: v.yes('allowance'), levy: v.yes('levy'), levyShare: v.text('levy_share') ? v.money('levy_share', 'Your share of the levy allowance') : null, quarterly: v.text('often') === 'quarter', bankAccountId: v.idOrNone('bank'), eachPerson: v.text('each') === 'each', emailSlips: v.yes('email'),
       before: { allowance: owed('had_allowance', 'Employment Allowance used'), recovered: owed('had_recovered', 'Family leave pay reclaimed'), compensation: owed('had_compensation', 'Compensation for employer National Insurance'), levy: owed('had_levy', 'Apprenticeship Levy paid'), paybill: owed('had_paybill', 'Pay the levy was worked out on') },
     });
     return first ? { go: '/payroll/settings', said: 'Payroll is set up. Next, say when people are paid.' } : 'Payroll settings saved.';
@@ -59,7 +59,7 @@ export async function useDay(f: FormData): Promise<Said> { return act(f, async (
 
 const detailsOf = (v: Fields): staff.DetailsIn => ({
   title: v.maybe('title'), firstNames: v.text('first'), lastName: v.text('last'), nino: v.maybe('nino'), born: v.day('born', 'Date of birth'), gender: (v.maybe('gender') as 'F' | 'M' | null), address: v.maybe('address'), postcode: v.maybe('postcode'), country: v.maybe('country'), email: v.maybe('email'), job: v.maybe('job'),
-  scheduleId: v.id('schedule', 'when they are paid'), startedOn: v.day('started', 'Start date'), userId: v.idOrNone('user'), irregular: v.yes('irregular'),
+  scheduleId: v.id('schedule', 'when they are paid'), startedOn: v.day('started', 'Start date'), userId: v.idOrNone('user'), irregular: v.yes('irregular'), oldNumber: v.maybe('old_number'), once: v.yes('once'), lastDay: v.yes('once') ? v.day('last_day', 'The last day of the work') : null,
 });
 const rateOf = (v: Fields, from: string): staff.PayIn => {
   const basis = v.text('basis') === 'hourly' ? 'hourly' as const : 'salary' as const, works = v.all('works').map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n <= 6);
@@ -80,7 +80,7 @@ export async function hire(f: FormData): Promise<Said> {
     return { go: page(p.id), said: `${d.firstNames} ${d.lastName} has been added, with payroll number ${p.number}.` };
   });
 }
-export async function details(f: FormData): Promise<Said> { return act(f, async (c, v) => { await staff.saveDetails(c, v.id(), detailsOf(v)); return 'Details saved.'; }); }
+export async function details(f: FormData): Promise<Said> { return act(f, async (c, v) => { const more = await staff.saveDetails(c, v.id(), detailsOf(v)); return `Details saved.${more ? ` ${more}` : ''}`; }); }
 export async function tax(f: FormData): Promise<Said> { return act(f, async (c, v) => { await staff.saveTax(c, v.id(), taxOf(v)); return 'Tax and National Insurance saved. Pay that is still being checked has been worked out again.'; }); }
 export async function payee(f: FormData): Promise<Said> {
   return act(f, async (c, v) => { await staff.savePayee(c, v.id(), v.text('do') === 'remove' ? null : { sortCode: v.text('sort'), accountNumber: v.text('account'), accountName: v.maybe('account_name') }); return v.text('do') === 'remove' ? 'Bank details taken off.' : 'Bank details saved. The next pay run says they changed, so that whoever checks it can make sure.'; });
@@ -114,7 +114,8 @@ export async function away(f: FormData): Promise<Said> {
     if (v.text('do') === 'remove') { await staff.dropAbsence(c, v.id('absence')); return 'Taken out. If it had been paid, their next pay puts that right.'; }
     const kind = v.text('kind') as Leave, k = LEAVE[kind];
     if (!k) throw new UserError('Choose what kind of time away it is.');
-    await staff.recordAbsence(c, v.id(), { kind, from: v.day('from', 'The first day away'), to: v.dayOr('to'), about: k.asks ? v.day('about', k.asks) : null, fullPay: v.yes('full'), weeks: v.numberOr('weeks', 'Weeks'), whyNot: v.yes('not') ? v.need('why_not', 'The reason they can\'t have it') : null, average: v.text('average') ? v.money('average', 'Average weekly earnings') : null, settledTo: v.dayOr('settled'), had: v.numberOr('had', 'Days already paid') ?? 0 }, v.idOrNone('absence'));
+    await staff.recordAbsence(c, v.id(), { kind, from: v.day('from', 'The first day away'), to: v.dayOr('to'), about: k.asks ? v.day('about', k.asks) : null, fullPay: v.yes('full'), weeks: v.numberOr('weeks', 'Weeks'), whyNot: v.yes('not') ? v.need('why_not', 'The reason they can\'t have it') : null, average: v.text('average') ? v.money('average', 'Average weekly earnings') : null, settledTo: v.dayOr('settled'), had: v.numberOr('had', 'Days already paid') ?? 0,
+      partner: { firstNames: v.maybe('partner_first'), lastName: v.maybe('partner_last'), nino: v.maybe('partner_nino') }, niPostcode: v.yes('north') ? v.need('ni_postcode', 'The postcode of the place they work') : null, miscarriage: v.yes('miscarriage') }, v.idOrNone('absence'));
     return v.idOrNone('absence') ? 'Saved.' : 'Recorded. It is in the next pay that covers it.';
   });
 }
@@ -173,6 +174,9 @@ export async function pensionLetter(f: FormData): Promise<Said> {
 export async function prepare(f: FormData): Promise<Said> { return act(f, async (c, v) => { const r = await prepareRun(c, v.id('schedule', 'when they are paid')); return { go: `/payroll/runs/${r.id}`, said: `${r.number} has been worked out.` }; }); }
 export async function extra(f: FormData): Promise<Said> {
   return act(f, async (c, v) => { const r = await prepareExtra(c, { scheduleId: v.id('schedule', 'when they are usually paid'), payDay: v.day('day', 'The day they will be paid'), employeeIds: v.all('person').filter(isId) }); return { go: `/payroll/runs/${r.id}`, said: `${r.number} is ready. Open each person and add what they are being paid.` }; });
+}
+export async function paidOnce(f: FormData): Promise<Said> {
+  return act(f, async (c, v) => { const r = await payOnce(c, { employeeId: v.id(), payDay: v.day('day', 'The day they will be paid'), amount: v.money('amount', 'What they are being paid'), name: v.text('name') }); return { go: `/payroll/runs/${r.id}`, said: `${r.number} is ready to check and send for approval.` }; });
 }
 export async function line(f: FormData): Promise<Said> {
   return act(f, async (c, v) => {

@@ -1,6 +1,7 @@
 import type { Ctx } from '../../context';
 import type { ServiceKey } from '../services';
 import type { State } from './agree';
+import { hmrcOnline } from './hmrc-online';
 import { hmrcVat } from './hmrc-vat';
 
 /**
@@ -13,7 +14,7 @@ export interface StandIn {
   /** Answers one request, and changes what it remembers. */
   answer(req: Request, path: string, s: State, at: Date): Promise<Response>;
 }
-export const STAND_INS: Record<ServiceKey, StandIn> = { hmrc_vat: hmrcVat };
+export const STAND_INS: Record<ServiceKey, StandIn> = { hmrc_vat: hmrcVat, hmrc_online: hmrcOnline };
 
 /** The day the organisation is on, at this moment's time, so that a demonstration held on an earlier or later day makes sense. */
 const clock = (ctx: Ctx): Date => new Date(`${ctx.today}${new Date().toISOString().slice(10)}`);

@@ -371,7 +371,7 @@ describe('A whole payslip', () => {
   });
   it('uses a week\'s limits for a one-off payment after somebody has left', () => {
     // Student loans follow the same week: 9% of the £34.91 above £565.09 is £3.14, taken as £3.
-    const s = work({ ...base, code: '0T', week1: true, oneOff: true, plan: '2', postgrad: true, lines: [line('holiday', 60_000)] });
+    const s = work({ ...base, code: '0T', week1: true, span: 7, plan: '2', postgrad: true, lines: [line('holiday', 60_000)] });
     expect([s.ni.employee, s.student, s.postgrad, s.tax.tax]).toEqual([2864, 300, 1_100, 12_000]);
   });
 });

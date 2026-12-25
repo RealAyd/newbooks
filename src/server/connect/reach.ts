@@ -11,6 +11,8 @@ export interface Ask {
   again?: boolean;
   /** The code this service answers with when there is simply nothing there, which is no problem. */
   none?: string;
+  /** What is wrong with an answer that came back as if all was well, for the call log. */
+  wrong?: (a: Answer) => string | null;
   seconds?: number;
   connectionId?: string | null; practice: boolean;
 }
@@ -50,7 +52,7 @@ export async function reach(ctx: Ctx, k: ServiceKey, a: Ask): Promise<Answer> {
       fault = { code, words: code === 'TimeoutError' || /TIMEOUT/.test(code) ? 'No answer in time' : `Couldn't connect (${code})` };
     }
     await ctx.db.q('insert into outside_calls (org_id, connection_id, service, what, method, address, status, ms, problem, reference, practice, user_id) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)',
-      [ctx.org.id, a.connectionId ?? null, k, a.what, method, shown(a.url), answer?.status ?? null, Date.now() - began, fault?.words ?? (answer!.ok || (a.none && answer!.body?.code === a.none) || (answer!.status >= 300 && answer!.status < 400) ? null : String(answer!.body?.message ?? answer!.body?.error_description ?? answer!.body?.error ?? 'Refused').slice(0, 300)),
+      [ctx.org.id, a.connectionId ?? null, k, a.what, method, shown(a.url), answer?.status ?? null, Date.now() - began, fault?.words ?? (answer!.ok ? a.wrong?.(answer!) ?? null : (a.none && answer!.body?.code === a.none) || (answer!.status >= 300 && answer!.status < 400) ? null : String(answer!.body?.message ?? answer!.body?.error_description ?? answer!.body?.error ?? 'Refused').slice(0, 300)),
         answer?.headers.get('x-correlationid') ?? answer?.headers.get('x-request-id') ?? null, a.practice, ctx.system ? null : ctx.userId]);
     if (answer && answer.status !== 429 && !(answer.status >= 500 && again)) return answer;
     if (answer && last) return answer;

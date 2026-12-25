@@ -51,6 +51,12 @@ export function limits(y: TaxYear, count: number, of: 12 | 52): Limits {
   const n = (year: number) => (count === 1 ? Math.round(year / 100 / of) : Math.ceil((year / 100) * count / of)) * 100;
   return { lel: of === 52 ? y.ni.lelWeek * count : n(y.ni.lel), st: n(y.ni.st), pt: n(y.ni.pt), fust: n(y.ni.fust), uel: n(y.ni.uel) };
 }
+/** The thresholds for a length of time that isn't a pay period, such as one short job. Odd days count as parts of a week and of 365. */
+export function limitsOver(y: TaxYear, days: number): Limits {
+  if (days % 7 === 0) return limits(y, days / 7, 52);
+  const part = (whole: number, of: number) => Math.floor((whole * days) / of) + (((whole * days) % of) * 2 > of ? 1 : 0);
+  return { lel: part(y.ni.lelWeek, 7), st: part(y.ni.st, 365), pt: part(y.ni.pt, 365), fust: part(y.ni.fust, 365), uel: part(y.ni.uel, 365) };
+}
 export const yearly = (y: TaxYear): Limits => ({ lel: y.ni.lel, st: y.ni.st, pt: y.ni.pt, fust: y.ni.fust, uel: y.ni.uel });
 /** Somebody who becomes a director part way through the year: the limits for the weeks that are left. */
 export const partYear = (y: TaxYear, weeks: number): Limits => (weeks >= 52 ? yearly(y) : limits(y, weeks, 52));

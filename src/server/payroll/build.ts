@@ -24,7 +24,7 @@ export interface Past {
 }
 export interface Before { year: number; taxable: number; tax: number; leaving: number; ni: NiToDate[] }
 export interface Person {
-  id: string; number: string; name: string; born: Day; started: Day; /** The first day paid here. Anything earlier was paid somewhere else. */ paidFrom: Day; left: Day | null; /** Their last day is the day they died. */ died?: boolean; nino: string | null; payee: string | null; bankOn: Day | null; bankBy: string | null;
+  id: string; number: string; name: string; born: Day; started: Day; /** The first day paid here. Anything earlier was paid somewhere else. */ paidFrom: Day; left: Day | null; /** Their last day is the day they died. */ died?: boolean; /** Taken on for one payment only, which has rules of its own. */ once?: boolean; nino: string | null; payee: string | null; bankOn: Day | null; bankBy: string | null;
   code: string; week1: boolean; taxFrom: Day; niBasis: NiBasis; niUntil: Day | null; apprenticeFrom: Day | null; directorFrom: Day | null; directorTo: Day | null; directorWay: 'yearly' | 'usual';
   plan: Plan | null; postgrad: boolean; earlier: { year: number; pay: number; tax: number } | null;
   pension: 'assess' | 'in' | 'out' | 'none'; pensionFrom: Day | null; pensionLeft: Day | null; /** They opted out in time to have everything back. */ refund: boolean; pensionEmployee: number | null; pensionEmployer: number | null;
@@ -82,7 +82,8 @@ function worth(p: Person, s: Schedule, per: Pick<Period, 'start' | 'end'>, from:
   return { days, amount };
 }
 const days = (n: number): string => `${qtyText(n)} day${n === 1 ? '' : 's'}`;
-const zero = (code: string): string => ({ S: 'S0T', C: 'C0T', uk: '0T' })[readCode(code)?.region ?? 'uk'];
+/** The code for pay that has no allowance: 0T, with the letter for Scotland or Wales if they have one. */
+export const zero = (code: string): string => ({ S: 'S0T', C: 'C0T', uk: '0T' })[readCode(code)?.region ?? 'uk'];
 
 /** The last day an absence can be paid for. Family pay goes on after somebody leaves, up to the end of the week in which they die. Sick pay ends with the job. */
 const lastPaid = (p: Person, a: Absence): Day | null => (!p.left || !isFamily(a.kind) || (p.died && p.left < a.start) ? p.left : !p.died ? null : addDays(a.start, Math.floor(daysBetween(a.start, p.left) / 7) * 7 + 6));
@@ -158,14 +159,14 @@ export function leastWage(y: TaxYear, p: Pick<Person, 'born' | 'apprenticeFrom'>
 
 export function build(p: Person, r: RunIn, e: Employer, typed: Typed[]): Built {
   const { y, period: per, schedule: s } = r, flags: Flag[] = [], flag = (level: Level, text: string, known?: boolean) => { flags.push(known ? { level, text, known } : { level, text }); }, regular = r.kind === 'regular';
-  const after = !!p.left && p.left < per.start, final = regular && !!p.left && p.left >= per.start && p.left <= per.end;
+  const after = !p.once && !!p.left && p.left < per.start, final = regular && !!p.left && p.left >= per.start && p.left <= per.end;
   const auto = regular ? automatic(p, r) : { lines: [] as Made[], flags: [] as Flag[], family: 0, normal: 0 };
   flags.push(...auto.flags);
   const lines: Made[] = auto.lines.map((l) => { const t = typed.find((x) => x.key === l.key); return t ? { ...l, amount: t.amount, quantity: t.quantity ?? l.quantity, rate: t.rate ?? l.rate, name: t.name || l.name, by: t.by, was: l.amount, note: t.note } : l; });
   for (const t of typed) if (t.key.startsWith('own:')) lines.push({ key: t.key, kind: t.kind, name: t.name, amount: t.amount, quantity: t.quantity, rate: t.rate, accountId: t.accountId, by: t.by, note: t.note });
 
   // A code from last year carries on, but always as a cumulative one.
-  const read = readCode(p.code), code = after ? zero(p.code) : p.code, week1 = after || (p.week1 && taxYear(p.taxFrom) === y.year);
+  const read = readCode(p.code), code = after || p.once ? zero(p.code) : p.code, week1 = after || p.once || (p.week1 && taxYear(p.taxFrom) === y.year);
   // Nothing is due for National Insurance or student loans on what is paid after somebody has died.
   const dead = !!p.died && !!p.left && per.pays > p.left, letter: Letter = dead ? 'X' : letterFor(p.born, p.niBasis, p.niUntil, per.pays);
   if (!read) flag('stop', `${p.code} isn't a tax code. Correct it on their record.`);
@@ -176,6 +177,8 @@ export function build(p: Person, r: RunIn, e: Employer, typed: Typed[]): Built {
   for (const x of [...(brought && !(appointed && appointed >= p.paidFrom) ? brought.ni : []), ...counted.map((x) => ({ letter: x.letter, earned: x.niable, ...x.nic }))]) { const h = ni.get(x.letter); ni.set(x.letter, h ? { letter: x.letter, earned: h.earned + x.earned, employee: h.employee + x.employee, employer: h.employer + x.employer, atLel: h.atLel + x.atLel, toPt: h.toPt + x.toPt, toUel: h.toUel + x.toUel } : { ...x }); }
   const same = p.past.filter((x) => earningsPeriod(s.frequency, x.pays) === earningsPeriod(s.frequency, per.pays)), leaving = sum(p.past.flatMap((x) => x.lines), (l) => (ENDING.includes(l.kind) ? l.amount : 0));
 
+  // Somebody taken on for one payment is taxed and insured on the length of the job, which counts as a week at least.
+  const until = p.left ?? per.pays, job = p.once ? { days: Math.max(7, daysBetween(p.started, until) + 1), weeks: Math.max(1, taxWeek(until) - (taxYear(p.started) === taxYear(until) ? taxWeek(p.started) : 0)) } : null;
   // After somebody has left, wages still belong to their usual week or month. One-off pay counts as a week's, together with anything else paid that day.
   const wages = (l: { kind: LineKind }, usual: boolean) => WAGES.includes(l.kind) || (usual && (STATUTORY as readonly LineKind[]).includes(l.kind)), together = dead ? [] : after ? same.filter((x) => x.pays === per.pays) : same, oneOff = after && !lines.some((l) => wages(l, regular)) && !together.some((x) => x.lines.some((l) => wages(l, x.regular)));
   const niable = sum(lines, (l) => (LINES[l.kind].ni ? l.amount : 0)), where = after ? 'none' : standing(y, p.born, per.pays, niable, s.frequency), waited = !e.wait || per.end >= addMonths(p.started, e.wait);
@@ -195,7 +198,7 @@ export function build(p: Person, r: RunIn, e: Employer, typed: Typed[]): Built {
   const worked = !pay ? null : pay.basis === 'hourly' ? sum(lines, (l) => (l.kind === 'hours' ? l.quantity ?? 0 : 0)) : week ? ((52 * week) / times) * Math.min(1, sum(lines, (l) => (l.kind === 'salary' || l.kind === 'away' ? l.amount : 0)) / Math.max(1, pay.amount / times)) : null;
   const spare = least === null || rate === null || worked === null ? null : Math.max(0, Math.floor((rate - least) * worked) + sum(lines, (l) => (['sacrifice', 'bonus', 'commission'].includes(l.kind) ? l.amount : 0)));
   const input: SlipIn = {
-    y, pays: per.pays, frequency: s.frequency, covers: 1, code: read ? code : '0T', week1, letter, director, oneOff, plan: dead ? null : p.plan, postgrad: !dead && p.postgrad, scheme: scheme ?? (refund.employee || refund.employer ? e.scheme : null), refund: refund.employee || refund.employer ? refund : null,
+    y, pays: per.pays, frequency: s.frequency, covers: 1, code: read ? code : '0T', week1, letter, director, span: job?.days ?? (oneOff ? 7 : null), weeks: job?.weeks ?? null, plan: dead ? null : p.plan, postgrad: !dead && p.postgrad, scheme: scheme ?? (refund.employee || refund.employer ? e.scheme : null), refund: refund.employee || refund.employer ? refund : null,
     usual: auto.family > 0 ? auto.normal : undefined, occupational: e.occupational, lines, orders, spare, extra: !regular,
     held: shared.length ? { net: sum(shared, (x) => x.attachable), student: sum(shared, (x) => x.student), postgrad: sum(shared, (x) => x.postgrad), by, day: { net: sum(shared, (x) => (x.pays === per.pays ? x.attachable : 0)), regular: shared.some((x) => x.regular && x.pays === per.pays) } } : null,
     with: together.length ? { niable: sum(together, (x) => x.niable), nic: { employee: sum(together, (x) => x.nic.employee), employer: sum(together, (x) => x.nic.employer), atLel: sum(together, (x) => x.nic.atLel), toPt: sum(together, (x) => x.nic.toPt), toUel: sum(together, (x) => x.nic.toUel) }, student: sum(together, (x) => x.student), postgrad: sum(together, (x) => x.postgrad), pension: { employee: sum(together, (x) => x.pension.employee + x.pension.given), employer: sum(together, (x) => x.pension.employer - x.pension.given) }, all: sum(together.flatMap((x) => x.lines), (l) => (LINES[l.kind].ni && l.kind !== 'sacrifice' ? l.amount : 0)), basic: sum(together.flatMap((x) => x.lines), (l) => (LINES[l.kind].basic ? l.amount : 0)) } : null,
@@ -212,6 +215,7 @@ export function build(p: Person, r: RunIn, e: Employer, typed: Typed[]): Built {
   else if (last && last.payee !== p.payee) flag('look', `Bank details were ${last.payee ? 'changed' : 'added'} on ${showDate(p.bankOn)}${p.bankBy ? ` by ${p.bankBy}` : ''}. Check with them in person or on a number you already hold.`);
   if (!p.nino) flag('note', 'No National Insurance number yet.');
   if (regular && !p.past.length && !p.before) flag('note', `First pay here. They started on ${showDate(p.started)}.`);
+  if (job) flag('note', `Paid once, for work from ${showDate(p.started)} to ${showDate(until)}. It is taxed with code ${code} by itself, and HMRC is told that no more will follow.${where === 'must' ? ' They earn enough to be put in the pension, unless you write to them within six weeks of the day they started to put it off.' : ''}`);
   if (final) flag(p.died ? 'look' : 'note', p.died ? `They died on ${showDate(p.left)}. ${dead ? 'Nothing is due for National Insurance or student loans, and there is no P45. ' : ''}This is owed to their estate, so ask whoever is dealing with it where to pay it.` : `Final pay. They left on ${showDate(p.left)}.`);
   if (after) flag('look', `They ${p.died ? 'died' : 'left'} on ${showDate(p.left)}, so this is taxed with code ${code} on its own${oneOff && !dead && s.frequency !== 'week' ? ', and a week\'s limits are used for National Insurance' : ''}.${oneOff && !dead && s.frequency !== 'week' && lines.some((l) => l.kind === 'bonus') ? ' If they were expecting this bonus, enter it as commission instead, so that their usual limits are used.' : ''}`);
   const going = (after || final) && regular && !p.died ? familyUntil(p, per.end) : null;

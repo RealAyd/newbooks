@@ -4,9 +4,11 @@ import { ageOn, pensionDay } from './ni';
 import type { Day } from '@/lib/dates';
 import { bp } from '@/lib/money';
 
+/** What can be earned before a loan is repaid. HMRC has it worked out over the same time as National Insurance. */
+export const loanFree = (year: number, f: Frequency | { days: number }, covers = 1): number => (typeof f === 'string' ? Math.floor(year / FREQUENCIES[f].times) * covers : f.days % 7 ? Math.floor((year * f.days) / 365) : Math.floor(year / 52) * (f.days / 7));
 /** Student loans. Each threshold is the yearly one shared out and rounded down to the penny, and each deduction is rounded down to the pound. */
-export function loans(y: TaxYear, plan: Plan | null, postgrad: boolean, earned: number, f: Frequency, covers = 1): { student: number; postgrad: number } {
-  const times = FREQUENCIES[f].times, over = (year: number, rate: number) => Math.floor((Math.max(0, earned - Math.floor(year / times) * covers) * rate) / 10_000 / 100) * 100;
+export function loans(y: TaxYear, plan: Plan | null, postgrad: boolean, earned: number, f: Frequency | { days: number }, covers = 1): { student: number; postgrad: number } {
+  const over = (year: number, rate: number) => Math.floor((Math.max(0, earned - loanFree(year, f, covers)) * rate) / 10_000 / 100) * 100;
   return { student: plan ? over(y.loan[plan], y.loanRate) : 0, postgrad: postgrad ? over(y.postgrad, y.postgradRate) : 0 };
 }
 

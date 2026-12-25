@@ -1,9 +1,9 @@
-import { toldThem } from '../../do';
+import { paidOnce, toldThem } from '../../do';
 import { AwayView } from './away';
 import { DetailsView, lastWord } from './details';
 import { FormsView } from './forms';
 import { PayView } from './pay';
-import { Form, Send } from '@/components/form';
+import { Field, Form, Open, Send } from '@/components/form';
 import { limitOf, linkTo } from '@/components/list';
 import { payText } from '@/components/pay';
 import { History } from '@/components/trail';
@@ -32,10 +32,13 @@ export default async function OnPayroll({ params, searchParams }: { params: Prom
     employer(c), people(c), people(c, true), c.db.q<{ id: string; kind: string; title: string; detail: string | null; due_on: string | null }>("select id, kind, title, detail, due_on from tasks where org_id = $1 and entity_id = $2 and status = 'open' and kind in ('order_left','give_ssp1','pension_duty','give_p45') order by due_on, id", [c.org.id, id]),
     eventsFor(c, [id]), payYears(c, year, [id]),
   ]);
-  const view = (q.view && q.view in VIEWS ? q.view : 'pay') as View, path = `/payroll/people/${id}`, line = [...here, ...gone].find((x) => x.id === id), now = [...p.pay].sort((a, b) => (a.from < b.from ? 1 : -1)).find((r) => r.from <= c.today) ?? p.pay[0], y = years.get(id) ?? noPay(), missing = p.left && p.left < c.today ? [] : line?.missing ?? [], last = lastWord(p.row, c.today);
+  const unpaid = p.row.once && !p.past.length, [open] = unpaid ? await c.db.q<{ id: string; number: string }>("select r.id, r.number from payslips s join pay_runs r on r.id = s.run_id where s.org_id = $1 and s.employee_id = $2 and r.status in ('draft','submitted') order by r.pay_day limit 1", [c.org.id, id]) : [];
+  const view = (q.view && q.view in VIEWS ? q.view : 'pay') as View, path = `/payroll/people/${id}`, line = [...here, ...gone].find((x) => x.id === id), now = [...p.pay].sort((a, b) => (a.from < b.from ? 1 : -1)).find((r) => r.from <= c.today) ?? p.pay[0], y = years.get(id) ?? noPay(), missing = p.left && p.left < c.today && !unpaid ? [] : line?.missing ?? [], last = lastWord(p.row, c.today);
   const href = (v: View) => linkTo(path, { view: v === 'pay' ? null : v });
   return <Page title={p.name} back={{ href: '/payroll/people', label: 'People on the payroll' }} lead={[[p.row.job, now && payText(now)].filter(Boolean).join(', '), last].filter(Boolean).map((x) => `${x}.`).join(' ')}>
     {missing.length > 0 && <Note tone="hold"><p>{`They have no ${listed(missing, 'or')} yet.`}</p>{run && view !== (ENTER[missing[0]] ?? 'details') && <Go plain href={href(ENTER[missing[0]] ?? 'details')}>Enter it</Go>}</Note>}
+    {unpaid && !open && run && <Note tone="hold"><p>{`Their one payment, for work from ${showDate(p.started)} to ${showDate(p.left)}, hasn't been started yet.`}</p><Open label="Pay them" kind="main"><Form act={paidOnce}><input type="hidden" name="id" value={id} /><div className="row"><Field label="What they are being paid" hint="Before anything is taken off"><input name="amount" inputMode="decimal" className="n" placeholder="0.00" required /></Field><Field label="Day they will be paid"><input type="date" name="day" defaultValue={c.today} required /></Field></div><Field label="What it is for" hint="As their payslip should say it"><input name="name" maxLength={100} placeholder={p.row.job ?? ''} /></Field><div className="buttons"><Send>Work it out</Send></div></Form></Open></Note>}
+    {open && <Note><p>{`${open.number} has their one payment, and hasn't been approved yet.`}</p><Go plain href={`/payroll/runs/${open.id}`}>{`Open ${open.number}`}</Go></Note>}
     {tasks.map((t) => <Note key={t.id} tone="hold"><p><b>{t.title}</b></p>{t.detail && <p>{t.detail}</p>}{t.kind === 'order_left' ? run && <Form act={toldThem} className="plain-form"><input type="hidden" name="id" value={id} /><div className="buttons"><Send small>I have told them</Send></div></Form> : view !== WHERE[t.kind] && <Go plain href={href(WHERE[t.kind])}>{t.kind === 'give_ssp1' ? 'See what to write on it' : 'Go to it'}</Go>}</Note>)}
     <Tabs label="About them" on={view} items={(Object.keys(VIEWS) as View[]).map((k) => ({ key: k, label: VIEWS[k], href: href(k) }))} />
     <div className="main-side sect">

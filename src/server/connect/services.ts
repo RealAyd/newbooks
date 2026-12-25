@@ -24,6 +24,11 @@ export const SERVICES = {
     live: { agree: 'https://www.tax.service.gov.uk/oauth/authorize', token: 'https://api.service.hmrc.gov.uk/oauth/token', api: 'https://api.service.hmrc.gov.uk' },
     test: { agree: 'https://test-www.tax.service.gov.uk/oauth/authorize', token: 'https://test-api.service.hmrc.gov.uk/oauth/token', api: 'https://test-api.service.hmrc.gov.uk' },
   },
+  hmrc_online: {
+    name: 'HMRC for payroll', what: 'Sends HMRC the report it needs for each pay day and each tax month, and follows the answer. You type your HMRC sign-in each time you send, and NewBooks never keeps it.',
+    how: 'typed', may: 'payroll.run', module: 'payroll', id: 'HMRC_VENDOR_ID', testing: 'HMRC_ONLINE_TEST',
+    live: { api: 'https://transaction-engine.tax.service.gov.uk/submission' }, test: { api: 'https://test-transaction-engine.tax.service.gov.uk/submission' },
+  },
 } as const satisfies Record<string, Service>;
 export type ServiceKey = keyof typeof SERVICES;
 export const service = (k: ServiceKey): Service => SERVICES[k];
@@ -50,7 +55,7 @@ export const isTest = (k: ServiceKey): boolean => { const s = service(k); return
 /** Why a service can't be connected from this server yet, for whoever could put it right. Null when it can. */
 export function missing(k: ServiceKey, org: Pick<Ctx['org'], 'settings'>): string | null {
   if (practises(org)) return null;
-  const s = service(k), none = [['NEWBOOKS_KEY', (process.env.NEWBOOKS_KEY ?? '').length >= 32], ...(s.how === 'agree' ? [['NEWBOOKS_URL', !!process.env.NEWBOOKS_URL]] : []), ...[s.id, s.secret].filter((x) => x).map((x) => [x, !!standIn() || !!process.env[x!]])].filter(([, ok]) => !ok).map(([n]) => n as string);
+  const s = service(k), none = [...(s.how === 'typed' ? [] : [['NEWBOOKS_KEY', (process.env.NEWBOOKS_KEY ?? '').length >= 32]]), ...(s.how === 'agree' ? [['NEWBOOKS_URL', !!process.env.NEWBOOKS_URL]] : []), ...[s.id, s.secret].filter((x) => x).map((x) => [x, !!standIn() || !!process.env[x!]])].filter(([, ok]) => !ok).map(([n]) => n as string);
   return none.length ? `Whoever runs this server has to set ${none.length > 1 ? `${none.slice(0, -1).join(', ')} and ${none.at(-1)}` : none[0]} first.` : null;
 }
 /** The address people come back to after agreeing. It has to match the one registered with each service exactly. */

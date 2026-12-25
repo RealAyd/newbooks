@@ -1,5 +1,5 @@
 import { FREQUENCIES, taxPeriod } from './calendar';
-import { ORDERS, OrderKind, PENSION_ON } from './deductions';
+import { ORDERS, OrderKind, PENSION_ON, loanFree } from './deductions';
 import { LETTERS, Limits, nicParts, partYear } from './ni';
 import { readCode } from './paye';
 import { LINES, Slip, SlipIn } from './slip';
@@ -12,13 +12,14 @@ export interface Working { title: string; steps: Step[] }
 export interface Names { orders: Map<string, { payee: string; kind: OrderKind }>; /** Why nothing goes to a pension, when nothing does. */ noPension: string }
 
 const rate = (bp: number): string => `${bp / 100}%`, some = <T>(xs: (T | 0 | false | null | undefined | '')[]): T[] => xs.filter(Boolean) as T[];
+const overText = (days: number): string => (days % 7 ? `${days} days` : days === 7 ? 'a week' : `${days / 7} weeks`);
 const lengthOf = (n: number, of: 12 | 52): string => `${n} ${of === 12 ? 'month' : 'week'}${n === 1 ? '' : 's'}`;
 
 function tax(i: SlipIn, s: Slip): Step[] {
   const code = readCode(i.code)!, t = s.tax, p = taxPeriod(i.pays, i.frequency), one = i.frequency === 'month' ? 1 : FREQUENCIES[i.frequency].weeks, named = `Code ${code.text}`;
   if (code.kind === 'none') return some([t.tax && { label: 'Tax taken earlier in the tax year', amount: t.tax }, { label: t.tax ? 'Income Tax given back' : 'Income Tax', amount: t.tax, note: `Code NT means that no tax is taken${t.tax ? ', so what was taken earlier goes back to them' : ''}.`, total: true }]);
   const benefit = sum(i.lines, (l) => (l.kind === 'benefit' ? l.amount : 0)), free = i.lines.filter((l) => LINES[l.kind].cash && !LINES[l.kind].tax && l.kind !== 'deduct' && l.amount), untaxed = sum(free, (l) => l.amount), early = i.scheme?.relief === 'net' ? s.pension?.employee ?? 0 : 0, part = s.taxable - (s.gross + benefit - untaxed - early);
-  const span = lengthOf(t.cumulative ? p.number : one * i.covers, p.of), out: Step[] = [{ label: 'Taxable pay', amount: s.taxable, items: s.taxable === s.gross && !benefit && !untaxed ? undefined : some([{ text: 'Pay before deductions', amount: s.gross }, benefit && { text: 'Benefits taxed with it', amount: benefit }, untaxed && { text: `Not taxed: ${listed([...new Set(free.map((l) => l.name))])}`, amount: -untaxed }, early && { text: 'Pension, taken before tax', amount: -early }, part && { text: 'The part of the compensation above £30,000', amount: part }]) }];
+  const span = i.weeks ? lengthOf(i.weeks, 52) : lengthOf(t.cumulative ? p.number : one * i.covers, p.of), out: Step[] = [{ label: 'Taxable pay', amount: s.taxable, items: s.taxable === s.gross && !benefit && !untaxed ? undefined : some([{ text: 'Pay before deductions', amount: s.gross }, benefit && { text: 'Benefits taxed with it', amount: benefit }, untaxed && { text: `Not taxed: ${listed([...new Set(free.map((l) => l.name))])}`, amount: -untaxed }, early && { text: 'Pension, taken before tax', amount: -early }, part && { text: 'The part of the compensation above £30,000', amount: part }]) }];
   if (t.cumulative && i.before.taxable) out.push({ label: 'Taxable pay earlier in the tax year', amount: i.before.taxable });
   if (code.kind === 'K') out.push({ label: 'Added by their tax code', amount: -t.free, note: `${named}, for ${span}.` });
   else if (t.free) out.push({ label: 'Tax-free', amount: -t.free, note: `${named}, for ${span}${t.cumulative ? ' of the tax year' : ', without counting what came before'}.` });
@@ -39,7 +40,7 @@ function ni(i: SlipIn, s: Slip): Step[] {
   if (before) out.push({ label: yearly ? 'The same earlier in the tax year' : 'Other pay for the same week or month', amount: before });
   // What earlier letters used up is taken off, so each letter's own part is all that is shown.
   const all = nicParts(i.y, i.letter, before + s.niable, l), used = nicParts(i.y, i.letter, others, l);
-  const why = yearly ? `Directors pay on the whole tax year so far${i.director!.weeks < 52 ? `, from when they were appointed, so these are the limits for ${lengthOf(i.director!.weeks, 52)}` : ''}.` : i.oneOff ? 'A one-off payment after leaving counts as a week\'s pay, so these are a week\'s limits.' : undefined;
+  const why = yearly ? `Directors pay on the whole tax year so far${i.director!.weeks < 52 ? `, from when they were appointed, so these are the limits for ${lengthOf(i.director!.weeks, 52)}` : ''}.` : i.weeks ? `They are paid once, so these are the limits for ${overText(i.span!)}${i.span === 7 ? ', the least that can be used' : ', which is how long the work took'}.` : i.span ? 'A one-off payment after leaving counts as a week\'s pay, so these are a week\'s limits.' : undefined;
   for (const [k, label] of [['employee', 'National Insurance'], ['employer', 'Employer National Insurance']] as const) {
     const none = !all[k].some((x) => x.rate), start = none ? 0 : k === 'employee' ? l.pt : all.from, taken = had?.[k] ?? 0, items = all[k].map((x, n) => ({ text: `${money(x.amount - used[k][n].amount)} at ${rate(x.rate)}`, amount: x.ni - used[k][n].ni, on: x.amount - used[k][n].amount })).filter((x) => x.on > 0).map(({ text, amount }) => ({ text, amount }));
     if (before + s.niable > 0 && start > 0) items.unshift({ text: `Nothing on the first ${money(Math.min(start, before + s.niable))}`, amount: 0 });
@@ -62,7 +63,7 @@ function pension(i: SlipIn, s: Slip, why: string): Step[] {
 }
 
 function loans(i: SlipIn, s: Slip): Step[] {
-  const f = i.oneOff ? 'week' : i.frequency, times = FREQUENCIES[f].times, over = (year: number) => money(Math.floor(year / times) * (i.oneOff ? 1 : i.covers)), held = s.taken.some((t) => t.amount > 0), more = `${i.with ? ' It counts their other pay for the same week or month, and what was taken with that has come off.' : ''}${held ? ' Orders that come first can make it less.' : ''}`;
+  const over = (year: number) => money(loanFree(year, i.span ? { days: i.span } : i.frequency, i.covers)), held = s.taken.some((t) => t.amount > 0), more = `${i.with ? ' It counts their other pay for the same week or month, and what was taken with that has come off.' : ''}${held ? ' Orders that come first can make it less.' : ''}`;
   return some([i.plan && { label: `Student loan, plan ${i.plan}`, amount: s.student, note: `${rate(i.y.loanRate)} of what they earn above ${over(i.y.loan[i.plan])}, in whole pounds.${more}` }, i.postgrad && { label: 'Postgraduate loan', amount: s.postgrad, note: `${rate(i.y.postgradRate)} of what they earn above ${over(i.y.postgrad)}, in whole pounds.${more}` }]);
 }
 

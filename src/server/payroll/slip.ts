@@ -1,7 +1,7 @@
 import type { Plan, TaxYear } from './years';
 import { FREQUENCIES, Frequency, taxPeriod } from './calendar';
 import { TaxOut, readCode, taxFor } from './paye';
-import { Letter, Limits, Nic, limits, nicOn, partYear } from './ni';
+import { Letter, Limits, Nic, limits, limitsOver, nicOn, partYear } from './ni';
 import { Contribution, Held, Order, Scheme, Taken, loans, orders, pension } from './deductions';
 import type { Day } from '@/lib/dates';
 import { bp, sum } from '@/lib/money';
@@ -33,7 +33,7 @@ export interface SoFar { taxable: number; tax: number; ni: NiToDate[]; leaving: 
 export interface SlipIn {
   y: TaxYear; pays: Day; frequency: Frequency; /** Pay periods this covers, normally one. */ covers: number; code: string; week1: boolean; letter: Letter;
   /** A director's National Insurance is worked out over the year, or over the weeks left when they were appointed. */ director?: { weeks: number; way: 'yearly' | 'usual'; last: boolean } | null;
-  /** A one-off payment after somebody has left counts as a week's earnings for National Insurance and student loans, however they used to be paid. */ oneOff?: boolean;
+  /** Days that National Insurance and student loans are worked out over, when it isn't the pay period: a week for a one-off payment after somebody has left, or the length of the job for somebody who is paid once. */ span?: number | null; /** The weeks of the job, for the tax of somebody who is paid once. */ weeks?: number | null;
   plan: Plan | null; postgrad: boolean; scheme: Scheme | null; usual?: number; /** Whether pension contributions come off before court orders are worked out. */ occupational?: boolean;
   /** Contributions to give back to somebody who has opted out, in place of new ones. */ refund?: { employee: number; employer: number } | null;
   /** What has been paid already for the same week or month. National Insurance, loans and pensions are worked out on the two together. */ with?: Already | null;
@@ -56,9 +56,9 @@ export function work(i: SlipIn): Slip {
   const benefit = sum(i.lines, (l) => (l.kind === 'benefit' ? l.amount : 0)), taxable = total('tax') + taxedLeaving - upFront - beforeTax, niable = total('ni') - upFront;
 
   const p = taxPeriod(i.pays, i.frequency), one = i.frequency === 'month' ? 1 : FREQUENCIES[i.frequency].weeks;
-  const tax = taxFor(i.y, { code, week1: i.week1, pay: taxable, benefit, number: p.number, of: p.of, extra: p.extra, covers: one * i.covers, payBefore: i.before.taxable, taxBefore: i.before.tax });
+  const tax = taxFor(i.y, { code, week1: i.week1, pay: taxable, benefit, number: p.number, of: i.weeks ? 52 : p.of, extra: p.extra, covers: i.weeks ?? one * i.covers, payBefore: i.before.taxable, taxBefore: i.before.tax });
 
-  const yearly = i.director && (i.director.way === 'yearly' || i.director.last), l = yearly ? partYear(i.y, i.director!.weeks) : i.oneOff ? limits(i.y, 1, 52) : limits(i.y, one * i.covers, p.of);
+  const yearly = i.director && (i.director.way === 'yearly' || i.director.last), l = yearly ? partYear(i.y, i.director!.weeks) : i.span ? limitsOver(i.y, i.span) : limits(i.y, one * i.covers, p.of);
   let ni = nicOn(i.y, i.letter, niable + (w?.niable ?? 0), l);
   if (w) for (const k of Object.keys(ni) as (keyof Nic)[]) ni[k] = ni[k] - w.nic[k] || 0;
   if (yearly) {
@@ -67,7 +67,7 @@ export function work(i: SlipIn): Slip {
     const now = (k: keyof Nic) => all[k] - first[k] - (mine?.[k] ?? 0) || 0;
     ni = { employee: now('employee'), employer: now('employer'), atLel: now('atLel'), toPt: now('toPt'), toUel: now('toUel') };
   }
-  const both = i.oneOff ? loans(i.y, i.plan, i.postgrad, niable + (w?.niable ?? 0), 'week') : loans(i.y, i.plan, i.postgrad, niable + (w?.niable ?? 0), i.frequency, i.covers), loan = { student: Math.max(0, both.student - (w?.student ?? 0)), postgrad: Math.max(0, both.postgrad - (w?.postgrad ?? 0)) };
+  const both = loans(i.y, i.plan, i.postgrad, niable + (w?.niable ?? 0), i.span ? { days: i.span } : i.frequency, i.covers), loan = { student: Math.max(0, both.student - (w?.student ?? 0)), postgrad: Math.max(0, both.postgrad - (w?.postgrad ?? 0)) };
   const attachable = total('attach') - upFront - tax.tax - ni.employee - (i.occupational && scheme?.relief !== 'sacrifice' ? contribution?.employee ?? 0 : 0);
   const held = orders(i.orders, attachable, loan, i.frequency, { covers: i.covers, had: i.held, spare: (i.spare ?? Infinity) - upFront, extra: i.extra }), deducted = -sum(i.lines, (x) => (x.kind === 'deduct' ? x.amount : 0)), gross = total('cash') + deducted - upFront;
   const net = gross - tax.tax - ni.employee - held.student - held.postgrad - (contribution?.employee ?? 0) + upFront - sum(held.taken, (t) => t.amount + t.fee) - deducted;
