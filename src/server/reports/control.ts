@@ -5,7 +5,7 @@ import { contracts, noticeBy, unusedCost, worthReviewing } from '../domain/contr
 import { fundPositions } from '../domain/education';
 import { outlook } from '../domain/scenarios';
 import { ctEstimate, nextVatPeriod, vatReturn } from '../domain/tax';
-import { yearOf } from '../domain/ledger';
+import { lineLabel, yearOf } from '../domain/ledger';
 import { Report, Row, col, make } from './types';
 import { explainSpending } from './variance';
 import { addMonths, daysBetween, showDate } from '@/lib/dates';
@@ -33,7 +33,7 @@ export const CONTROL: Report[] = [
   } },
   { id: 'year-end-outlook', area: 'Budgets', title: 'Year-end outlook', what: 'Finished months at actual, the rest at budget', needs: [], allow: 'budget.view', module: 'budgeting', async run(ctx) {
     const o = await outlook(ctx), rows: Row[] = [], put = (name: string, a: number, t: number, b: number, style?: Row['style']) => rows.push({ cells: { name, done: a, rest: t - a, total: t, budget: b, diff: t - b }, style });
-    o.statement.rows.forEach((r, i) => { if (r.amount || o.budget.rows[i].amount) put(r.label, o.soFar.rows[i].amount, r.amount, o.budget.rows[i].amount); });
+    o.statement.rows.forEach((r, i) => { if (r.amount || o.budget.rows[i].amount) put(lineLabel(ctx, r.line), o.soFar.rows[i].amount, r.amount, o.budget.rows[i].amount); });
     put(ctx.org.sector === 'business' ? 'Operating profit' : 'Surplus', o.soFar.operating, o.statement.operating, o.budget.operating, 'total');
     return { cols: [col('name', ''), col('done', 'So far', 'money'), col('rest', 'Rest of the year', 'money'), col('total', 'Full year', 'money'), col('budget', 'Budget', 'money'), col('diff', 'Difference', 'money')], rows, notes: o.notes, headline: `${ctx.org.sector === 'business' ? 'Operating profit' : 'Surplus'} for ${o.label} is heading for ${money(o.statement.operating)}` };
   } },
@@ -79,7 +79,11 @@ export const CONTROL: Report[] = [
   } },
 
   { id: 'fund-statement', area: 'Education', title: 'Funds', what: 'What each fund received, spent and still holds', needs: ['range'], allow: 'education.view', module: 'education', async run(ctx, p) {
-    return make((await fundPositions(ctx, p.from, p.to)).map((f) => ({ ...f, kind: f.restricted ? 'Restricted' : 'Unrestricted' })), [col('name', 'Fund'), col('kind', 'Type'), col('opening', 'Brought forward', 'money'), col('income', 'Received', 'money'), col('spent', 'Spent', 'money'), col('balance', 'Held', 'money'), col('purpose', 'What it is for')], { total: ['opening', 'income', 'spent', 'balance'], href: () => '/education' });
+    const funds: { name: string; kind: string; opening: number; income: number; spent: number; balance: number; purpose: string | null }[] = (await fundPositions(ctx, p.from, p.to)).map((f) => ({ ...f, kind: f.restricted ? 'Restricted' : 'Unrestricted' }));
+    // Anything entered without a fund is shown, so that the statement always agrees with the accounts.
+    const [n] = await ctx.db.q<{ opening: number; income: number; spent: number }>("select coalesce(-sum(amount) filter (where date < $2 and account_type in ('income','expense','equity')),0) as opening, coalesce(-sum(amount) filter (where date between $2 and $3 and account_type in ('income','equity')),0) as income, coalesce(sum(amount) filter (where date between $2 and $3 and account_type = 'expense'),0) as spent from ledger_lines where org_id = $1 and fund_id is null", [ctx.org.id, p.from, p.to]);
+    if (n.opening || n.income || n.spent) funds.push({ name: 'No fund recorded', kind: '', ...n, balance: n.opening + n.income - n.spent, purpose: 'Entries that did not name a fund, such as depreciation' });
+    return make(funds, [col('name', 'Fund'), col('kind', 'Type'), col('opening', 'Brought forward', 'money'), col('income', 'Received', 'money'), col('spent', 'Spent', 'money'), col('balance', 'Held', 'money'), col('purpose', 'What it is for')], { total: ['opening', 'income', 'spent', 'balance'], href: () => '/education' });
   } },
   { id: 'bursaries', area: 'Education', title: 'Bursaries', what: 'Assessments, awards and who approved them, by student reference', needs: [], allow: 'education.view', module: 'education', async run(ctx) {
     const rows = await ctx.db.q<any>("select b.*, u.name as assessor, x.name as approver, f.name as fund from bursary_awards b join users u on u.id = b.assessed_by left join users x on x.id = b.approved_by join funds f on f.id = b.fund_id where b.org_id = $1 order by b.date desc, b.number desc", [ctx.org.id]);

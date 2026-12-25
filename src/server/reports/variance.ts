@@ -24,7 +24,7 @@ export async function againstBudget(ctx: Ctx, from: Day, to: Day, o: { departmen
 }
 
 export interface Explained { account: { id: string; code: string; name: string; type: string }; department: string | null; from: Day; to: Day; actual: number; budget: number; variance: number; usual: number; months: number; reasons: Reason[] }
-interface Entry { id: string; journal_id: string; number: string; date: Day; amount: number; source: string; source_id: string | null; supplier: string | null; supplier_id: string | null; description: string; journal_description: string; po_id: string | null; po_number: string | null }
+interface Entry { id: string; journal_id: string; number: string; date: Day; amount: number; source: string; source_id: string | null; supplier: string | null; supplier_id: string | null; customer?: string | null; customer_id?: string | null; description: string; journal_description: string; po_id: string | null; po_number: string | null }
 
 export function linkFor(e: Pick<Entry, 'source' | 'source_id' | 'journal_id' | 'number' | 'po_id' | 'po_number'>): Link {
   if (['ap_invoice', 'ap_credit'].includes(e.source) && e.source_id) return { label: e.number, href: `/payables/${e.source_id}` };
@@ -51,13 +51,14 @@ export async function explainAccount(ctx: Ctx, accountId: string, from: Day, to:
   if (first && startOfMonth(first) > start) start = startOfMonth(first);
   const months = first && start < from ? monthsBetween(start, from) : 0;
   const entries = (await ctx.db.q<Entry>(
-    `select l.id, l.journal_id, l.number, l.date, l.amount, l.source, l.source_id, s.name as supplier, l.supplier_id, coalesce(l.description, l.journal_description) as description, l.journal_description, g.po_id, p.number as po_number
+    `select l.id, l.journal_id, l.number, l.date, l.amount, l.source, l.source_id, s.name as supplier, l.supplier_id, c.name as customer, c.id as customer_id, coalesce(l.description, l.journal_description) as description, l.journal_description, g.po_id, p.number as po_number
      from ledger_lines l left join suppliers s on s.id = l.supplier_id left join grns g on l.source = 'grn' and g.id = l.source_id left join purchase_orders p on p.id = g.po_id
+       left join ar_invoices i on l.source in ('ar_invoice','ar_credit') and i.id = l.source_id left join customers c on c.id = coalesce(l.customer_id, i.customer_id)
      where l.org_id = $1 and l.account_id = $2 and ($3::uuid is null or l.department_id = $3) and l.date between $4 and $5 and l.source not in ('opening','opening_item') order by l.date, l.number`, [o, accountId, dept, months ? start : from, to])).map((e) => ({ ...e, amount: sign * e.amount }));
-  const key = (e: Entry) => e.supplier_id ?? kindOf(e.source === 'bank' || e.source === 'depreciation' || !e.description ? e.journal_description : e.journal_description || e.description);
-  const groups = new Map<string, { name: string; now: Entry[]; then: Entry[] }>();
+  const key = (e: Entry) => e.supplier_id ?? e.customer_id ?? kindOf(e.source === 'bank' || e.source === 'depreciation' || !e.description ? e.journal_description : e.journal_description || e.description);
+  const groups = new Map<string, { name: string; party: boolean; now: Entry[]; then: Entry[] }>();
   for (const e of entries) {
-    const g = groups.get(key(e)) ?? { name: e.supplier ?? plain(e.journal_description), now: [], then: [] };
+    const g = groups.get(key(e)) ?? { name: e.supplier ?? e.customer ?? plain(e.journal_description), party: !!(e.supplier ?? e.customer), now: [], then: [] };
     (e.date >= from ? g.now : g.then).push(e); groups.set(key(e), g);
   }
   const items = await itemPrices(ctx, accountId, dept, months ? start : from, to);
@@ -81,10 +82,10 @@ export async function explainAccount(ctx: Ctx, accountId: string, from: Day, to:
     }
     if (!left) continue;
     const what = [...new Set(biggest.filter((e) => e.amount > 0).slice(0, 2).map((e) => e.description.replace(/^1 x /, '')))].join(' and ');
-    const text = !g.now.length ? `Nothing from ${g.name}, which is usually about ${money(usual, { round: true })}`
+    const text = !g.now.length ? (g.party ? `Nothing from ${g.name}, usually about ${money(usual, { round: true })}` : `${g.name.toLowerCase() === account.name.toLowerCase() ? 'None' : `${g.name}: none`} this time, usually about ${money(usual, { round: true })}`)
       : !g.then.length && months ? `${g.name}: ${what || 'a new cost'}, which is not a regular ${account.type === 'income' ? 'item' : 'cost'}`
       : left !== now - usual ? `Other changes with ${g.name}`
-      : `${g.name}: ${money(now, { round: true })} ${unit} against a usual ${money(usual, { round: true })}${what ? `. ${what}` : ''}`;
+      : `${g.name}: ${money(now, { round: true })} ${unit} against a usual ${money(usual, { round: true })}${what && !what.startsWith(g.name) ? `. ${what}` : ''}`;
     reasons.push({ text, amount: left, links });
   }
   const actual = sum(entries.filter((e) => e.date >= from), (e) => e.amount), base = usualTotal - budget;
@@ -117,6 +118,16 @@ export async function explainSpending(ctx: Ctx, from: Day, to: Day, departmentId
   for (const r of picked) accounts.push(await explainAccount(ctx, r.accountId, from, to, departmentId));
   const rest = ranked.slice(top);
   return { from, to, label: monthsBetween(from, to) === 0 ? showMonth(from) : `${showDate(from)} to ${showDate(to)}`, actual, budget, variance: actual - budget, accounts, rest: { count: rest.length, variance: sum(rest, (r) => r.variance) } };
+}
+
+export interface Cause extends Explained { effect: number }
+/** Why the result differs from budget: income and costs together, ranked by what each did to the bottom line. */
+export async function explainResult(ctx: Ctx, from: Day, to: Day, departmentId?: string | null, top = 6): Promise<{ actual: number; budget: number; variance: number; causes: Cause[]; rest: { count: number; effect: number } }> {
+  const rows = (await againstBudget(ctx, from, to, { departmentId })).filter((r) => r.code !== '9000').map((r) => ({ ...r, sign: r.type === 'income' ? 1 : -1 }));
+  const ranked = rows.filter((r) => r.variance).sort((a, b) => Math.abs(b.variance) - Math.abs(a.variance)), causes: Cause[] = [];
+  for (const r of ranked.slice(0, top)) causes.push({ ...(await explainAccount(ctx, r.accountId, from, to, departmentId)), effect: r.sign * r.variance });
+  const rest = ranked.slice(top), actual = sum(rows, (r) => r.sign * r.actual), budget = sum(rows, (r) => r.sign * r.budget);
+  return { actual, budget, variance: actual - budget, causes, rest: { count: rest.length, effect: sum(rest, (r) => r.sign * r.variance) } };
 }
 
 export interface Movement { account: { id: string; code: string; name: string; type: string }; from: Day; to: Day; opening: number; closing: number; rows: { what: string; amount: number; count: number; links: Link[] }[] }

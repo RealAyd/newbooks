@@ -1,6 +1,6 @@
 import { Ctx, UserError } from '../context';
 import { one } from '../core';
-import { Account, FS, FsLine, Statement, activity, balanceSheet, periods, profitAndLoss, trialBalance, yearOf } from '../domain/ledger';
+import { Account, FS, FsLine, Statement, activity, balanceSheet, lineLabel, periods, profitAndLoss, trialBalance, yearOf } from '../domain/ledger';
 import { controlChecks } from '../domain/close';
 import { Report, Result, Row, Value, col, make } from './types';
 import { againstBudget, explainMovement } from './variance';
@@ -14,6 +14,9 @@ export async function statements(ctx: Ctx, from: Day, to: Day, department?: stri
   for (const b of await againstBudget(ctx, from, to, { departmentId: department })) plan.set(b.accountId, b.budget);
   return { actual: profitAndLoss(acts), budget: profitAndLoss(acts.map((a) => ({ ...a, amount: plan.get(a.id) ?? 0 }))) };
 }
+/** A result in words: "operating loss of £120.00", or "surplus of £120.00" where there is no profit to speak of. */
+export const resultWords = (ctx: Ctx, n: number, round = false): string => `${ctx.org.sector === 'business' ? `operating ${n < 0 ? 'loss' : 'profit'}` : n < 0 ? 'deficit' : 'surplus'} of ${money(Math.abs(n), { round })}`;
+export const capital = (s: string): string => s[0].toUpperCase() + s.slice(1);
 const SUBTOTAL: Partial<Record<FsLine, [string, keyof Statement]>> = { cost_of_sales: ['Gross profit', 'gross'], depreciation: ['Operating profit', 'operating'], tax: ['Profit after tax', 'afterTax'] };
 
 async function profitReport(ctx: Ctx, p: { from: Day; to: Day; department?: string | null }): Promise<Result> {
@@ -25,18 +28,18 @@ async function profitReport(ctx: Ctx, p: { from: Day; to: Day; department?: stri
     for (const s of at) for (const a of s.accounts) names.set(a.id, a);
     if (!names.size && !SUBTOTAL[line.line]) continue;
     if (names.size) {
-      rows.push({ cells: { name: line.label }, style: 'head' });
+      const label = lineLabel(ctx, line.line);
+      rows.push({ cells: { name: label }, style: 'head' });
       for (const [id, a] of [...names].sort((x, z) => x[1].code.localeCompare(z[1].code))) rows.push({ cells: { code: a.code, ...cells(a.name, at.map((s) => s.accounts.find((x) => x.id === id)?.amount ?? 0)) }, href: ledger(id, p) });
-      if (names.size > 1) rows.push({ cells: cells(`Total ${line.label.toLowerCase().replace(/^it /, 'IT ')}`, at.map((s) => s.amount)), style: 'sub' });
+      if (names.size > 1) rows.push({ cells: cells(`Total ${label.toLowerCase().replace(/^it /, 'IT ')}`, at.map((s) => s.amount)), style: 'sub' });
     }
     const t = SUBTOTAL[line.line];
     if (t && !(line.line === 'cost_of_sales' && ctx.org.sector !== 'business')) rows.push({ cells: cells(ctx.org.sector === 'business' ? t[0] : t[0].replace('Operating profit', 'Surplus').replace('Profit after tax', 'Surplus after tax'), sets.map((s) => s[t[1]] as number)), style: 'total' });
   }
   const last = rows.findLastIndex((r) => r.style === 'total');
   if (ctx.org.sector !== 'business' && !now.actual.rows.find((r) => r.line === 'tax')!.amount && last > 0) rows.splice(last, 1);
-  const word = (n: number) => `${ctx.org.sector === 'business' ? (n < 0 ? 'loss' : 'profit') : n < 0 ? 'deficit' : 'surplus'} of ${money(Math.abs(n))}`, said = (s: string) => (ctx.org.sector === 'business' ? `Operating ${s}` : s[0].toUpperCase() + s.slice(1));
   return { cols: [col('code', 'Code'), col('name', 'Account'), col('actual', 'Actual', 'money'), col('budget', 'Budget', 'money'), col('diff', 'Difference', 'money'), col('ytd', 'Year to date', 'money'), col('ytdBudget', 'Budget to date', 'money'), col('ytdDiff', 'Difference', 'money')], rows,
-    headline: `${said(word(now.actual.operating))} against a budgeted ${word(now.budget.operating)}`, notes: ['Income is positive and costs are negative. A negative difference is worse for profit.', 'Budgets are for whole months, so a period that starts or ends part way through one leaves that month out.'] };
+    headline: `${capital(resultWords(ctx, now.actual.operating))} against a budgeted ${resultWords(ctx, now.budget.operating).replace('operating ', '')}`, notes: ['Income is positive and costs are negative. A negative difference is worse for profit.', 'Budgets are for whole months, so a period that starts or ends part way through one leaves that month out.'] };
 }
 
 export const ACCOUNTS: Report[] = [
@@ -78,7 +81,7 @@ export const ACCOUNTS: Report[] = [
     const y = yearOf(ctx, p.at), ps = (await periods(ctx)).filter((x) => x.fy === y.fy && x.start_date <= p.at), rows: Row[] = [];
     const st: Statement[] = []; for (const x of ps) st.push(profitAndLoss(await activity(ctx, x.start_date, x.end_date, p.department)));
     const put = (label: string, f: (s: Statement) => number, style?: Row['style']) => rows.push({ cells: { name: label, ...Object.fromEntries(ps.map((x, i) => [`m${x.number}`, f(st[i])])), total: sum(st, f) }, style });
-    (Object.keys(FS) as FsLine[]).filter((k) => FS[k].side === 'pl').forEach((k, i) => { if (st.some((s) => s.rows[i].amount)) put(FS[k].label, (s) => s.rows[i].amount); const t = SUBTOTAL[k]; if (t && k !== 'tax' && (k !== 'cost_of_sales' || ctx.org.sector === 'business')) put(ctx.org.sector === 'business' ? t[0] : 'Surplus', (s) => s[t[1]] as number, 'sub'); });
+    (Object.keys(FS) as FsLine[]).filter((k) => FS[k].side === 'pl').forEach((k, i) => { if (st.some((s) => s.rows[i].amount)) put(lineLabel(ctx, k), (s) => s.rows[i].amount); const t = SUBTOTAL[k]; if (t && k !== 'tax' && (k !== 'cost_of_sales' || ctx.org.sector === 'business')) put(ctx.org.sector === 'business' ? t[0] : 'Surplus', (s) => s[t[1]] as number, 'sub'); });
     put(ctx.org.sector === 'business' ? 'Profit after tax' : 'Surplus after tax', (s) => s.afterTax, 'total');
     return { cols: [col('name', ''), ...ps.map((x) => col(`m${x.number}`, showMon(x.start_date), 'money')), col('total', 'Year so far', 'money')], rows, notes: ps.at(-1)!.end_date >= ctx.today ? [`${ps.at(-1)!.name} is not finished yet.`] : [] };
   } },

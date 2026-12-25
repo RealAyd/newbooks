@@ -16,6 +16,8 @@ export const FS = {
   creditors: { label: 'Creditors due within one year', side: 'bs' }, long_term: { label: 'Creditors due after one year', side: 'bs' }, equity: { label: 'Capital and reserves', side: 'bs' },
 } as const;
 export type FsLine = keyof typeof FS;
+/** Schools and charities have income and direct costs, not turnover and cost of sales. */
+export const lineLabel = (ctx: Pick<Ctx, 'org'>, line: FsLine): string => (ctx.org.sector === 'business' ? FS[line].label : ({ turnover: 'Income', cost_of_sales: 'Direct costs' } as Partial<Record<FsLine, string>>)[line] ?? FS[line].label);
 
 type Seed = [string, string, Account['type'], FsLine, string?, string?];
 export const CHART: Seed[] = [
