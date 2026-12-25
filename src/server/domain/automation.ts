@@ -9,6 +9,7 @@ import { overdueReversals } from './ledger';
 import { watchTurnover } from './tax';
 import { preparePay } from './payroll';
 import { remindOwed } from './pay-owed';
+import { paperwork } from './pay-papers';
 import { deliver, mailReady } from './mail';
 import { daysBetween, showDate, today, weekday } from '@/lib/dates';
 
@@ -46,6 +47,7 @@ export async function sweep(ctx: Ctx): Promise<Sweep> {
     r.pay = await preparePay(c);
     for (const b of await bankAccounts(c)) r.matched += await autoMatch(c, b.id);
     await remindOwed(c);
+    await paperwork(c);
     return r;
   });
   const sent = await deliver(sys);

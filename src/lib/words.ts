@@ -4,6 +4,11 @@ export const full = (s: string): string => { const t = s.trim(); return !t || /[
 export const listed = (xs: string[], word: 'and' | 'or' = 'and'): string => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} ${word} ${xs.at(-1)}`);
 /** Capitalises the first letter and leaves the rest alone. */
 export const upper = (s: string): string => (s ? s[0].toUpperCase() + s.slice(1) : s);
+/** What there is to print of an address or anything else that may be missing, a line at a time. */
+export const linesOf = (...xs: (string | null | undefined | false)[]): string[] => xs.filter((x): x is string => !!x).flatMap((x) => x.split(/\r?\n/)).map((x) => x.trim()).filter(Boolean);
+const LETTER: Record<string, string> = { Ł: 'L', ł: 'l', Đ: 'D', đ: 'd', Ð: 'D', ð: 'd', Þ: 'Th', þ: 'th', Ø: 'O', ø: 'o', Æ: 'Ae', æ: 'ae', Œ: 'Oe', œ: 'oe', ß: 'ss', ẞ: 'SS', ı: 'i', Ħ: 'H', ħ: 'h', Ŧ: 'T', ŧ: 't', Ŋ: 'N', ŋ: 'n', ĸ: 'k', Ŀ: 'L', ŀ: 'l', ŉ: 'n', ſ: 's' };
+/** The same words with every accent taken off, for forms and typefaces that only know A to Z. */
+export const plain = (s: string): string => [...s.normalize('NFC')].map((ch, i, all) => { const x = LETTER[ch] ?? ch.normalize('NFD').replace(/[\u0300-\u036f]/g, ''); return x.length > 1 && /\p{Lu}/u.test(ch) && /\p{Lu}/u.test(all[i + 1] ?? all[i - 1] ?? '') ? x.toUpperCase() : x; }).join('').replace(/[\u2018\u2019\u02bc]/g, '\'').replace(/[\u2010-\u2015]/g, '-');
 
 /** What somebody wrote in a message themselves, without the one they were answering. */
 export function ownWords(body: string): string {

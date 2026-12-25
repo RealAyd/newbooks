@@ -2,6 +2,7 @@ import { Ctx, UserError, asSystem, inTx, need } from '../context';
 import { audit, finishTasks, maybe, nextNumber, one, raiseTask } from '../core';
 import { AbsenceRow, EmployeeRow, STANDS, TOLD, absencesOf, decideAll, employer, fullName, load, payAccounts, schedules } from './pay-records';
 import { redraft } from './payroll';
+import { paperwork } from './pay-papers';
 import { FREQUENCIES, Frequency, periodOn, taxYear, taxYearName, taxYearStart } from '../payroll/calendar';
 import { LEAVE, Leave } from '../payroll/leave';
 import { LETTERS, Letter, NI_BASIS, NiBasis, ageOn, letterFor } from '../payroll/ni';
@@ -19,6 +20,7 @@ const day = (d: Day | null | undefined, what: string): Day => { if (!d || !isDay
 
 export interface EmployerIn {
   payeOffice?: string | null; payeReference?: string | null; accountsReference?: string | null; startsOn: Day; small: boolean; allowance: boolean; levy: boolean; quarterly: boolean; bankAccountId: string | null; eachPerson: boolean;
+  /** Send payslips as files to people who don't sign in. */ emailSlips?: boolean;
   /** What was used, reclaimed or paid earlier in the same tax year, from the system used before. */
   before?: { allowance?: number; recovered?: number; compensation?: number; levy?: number; paybill?: number };
 }
@@ -38,16 +40,16 @@ export async function saveEmployer(ctx: Ctx, e: EmployerIn): Promise<void> {
     if (old && old.starts_on !== e.startsOn && paid?.d) throw new UserError(`Pay has already been worked out here for ${showDate(paid.d)}, so the first pay day can't change.`);
     if (e.bankAccountId) await one(c, 'select id from bank_accounts where org_id = $1 and id = $2', [c.org.id, e.bankAccountId], 'Choose the account people are paid from.');
     const before = JSON.stringify(e.before && Object.values(e.before).some(Boolean) ? { ...e.before, year: taxYear(e.startsOn) } : {});
-    await c.db.q(`insert into payroll_employer (org_id, paye_office, paye_reference, accounts_reference, starts_on, small_employer, allowance, levy, quarterly, bank_account_id, each_person, before, reenrol_on) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,null)
-      on conflict (org_id) do update set paye_office = $2, paye_reference = $3, accounts_reference = $4, starts_on = $5, small_employer = $6, allowance = $7, levy = $8, quarterly = $9, bank_account_id = $10, each_person = $11, before = $12, updated_at = nb_now()`,
-    [c.org.id, office, reference, accounts, e.startsOn, e.small, e.allowance, e.levy, e.quarterly, e.bankAccountId, e.eachPerson, before]);
+    await c.db.q(`insert into payroll_employer (org_id, paye_office, paye_reference, accounts_reference, starts_on, small_employer, allowance, levy, quarterly, bank_account_id, each_person, before, email_slips) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+      on conflict (org_id) do update set paye_office = $2, paye_reference = $3, accounts_reference = $4, starts_on = $5, small_employer = $6, allowance = $7, levy = $8, quarterly = $9, bank_account_id = $10, each_person = $11, before = $12, email_slips = $13, updated_at = nb_now()`,
+    [c.org.id, office, reference, accounts, e.startsOn, e.small, e.allowance, e.levy, e.quarterly, e.bankAccountId, e.eachPerson, before, !!e.emailSlips]);
     if (!old) await payAccounts(c);
     await audit(c, 'payroll', c.org.id, old ? 'updated' : 'created', old ? 'Payroll settings changed' : `Payroll set up, for pay days from ${showDate(e.startsOn)}`);
     if (old) await redraft(c);
   });
 }
 
-export interface SchemeIn { name: string; reference?: string | null; relief: Relief; on: PensionOn; /** Percentages, as 3 for 3%. */ employer: number; employee: number; occupational: boolean; wait: number; reenrolOn: Day | null }
+export interface SchemeIn { name: string; reference?: string | null; /** How people reach the provider to opt out, such as its website or phone number. */ contact?: string | null; relief: Relief; on: PensionOn; /** Percentages, as 3 for 3%. */ employer: number; employee: number; occupational: boolean; wait: number; reenrolOn: Day | null }
 /** The workplace pension people are enrolled in. The least each side can pay is checked for the usual kind of scheme. */
 export async function savePension(ctx: Ctx, s: SchemeIn | null): Promise<void> {
   need(ctx, 'payroll.run');
@@ -63,10 +65,11 @@ export async function savePension(ctx: Ctx, s: SchemeIn | null): Promise<void> {
     if (!e) throw new UserError('Set up payroll first.');
     if (s?.on === 'band' && (bp(s.employer) < y.pension.employer || bp(s.employer) + bp(s.employee) < y.pension.total)) throw new UserError(`On earnings between the limits, you have to pay at least ${y.pension.employer / 100}%, and ${y.pension.total / 100}% together with what they pay.`);
     if (!s && (await maybe(c, "select 1 from employees where org_id = $1 and pension = 'in' and left_on is null", [c.org.id]))) throw new UserError('People are paying into this pension. Take them out of it first.');
-    await c.db.q('update payroll_employer set pension_name = $2, pension_reference = $3, pension_relief = $4, pension_on = $5, pension_employer = $6, pension_employee = $7, pension_occupational = $8, pension_wait = $9, reenrol_on = $10, updated_at = nb_now() where org_id = $1',
-      s ? [c.org.id, clean(s.name), clean(s.reference), s.relief, s.on, bp(s.employer), bp(s.employee), s.occupational, s.wait, s.reenrolOn] : [c.org.id, null, null, null, null, null, null, false, 0, null]);
+    await c.db.q('update payroll_employer set pension_name = $2, pension_reference = $3, pension_relief = $4, pension_on = $5, pension_employer = $6, pension_employee = $7, pension_occupational = $8, pension_wait = $9, reenrol_on = $10, pension_contact = $11, updated_at = nb_now() where org_id = $1',
+      s ? [c.org.id, clean(s.name), clean(s.reference), s.relief, s.on, bp(s.employer), bp(s.employee), s.occupational, s.wait, s.reenrolOn, clean(s.contact)] : [c.org.id, null, null, null, null, null, null, false, 0, null, null]);
     await audit(c, 'payroll', c.org.id, 'updated', s ? `Pension set to ${clean(s.name)}: ${s.employer}% from the employer and ${s.employee}% from employees` : 'Pension scheme removed');
     await redraft(c);
+    await paperwork(c);
   });
 }
 
@@ -208,6 +211,8 @@ export async function saveDetails(ctx: Ctx, id: string, d: DetailsIn): Promise<v
     }
     if (d.startedOn !== old.started_on) { await c.db.q('update employees set paid_from = greatest($2::date, case when paid_from = started_on then $2::date else paid_from end) where id = $1', [id, d.startedOn]); await c.db.q('update employee_pay set from_date = $2 where org_id = $3 and id = (select id from employee_pay where employee_id = $1 order by from_date limit 1)', [id, d.startedOn, c.org.id]); }
     await change(c, id, f);
+    // A letter that was waiting for an address can go now.
+    await paperwork(c);
   });
 }
 export async function saveTax(ctx: Ctx, id: string, t: TaxIn): Promise<void> {
@@ -403,6 +408,7 @@ export async function choosePension(ctx: Ctx, id: string, o: { choice: 'join' | 
       if (!e?.pension_name) throw new UserError('Set up the pension first, under Payroll settings.');
       if (p.pension === 'in') throw new UserError(`${name} is already in the pension.`);
       await change(c, id, { pension: 'in', pension_from: o.on, pension_left: null, pension_refund: false, pension_why: null }, `${name} joined ${e.pension_name} on ${showDate(o.on)}`);
+      await paperwork(c);
       return `${name} pays into ${e.pension_name} from ${showDate(o.on)}.`;
     }
     if (o.choice === 'leave') {
@@ -424,19 +430,6 @@ export async function setContribution(ctx: Ctx, id: string, o: { employee: numbe
   const bp = (n: number | null) => { if (n !== null && !(n >= 0 && n <= 100)) throw new UserError('Contributions are percentages between 0 and 100.'); return n === null ? null : Math.round(n * 100); };
   await inTx(ctx, async (c) => { const p = await getPerson(c, id); await change(c, id, { pension_employee: bp(o.employee), pension_employer: bp(o.employer) }, `${fullName(p)}: pension contributions changed`); });
 }
-/** Records that somebody was sent the letter about their pension, which starts their month to opt out. */
-export async function toldPension(ctx: Ctx, id: string, on: Day): Promise<void> {
-  need(ctx, 'payroll.run');
-  await inTx(ctx, async (c) => {
-    const p = await getPerson(c, id);
-    if (p.pension !== 'in') throw new UserError(`${fullName(p)} isn't in the pension.`);
-    if (!isDay(on) || on > c.today || on < p.pension_from!) throw new UserError('Enter the day the letter was sent.');
-    await c.db.q('update employees set pension_told = $2 where id = $1', [id, on]);
-    await finishTasks(c, 'pension_duty', id);
-    await audit(c, 'employee', id, 'updated', `${fullName(p)} was written to about their pension on ${showDate(on)}`);
-  });
-}
-
 // Earlier in the year, from another system --------------------------------------------------------
 
 export interface BeforeIn { year: number; taxable: number; tax: number; student: number; postgrad: number; pensionNet: number; pensionOther: number; ni: { letter: Letter; earned: number; atLel: number; toPt: number; toUel: number; employee: number; employer: number }[]; statutory?: Partial<Record<'smp' | 'sap' | 'spp' | 'shpp' | 'spbp' | 'sncp', number>> }

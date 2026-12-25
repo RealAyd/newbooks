@@ -15,11 +15,12 @@ create table payroll_employer (
   quarterly boolean not null default false,                   -- pays HMRC every three months
   -- What was already used, reclaimed or paid in the same tax year before payroll came here.
   before jsonb not null default '{}',
-  pension_name text, pension_reference text, pension_relief text check (pension_relief in ('relief','net','sacrifice')), pension_on text check (pension_on in ('band','basic','all')),
+  pension_name text, pension_reference text, pension_contact text, pension_relief text check (pension_relief in ('relief','net','sacrifice')), pension_on text check (pension_on in ('band','basic','all')),
   pension_employer int check (pension_employer between 0 and 10000), pension_employee int check (pension_employee between 0 and 10000), pension_occupational boolean not null default false,
   pension_wait int not null default 0 check (pension_wait between 0 and 3),       -- months before somebody new is assessed
   reenrol_on date,
   bank_account_id uuid, each_person boolean not null default false,               -- the bank shows a line for each person, not one total
+  email_slips boolean not null default false,                 -- people who don't sign in are sent their payslip as a file
   updated_at timestamptz not null default nb_now(),
   foreign key (org_id, bank_account_id) references bank_accounts(org_id, id),
   check (pension_name is null or (pension_relief is not null and pension_on is not null and pension_employer is not null and pension_employee is not null))
@@ -47,6 +48,7 @@ create table employees (
   irregular boolean not null default false,
   pension text not null default 'assess' check (pension in ('assess','in','out','none')), pension_from date, pension_left date, pension_refund boolean not null default false, pension_why text,
   pension_told date,                                          -- when they were sent the letter that starts their month to opt out
+  pension_notice date,                                        -- when somebody who isn't in it was told that they can ask to join
   pension_employee int check (pension_employee between 0 and 10000), pension_employer int check (pension_employer between 0 and 10000),
   sort_code text check (sort_code ~ '^[0-9]{6}$'), account_number text check (account_number ~ '^[0-9]{8}$'), account_name text, bank_by uuid references users(id), bank_on date,
   created_at timestamptz not null default nb_now(),
@@ -177,6 +179,27 @@ create table pay_payments (
 );
 create index pay_payments_run on pay_payments (run_id) where run_id is not null;
 create index pay_payments_journal on pay_payments (journal_id);
+
+-- P45s, P60s and pension letters as they were given. One drawn again says the same, and a P60 that has to change is marked as a replacement.
+create table pay_forms (
+  id uuid primary key default gen_random_uuid(), org_id uuid not null references organisations(id), employee_id uuid not null,
+  kind text not null check (kind in ('p45','p60','pension')), year int not null, figures jsonb not null, replaces uuid,
+  void boolean not null default false,                        -- taken back before the person had it
+  given_on date, given_how text check (given_how in ('online','email','paper')),
+  made_on date not null, made_by uuid references users(id), created_at timestamptz not null default nb_now(),
+  unique (org_id, id), foreign key (org_id, employee_id) references employees(org_id, id), foreign key (org_id, replaces) references pay_forms(org_id, id)
+);
+create unique index pay_forms_p45 on pay_forms (employee_id) where kind = 'p45' and not void;
+create unique index pay_forms_p60 on pay_forms (employee_id, year) where kind = 'p60' and replaces is null and not void;
+create unique index pay_forms_replaces on pay_forms (replaces) where not void;
+create index pay_forms_employee on pay_forms (employee_id, kind, made_on);
+create function nb_pay_form_guard() returns trigger language plpgsql as $$
+begin
+  if tg_op = 'DELETE' or (to_jsonb(new) - array['void','given_on','given_how']) <> (to_jsonb(old) - array['void','given_on','given_how']) then raise exception 'NB: What a form says cannot be changed once it has been made.'; end if;
+  if old.given_on is not null and new.void then raise exception 'NB: They have already been given this form.'; end if;
+  return new;
+end $$;
+create trigger pay_forms_guard before update or delete on pay_forms for each row execute function nb_pay_form_guard();
 
 -- Once a run is approved its payslips are what people were told and HMRC will be told, so nothing in them can change.
 create function nb_pay_run_guard() returns trigger language plpgsql as $$

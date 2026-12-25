@@ -56,6 +56,7 @@ export const EFFORT: Record<string, { label: string; seconds: number }> = {
   payslip: { label: 'Pay worked out for one person', seconds: 360 },
   pay_posted: { label: 'Payroll posted to the ledger', seconds: 1200 },
   enrolled: { label: 'Somebody assessed and enrolled in the pension', seconds: 900 },
+  pay_paper: { label: 'Payslip, P45, P60 or pension letter sent to somebody', seconds: 90 },
   evidence: { label: 'Audit evidence gathered for a transaction', seconds: 1200 },
   pack: { label: 'Management pack prepared', seconds: 14400 },
 };
@@ -74,7 +75,7 @@ const STAND_IN: Partial<Record<Role, Role[]>> = {
 const NEEDS: Record<string, Permission> = {
   approve_requisition: 'req.approve', approve_invoice: 'ap.override', price_query: 'ap.override', approve_run: 'pay.approve', verify_bank: 'suppliers.bank',
   approve_journal: 'journal.approve', approve_budget: 'budget.approve', approve_transfer: 'budget.approve', approve_bursary: 'education.approve',
-  check_pay: 'payroll.run', approve_pay: 'payroll.approve', pay_people: 'payroll.run', pay_owed: 'payroll.run', pay_rates: 'payroll.run', pension_duty: 'payroll.run', order_left: 'payroll.run',
+  check_pay: 'payroll.run', approve_pay: 'payroll.approve', pay_people: 'payroll.run', pay_owed: 'payroll.run', pay_rates: 'payroll.run', pension_duty: 'payroll.run', give_p45: 'payroll.run', give_p60: 'payroll.run', order_left: 'payroll.run',
 };
 type Out = (string | null | undefined)[];
 const rolesHeld = async (ctx: Ctx, not: Out = []): Promise<Set<Role>> => new Set((await ctx.db.q<{ role: Role }>('select distinct role from memberships where org_id = $1 and active and not user_id = any($2::uuid[])', [ctx.org.id, not.filter(Boolean)])).map((m) => m.role));

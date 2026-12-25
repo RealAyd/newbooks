@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { Ctx, UserError, asSystem, inTx, need } from '../context';
-import { audit, automated, finishTasks, insertAll, maybe, nextNumber, one, raiseTask, sendMessage, signOff, turnedDown, unsend } from '../core';
+import { audit, automated, finishTasks, insertAll, maybe, nextNumber, one, raiseTask, signOff, turnedDown, unsend } from '../core';
 import { NewJournal, post, postingDate, reverse } from './ledger';
+import { onPaper, paperwork, sendSlips, takeBack } from './pay-papers';
 import { EmployeeRow, EmployerRow, STANDS, ScheduleRow, asEmployer, decideAll, employer, fullName, load, payAccounts, schedules, theEmployer, yearFor } from './pay-records';
 import { Built, Flag, Person, Typed, build, firstPeriod, periodName } from '../payroll/build';
 import { Period, Schedule, nextPeriod, periodOn, taxMonth, taxPeriod, taxYear, taxYearName, workingDay } from '../payroll/calendar';
@@ -11,7 +12,7 @@ import { LAST } from '../payroll/years';
 import type { Scheme } from '../payroll/deductions';
 import { Day, addDays, addMonths, isDay, showDate } from '@/lib/dates';
 import { bp, lineTotal, money, mulDiv, sum } from '@/lib/money';
-import { listed } from '@/lib/words';
+import { linesOf, listed } from '@/lib/words';
 
 export interface Run {
   id: string; number: string; schedule_id: string; kind: 'regular' | 'extra'; starts_on: Day; ends_on: Day; pay_day: Day; bank_day: Day; tax_year: number; tax_month: number;
@@ -56,7 +57,7 @@ const figures = ({ p, b }: Worked['made'][number]) => ({
 });
 export interface Workings {
   tax: { due: number; free: number; taxable: number; bands: { amount: number; rate: number; tax: number }[]; cumulative: boolean; limited: boolean }; before: { taxable: number; tax: number }; number: number; limits: Built['slip']['limits'];
-  director: { weeks: number; way: string } | null; standing: string; scheme: Scheme | null; attachable: number; sortCode: string | null; account: string | null; accountName: string | null; refund: boolean; /** What their pension was before they were put back in it. */ out: { from: Day | null; left: Day | null; refund: boolean; why: string | null } | null;
+  director: { weeks: number; way: string } | null; standing: string; scheme: Scheme | null; attachable: number; sortCode: string | null; account: string | null; accountName: string | null; refund: boolean; /** Who and where they were on the day, so a payslip never changes. */ who: { name: string; lines: string[]; nino: string | null }; /** What their pension was before they were put back in it. */ out: { from: Day | null; left: Day | null; refund: boolean; why: string | null } | null;
 }
 async function save(c: Ctx, r: Run, w: Worked): Promise<void> {
   const people = new Map((await c.db.q<{ id: string; by: string; key: string }>('select s.employee_id as id, l.by_hand as by, l.key from payslip_lines l join payslips s on s.id = l.payslip_id where l.org_id = $1 and s.run_id = $2 and l.by_hand is not null', [c.org.id, r.id])).map((x) => [`${x.id} ${x.key}`, x.by]));
@@ -65,7 +66,7 @@ async function save(c: Ctx, r: Run, w: Worked): Promise<void> {
   const slips = w.made.map((m) => ({ ...m, id: randomUUID() }));
   await insertAll(c, 'payslips', SLIP_COLS, slips.map(({ id, p, b }) => ({
     id, run_id: r.id, ...figures({ p, b }), flags: b.flags,
-    workings: { tax: { due: b.slip.tax.due, free: b.slip.tax.free, taxable: b.slip.tax.taxable, bands: b.slip.tax.bands, cumulative: b.slip.tax.cumulative, limited: b.slip.tax.limited }, before: { taxable: b.in.before.taxable, tax: b.in.before.tax }, number: b.after ? 1 : taxPeriod(b.in.pays, b.in.frequency).told, limits: b.slip.limits, director: b.in.director ? { weeks: b.in.director.weeks, way: b.in.director.way } : null, standing: b.standing, scheme: b.in.scheme, attachable: b.slip.attachable, sortCode: p.row.sort_code, account: p.row.account_number, accountName: p.row.account_name, refund: !!b.in.refund,
+    workings: { tax: { due: b.slip.tax.due, free: b.slip.tax.free, taxable: b.slip.tax.taxable, bands: b.slip.tax.bands, cumulative: b.slip.tax.cumulative, limited: b.slip.tax.limited }, before: { taxable: b.in.before.taxable, tax: b.in.before.tax }, number: b.after ? 1 : taxPeriod(b.in.pays, b.in.frequency).told, limits: b.slip.limits, director: b.in.director ? { weeks: b.in.director.weeks, way: b.in.director.way } : null, standing: b.standing, scheme: b.in.scheme, attachable: b.slip.attachable, sortCode: p.row.sort_code, account: p.row.account_number, accountName: p.row.account_name, refund: !!b.in.refund, who: { name: p.name, lines: linesOf(p.row.address, p.row.postcode, p.row.country), nino: p.nino },
       out: b.enrolled && p.pension === 'out' ? { from: p.pensionFrom, left: p.pensionLeft, refund: p.refund, why: p.row.pension_why } : null } satisfies Workings,
   })));
   await insertAll(c, 'payslip_lines', LINE_COLS, slips.flatMap(({ id, p, b }) => b.lines.map((l, i) => ({ id: randomUUID(), payslip_id: id, line_no: i + 1, key: l.key, kind: l.kind, name: l.name, amount: l.amount, quantity: l.quantity ?? null, rate: l.rate ?? null, item_id: l.itemId ?? null, absence_id: l.absenceId ?? null, account_id: l.accountId ?? null, by_hand: l.by ? people.get(`${p.id} ${l.key}`) : null, was: l.by ? l.was ?? null : null, note: l.by ? l.note ?? null : null }))));
@@ -341,10 +342,12 @@ export async function approvePay(ctx: Ctx, runId: string): Promise<{ net: number
     await audit(c, 'pay_run', r.id, 'approved', `${r.number} approved${alone}: ${people(t.people)}, ${money(t.net)} to pay`);
     await automated(asSystem(c), 'pay_posted', 'pay_run', r.id);
     await enrolments(c, r, now);
-    if (t.net > 0) await raiseTask(asSystem(c), { kind: 'pay_people', title: `Pay ${people(t.people)} for ${runName(r, r.schedule)}`, detail: `${money(t.net)} has to reach them on ${showDate(r.bank_day)}. Download the payments from ${r.number}, make them at your bank, then record them.`, entity: 'pay_run', entityId: r.id, role: 'management_accountant', due: r.bank_day, high: true });
-    await tell(c, r);
+    await sendSlips(c, r, r.schedule.frequency);
+    const toPrint = (await onPaper(c, r.id)).length;
+    if (t.net > 0) await raiseTask(asSystem(c), { kind: 'pay_people', title: `Pay ${people(t.people)} for ${runName(r, r.schedule)}`, detail: `${money(t.net)} has to reach them on ${showDate(r.bank_day)}. Download the payments from ${r.number}, make them at your bank, then record them.${toPrint ? ` ${toPrint === 1 ? 'One person gets their payslip' : `${toPrint} people get their payslips`} on paper, which ${toPrint === 1 ? 'has' : 'have'} to be with them by then. Print ${toPrint === 1 ? 'it' : 'them'} from the same page.` : ''}`, entity: 'pay_run', entityId: r.id, role: 'management_accountant', due: r.bank_day, high: true });
     // Whatever comes next was worked out without this run.
     await redraft(c);
+    await paperwork(c);
     return { net: t.net, people: t.people };
   });
 }
@@ -354,8 +357,6 @@ async function enrolments(c: Ctx, r: Run, w: Worked): Promise<void> {
     await c.db.q("update employees set pension = 'in', pension_from = $2, pension_left = null, pension_refund = false, pension_why = null where id = $1", [p.id, b.enrolled]);
     await audit(sys, 'employee', p.id, 'enrolled', `${p.name} enrolled in ${e.pension_name} from ${showDate(b.enrolled)}`);
     await automated(sys, 'enrolled', 'employee', p.id);
-    const by = addDays(b.enrolled!, 42);
-    await raiseTask(sys, { kind: 'pension_duty', title: `Tell ${p.name} about their pension`, detail: `They have been in ${e.pension_name} since ${showDate(b.enrolled)}. The law gives you until ${showDate(by)} to write to them. A letter is on their page.`, entity: 'employee', entityId: p.id, role: 'management_accountant', due: by });
   }
   // Everybody who left the pension is put back in every three years.
   if (e.reenrol_on && e.reenrol_on >= r.starts_on && e.reenrol_on <= r.ends_on) {
@@ -363,12 +364,6 @@ async function enrolments(c: Ctx, r: Run, w: Worked): Promise<void> {
     await raiseTask(sys, { kind: 'pension_duty', title: 'Tell The Pensions Regulator that you have re-enrolled your staff', detail: `Re-enrolment was on ${showDate(e.reenrol_on)}. You have to complete the re-declaration by ${showDate(addDays(addMonths(e.reenrol_on, 5), -1))}, even if nobody was put back. The next one is on ${showDate(addMonths(e.reenrol_on, 36))}.`, entity: 'pay_run', entityId: r.id, role: 'management_accountant', due: addDays(addMonths(e.reenrol_on, 5), -1) });
   }
 }
-/** People who can sign in are told their payslip is there. The message has no figures in it. */
-async function tell(c: Ctx, r: Run & { schedule: ScheduleRow }): Promise<void> {
-  const rows = await c.db.q<{ id: string; name: string; email: string }>('select s.id, u.name, u.email from payslips s join employees e on e.id = s.employee_id join memberships m on m.org_id = e.org_id and m.user_id = e.user_id and m.active join users u on u.id = e.user_id where s.org_id = $1 and s.run_id = $2 order by e.number', [c.org.id, r.id]), what = runName(r, r.schedule);
-  for (const p of rows) await sendMessage(asSystem(c), { kind: 'payslip', to: p.email, status: 'queued', entity: 'payslip', entityId: p.id, subject: `Your payslip for ${what}`, body: `${p.name},\n\nYour payslip for ${what} is ready. You will be paid on ${showDate(r.bank_day)}.\n\nPlease open NewBooks to see it.\n\n${c.org.name}` });
-}
-
 /** Stops a run that nobody has been paid from yet. One that was approved comes out of the ledger, so it can be worked out again. */
 export async function cancelPay(ctx: Ctx, runId: string, why = ''): Promise<void> {
   await inTx(ctx, async (c) => {
@@ -386,8 +381,8 @@ export async function cancelPay(ctx: Ctx, runId: string, why = ''): Promise<void
         from payslips s where s.run_id = $2 and s.employee_id = e.id and s.enrolled_on is not null and e.org_id = $1 and e.pension = 'in' and e.pension_from = s.enrolled_on returning e.id`, [c.org.id, r.id]);
       const e = await theEmployer(c), again = e.reenrol_on && addMonths(e.reenrol_on, -36);
       if (again && again >= r.starts_on && again <= r.ends_on) { await c.db.q('update payroll_employer set reenrol_on = $2 where org_id = $1', [c.org.id, again]); await finishTasks(c, 'pension_duty', r.id, 'cancelled'); }
-      for (const x of back) await finishTasks(c, 'pension_duty', x.id, 'cancelled');
-      for (const s of await c.db.q<{ id: string }>('select id from payslips where org_id = $1 and run_id = $2', [c.org.id, r.id])) await unsend(c, 'payslip', s.id);
+      for (const x of back) { await finishTasks(c, 'pension_duty', x.id, 'cancelled'); await takeBack(c, x.id); }
+      for (const s of await c.db.q<{ id: string }>('select id from payslips where org_id = $1 and run_id = $2', [c.org.id, r.id])) for (const k of ['payslip', 'payslip_file']) await unsend(c, k, s.id);
     }
     await c.db.q("update pay_runs set status = 'cancelled', cancelled_why = $2 where id = $1", [r.id, why.trim() || null]);
     await finishTasks(c, ['check_pay', 'approve_pay', 'pay_people', 'turned_down'], r.id, 'cancelled');
