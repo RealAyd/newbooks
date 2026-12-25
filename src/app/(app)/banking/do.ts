@@ -1,0 +1,28 @@
+'use server';
+import { act, type Said } from '@/server/act';
+import { UserError } from '@/server/context';
+import { codeLine, forgetRule, importStatement, matchTo, readStatement, receiveLine, unmatch } from '@/server/domain/banking';
+import { undoPayment } from '@/server/domain/payables';
+import { undoReceipt } from '@/server/domain/receivables';
+
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+export async function bring(f: FormData): Promise<Said> {
+  return act(f, async (c, v) => {
+    const bank = v.id('bank', 'the bank account'), [file] = await v.files('file');
+    if (!file) throw new UserError('Choose the statement file from your bank.');
+    const r = await importStatement(c, bank, readStatement(new TextDecoder().decode(file.bytes)));
+    const left = r.added - r.matched;
+    return { go: `/banking?account=${bank}`, said: r.added ? `${plural(r.added, 'line')} added and ${r.matched} matched.${left ? ` ${plural(left, 'line needs', 'lines need')} explaining.` : ''}${r.skipped ? ` ${r.skipped} were already here.` : ''}` : 'Every line in that file was already here.' };
+  });
+}
+export async function toJournal(f: FormData): Promise<Said> { return act(f, async (c, v) => { await matchTo(c, v.id(), v.id('journal', 'an entry')); return 'Matched.'; }); }
+export async function toCustomer(f: FormData): Promise<Said> { return act(f, async (c, v) => { await receiveLine(c, v.id(), v.id('customer', 'a customer')); return 'Recorded as money from this customer.'; }); }
+export async function toAccount(f: FormData): Promise<Said> {
+  return act(f, async (c, v) => { await codeLine(c, v.id(), { accountId: v.id('account', 'an account'), departmentId: v.idOrNone('department'), fundId: v.idOrNone('fund'), taxCode: v.text('tax') || 'O', remember: v.yes('always') ? v.need('words', 'The words to look for') : undefined }); return 'Posted and matched.'; });
+}
+export async function undoMatch(f: FormData): Promise<Said> { return act(f, async (c, v) => { await unmatch(c, v.id(), v.text('reason')); return 'Undone. The line is back with the ones to explain.'; }); }
+export async function dropRule(f: FormData): Promise<Said> { return act(f, async (c, v) => { await forgetRule(c, v.id()); return 'Rule removed.'; }); }
+export async function undoReceived(f: FormData): Promise<Said> { return act(f, async (c, v) => { await undoReceipt(c, v.id(), { reason: v.text('reason'), returned: v.text('kind') === 'returned', date: v.dayOr('date') }); return 'Undone. The invoices it paid are owed again.'; }); }
+export async function undoPaid(f: FormData): Promise<Said> {
+  return act(f, async (c, v) => { const returned = v.text('kind') === 'returned'; await undoPayment(c, v.id(), { reason: v.text('reason'), returned, date: v.day('date', 'The date') }); return returned ? 'Undone. Check the supplier\'s bank details before paying again.' : 'Undone. The invoices can go into another run.'; });
+}

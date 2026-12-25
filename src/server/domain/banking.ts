@@ -1,7 +1,7 @@
 import { Ctx, UserError, asSystem, inTx, need } from '../context';
 import { audit, automated, maybe, one } from '../core';
-import { control, post, postingDate } from './ledger';
-import { recordReceipt, openSales, openPurchases } from './receivables';
+import { control, post, postingDate, reverse } from './ledger';
+import { recordReceipt, openSales, openPurchases, undoReceipt } from './receivables';
 import { isTaxCode, vatOn, TAX, TaxCode } from './tax-codes';
 import { addDays, addMonths, Day, daysBetween, endOfMonth, parseDate, showDate, startOfMonth } from '@/lib/dates';
 import { parseCsv } from '@/lib/csv';
@@ -50,16 +50,18 @@ export async function importStatement(ctx: Ctx, bankId: string, lines: Statement
   });
 }
 
-interface Tx { id: string; bank_account_id: string; date: Day; description: string; amount: number; journal_id: string | null }
+export interface Tx { id: string; bank_account_id: string; date: Day; description: string; amount: number; journal_id: string | null; suggestion: { kind: 'journal' | 'customer'; id: string; text: string } | null; by_hand: boolean }
 const openTx = (ctx: Ctx, bankId: string) => ctx.db.q<Tx>('select * from bank_transactions where org_id = $1 and bank_account_id = $2 and journal_id is null order by date, id', [ctx.org.id, bankId]);
 const flat = (s: string) => s.toUpperCase().replace(/[^A-Z0-9]/g, '');
 
-async function candidates(ctx: Ctx, bank: BankAccount, amount: number, date: Day, days = 10) {
+/** An entry that was undone, and the entry that undid it, only belong to a statement if the money really moved. */
+const PAIRED = 'exists (select 1 from journals k where k.org_id = j.org_id and (k.id = j.reversed_by or k.id = j.reversal_of) and not exists (select 1 from bank_transactions t where t.org_id = k.org_id and t.bank_account_id = $6 and t.journal_id = k.id))';
+async function candidates(ctx: Ctx, bank: BankAccount, amount: number, date: Day, days = 10, all = false) {
   return ctx.db.q<{ id: string; number: string; date: Day; description: string }>(
     `select j.id, j.number, j.date, j.description from journals j join journal_lines l on l.journal_id = j.id
      where j.org_id = $1 and j.status = 'posted' and j.source <> 'opening' and l.account_id = $2 and j.date between $4 and $5
-       and not exists (select 1 from bank_transactions t where t.org_id = j.org_id and t.bank_account_id = $6 and t.journal_id = j.id)
-     group by j.id having sum(l.debit - l.credit) = $3 order by j.date`, [ctx.org.id, bank.account_id, amount, addDays(date, -days), addDays(date, days), bank.id]);
+       and not exists (select 1 from bank_transactions t where t.org_id = j.org_id and t.bank_account_id = $6 and t.journal_id = j.id) and ($7 or not ${PAIRED})
+     group by j.id having sum(l.debit - l.credit) = $3 order by j.date`, [ctx.org.id, bank.account_id, amount, addDays(date, -days), addDays(date, days), bank.id, all]);
 }
 async function link(ctx: Ctx, tx: Tx, journalId: string, note: string): Promise<void> {
   await ctx.db.q('update bank_transactions set journal_id = $2, match_note = $3, matched_at = nb_now(), suggestion = null where id = $1', [tx.id, journalId, note]);
@@ -73,6 +75,7 @@ export async function autoMatch(ctx: Ctx, bankId: string): Promise<number> {
   const rules = await ctx.db.q('select r.*, a.code, a.name from bank_rules r join accounts a on a.id = r.account_id where r.org_id = $1 order by length(r.contains) desc', [ctx.org.id]);
   let n = 0;
   for (const tx of await openTx(ctx, bankId)) {
+    if (tx.by_hand) continue;
     const text = flat(tx.description);
     const cs = await candidates(ctx, b, tx.amount, tx.date);
     const refs = cs.length ? await ctx.db.q<{ journal_id: string; ref: string }>("select journal_id, number as ref from payments where org_id = $1 and journal_id = any($2::uuid[]) union all select journal_id, number from receipts where org_id = $1 and journal_id = any($2::uuid[])", [ctx.org.id, cs.map((x) => x.id)]) : [];
@@ -128,7 +131,7 @@ export async function matchTo(ctx: Ctx, txId: string, journalId: string): Promis
   need(ctx, 'bank.process');
   await inTx(ctx, async (c) => {
     const t = await getTx(c, txId), b = await getBank(c, t.bank_account_id);
-    const ok = (await candidates(c, b, t.amount, t.date, 366)).find((x) => x.id === journalId);
+    const ok = (await candidates(c, b, t.amount, t.date, 366, true)).find((x) => x.id === journalId);
     if (!ok) throw new UserError('That entry is for a different amount, or is already matched.');
     await link(c, t, journalId, `matched to ${ok.number}, ${ok.description}`);
   });
@@ -173,6 +176,47 @@ export async function receiveLine(ctx: Ctx, txId: string, customerId: string): P
   });
 }
 
+/**
+ * Undoes a match, whoever made it. Anything that was posted only because of this line is reversed as well.
+ * NewBooks leaves the line to a person from then on, so it can't make the same match again.
+ */
+export async function unmatch(ctx: Ctx, txId: string, reason: string): Promise<void> {
+  need(ctx, 'bank.process');
+  if (!reason.trim()) throw new UserError('Say why the match is wrong.');
+  await inTx(ctx, async (c) => {
+    const t = await one(c, 'select t.*, j.source, j.number, j.date as posted from bank_transactions t left join journals j on j.id = t.journal_id where t.org_id = $1 and t.id = $2 for update of t', [c.org.id, txId], 'That bank line was not found.');
+    if (!t.journal_id) throw new UserError('That bank line isn\'t matched to anything.');
+    const made = t.source === 'receipt' && String(t.match_note).startsWith('received as') ? await maybe<{ id: string }>(c, 'select id from receipts where org_id = $1 and journal_id = $2 and cancelled_on is null', [c.org.id, t.journal_id]) : null;
+    if (t.source === 'bank') await reverse(c, t.journal_id, await postingDate(c, t.posted), reason.trim());
+    if (made) await undoReceipt(c, made.id, { reason });
+    // A transfer between two of our accounts has a line on each statement, so both are freed.
+    await c.db.q("update bank_transactions set journal_id = null, match_note = null, matched_at = null, by_hand = true where org_id = $1 and (id = $2 or (journal_id = $3 and $4 = 'bank'))", [c.org.id, txId, t.journal_id, t.source]);
+    await audit(c, 'bank_transaction', txId, 'unmatched', `${showDate(t.date)} ${t.description} ${money(t.amount)} is no longer matched to ${t.number}${t.source === 'bank' || made ? ', which was reversed' : ''}. ${reason.trim()}`);
+  });
+}
+export async function forgetRule(ctx: Ctx, id: string): Promise<void> {
+  need(ctx, 'bank.process');
+  await inTx(ctx, async (c) => {
+    const r = await one(c, 'select r.contains, a.code, a.name from bank_rules r join accounts a on a.id = r.account_id where r.org_id = $1 and r.id = $2', [c.org.id, id], 'That rule has already gone.');
+    await c.db.q('delete from bank_rules where org_id = $1 and id = $2', [c.org.id, id]);
+    await audit(c, 'bank_rule', id, 'rule_removed', `Lines containing "${r.contains}" are no longer posted to ${r.code} ${r.name}`);
+  });
+}
+/** Entries in the ledger that could be behind each line, nearest first. */
+export async function possible(ctx: Ctx, bankId: string, ids: string[]): Promise<Record<string, { id: string; number: string; date: Day; description: string }[]>> {
+  const b = await getBank(ctx, bankId);
+  const rows = ids.length ? await ctx.db.q<{ tx: string; id: string; number: string; date: Day; description: string }>(
+    `select t.id as tx, x.* from bank_transactions t cross join lateral (
+       select j.id, j.number, j.date, j.description from journals j join journal_lines l on l.journal_id = j.id
+       where j.org_id = t.org_id and j.status = 'posted' and j.source <> 'opening' and l.account_id = $3 and j.date between t.date - 366 and t.date + 366
+         and not exists (select 1 from bank_transactions o where o.org_id = j.org_id and o.bank_account_id = t.bank_account_id and o.journal_id = j.id)
+       group by j.id having sum(l.debit - l.credit) = t.amount order by abs(j.date - t.date), j.number limit 6) x
+     where t.org_id = $1 and t.id = any($2::uuid[])`, [ctx.org.id, ids, b.account_id]) : [];
+  const out: Record<string, { id: string; number: string; date: Day; description: string }[]> = {};
+  for (const { tx, ...r } of rows) (out[tx] ??= []).push(r);
+  return out;
+}
+
 export interface Reconciliation { bank: BankAccount; at: Day; statement: number; ledger: number; notInLedger: Tx[]; notAtBank: { id: string; number: string; date: Day; description: string; amount: number }[]; difference: number; lastLine: Day | null }
 /** Statement balance to ledger balance, with every reconciling item listed. A difference other than zero is an error. */
 export async function reconcile(ctx: Ctx, bankId: string, at: Day): Promise<Reconciliation> {
@@ -183,6 +227,7 @@ export async function reconcile(ctx: Ctx, bankId: string, at: Day): Promise<Reco
   const notAtBank = await ctx.db.q(
     `select j.id, j.number, j.date, j.description, sum(l.amount) as amount from ledger_lines l join journals j on j.id = l.journal_id
      where l.org_id = $1 and l.account_id = $2 and l.date <= $3 and l.source <> 'opening' and not exists (select 1 from bank_transactions t where t.org_id = l.org_id and t.bank_account_id = $4 and t.journal_id = j.id and t.date <= $3)
+       and not exists (select 1 from journals k where k.org_id = j.org_id and (k.id = j.reversed_by or k.id = j.reversal_of) and k.date <= $3 and not exists (select 1 from bank_transactions t where t.org_id = k.org_id and t.bank_account_id = $4 and t.journal_id = k.id and t.date <= $3))
      group by j.id having sum(l.amount) <> 0 order by j.date`, [ctx.org.id, bank.account_id, at, bankId]);
   const statement = bank.opening_balance + s.total;
   return { bank, at, statement, ledger, notInLedger, notAtBank, lastLine: s.last, difference: statement - sum(notInLedger, (t) => t.amount) + sum(notAtBank, (l) => l.amount) - ledger };
@@ -197,7 +242,7 @@ export async function cashForecast(ctx: Ctx, from: Day, weeks = 13): Promise<For
   const end = addDays(from, weeks * 7 - 1);
   const items: CashItem[] = [];
   const [{ opening }] = await ctx.db.q<{ opening: number }>("select coalesce(sum(amount),0) as opening from ledger_lines where org_id = $1 and control = 'bank' and date <= $2", [ctx.org.id, from]);
-  const late = await ctx.db.q<{ customer_id: string; days: number }>("select i.customer_id, round(avg(greatest(a.date - i.due_date, 0))) as days from ar_allocations a join ar_invoices i on i.id = a.invoice_id where a.org_id = $1 and a.receipt_id is not null group by i.customer_id", [ctx.org.id]);
+  const late = await ctx.db.q<{ customer_id: string; days: number }>("select i.customer_id, round(avg(greatest(a.date - i.due_date, 0))) as days from ar_allocations a join ar_invoices i on i.id = a.invoice_id join receipts r on r.id = a.receipt_id where a.org_id = $1 and r.cancelled_on is null group by i.customer_id", [ctx.org.id]);
   const soon = (d: Day) => (d <= from ? addDays(from, 7) : d);
   for (const s of await openSales(ctx, from)) {
     const lag = s.kind === 'invoice' ? late.find((l) => l.customer_id === s.party_id)?.days ?? 0 : 0;
@@ -261,7 +306,7 @@ export async function cashForecast(ctx: Ctx, from: Day, weeks = 13): Promise<For
  * ordered yet. Kept apart from the known figures, because a budget is a hope and an invoice is a fact.
  */
 async function stillInBudget(ctx: Ctx, from: Day, end: Day, covered: string[]): Promise<CashItem[]> {
-  const [{ days }] = await ctx.db.q<{ days: number | null }>("select round(avg(r.date - i.invoice_date)) as days from ar_allocations a join receipts r on r.id = a.receipt_id join ar_invoices i on i.id = a.invoice_id where a.org_id = $1", [ctx.org.id]);
+  const [{ days }] = await ctx.db.q<{ days: number | null }>("select round(avg(r.date - i.invoice_date)) as days from ar_allocations a join receipts r on r.id = a.receipt_id join ar_invoices i on i.id = a.invoice_id where a.org_id = $1 and r.cancelled_on is null", [ctx.org.id]);
   const rows = await ctx.db.q<{ name: string; type: string; month: string; start_date: Day; end_date: Day; budget: number; actual: number; ordered: number; blocked: boolean }>(
     `select a.name, a.type, p.name as month, p.start_date, p.end_date, a.vat_blocked as blocked, sum(b.amount) as budget,
        coalesce((select sum(case when a.type = 'income' then -l.amount else l.amount end) from ledger_lines l where l.org_id = $1 and l.account_id = a.id and l.date between p.start_date and p.end_date),0) as actual,

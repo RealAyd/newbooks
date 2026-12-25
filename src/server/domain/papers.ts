@@ -38,11 +38,11 @@ export async function document(ctx: Ctx, type: 'ar_invoice' | 'po' | 'payment', 
       notes: [`Quote ${p.number} on your delivery note and invoice. Invoices without an order number take longer to pay.`, ...(p.receiver ? [`Deliver for the attention of ${p.receiver}.`] : [])],
     }) };
   }
-  const p = await one(ctx, 'select p.*, s.name as supplier, s.address, s.bank_account from payments p join suppliers s on s.id = p.supplier_id where p.org_id = $1 and p.id = $2', [ctx.org.id, id]);
+  const p = await one(ctx, 'select p.*, s.name as supplier, s.address from payments p join suppliers s on s.id = p.supplier_id where p.org_id = $1 and p.id = $2', [ctx.org.id, id]);
   const its = await ctx.db.q('select a.amount, i.supplier_ref, i.invoice_date, i.kind from payment_allocations a join ap_invoices i on i.id = a.invoice_id where a.org_id = $1 and a.payment_id = $2 order by i.invoice_date', [ctx.org.id, id]);
   return { name: `Remittance ${p.number}.pdf`, data: paper({
     title: 'Remittance advice', from: us(ctx), to: { name: p.supplier, lines: lines(p.address) }, tint: [0.827, 0.922, 0.816],
-    meta: [['Payment reference', p.number], ['Payment date', showDate(p.date)], ...(p.bank_account ? [['To account ending', p.bank_account.slice(-4)] as [string, string]] : [])],
+    meta: [['Payment reference', p.number], ['Payment date', showDate(p.date)], ...(p.to_account ? [['To account ending', p.to_account.slice(-4)] as [string, string]] : [])],
     columns: [{ label: 'Your reference', w: 225 }, { label: 'Type', w: 100 }, { label: 'Date', w: 90 }, { label: 'Amount', w: 84, right: true }],
     rows: its.map((i) => [i.supplier_ref, i.kind === 'credit_note' ? 'Credit note' : 'Invoice', showDate(i.invoice_date), money(i.amount)]), totals: [['Total paid', money(p.amount)]],
   }) };

@@ -87,12 +87,12 @@ async function purchaseTrail(ctx: Ctx, reqId: string | null, poId: string | null
     slips.push({ stage: i.kind === 'credit_note' ? 'credit' : 'invoice', state: held ? 'held' : 'done', title: i.kind === 'credit_note' ? 'Credit note' : 'Invoice', number: i.supplier_ref, date: i.invoice_date, amount: i.gross, who: i.supplier, href: `/payables/${i.id}`, entity: { type: 'ap_invoice', id: i.id }, docs, journal: await journalOf(ctx, i.journal_id), lines: [held ? e.internal : i.po_id ? 'Matched to the order and delivery' : 'Approved without an order'] });
     evidence.push({ what: `${i.kind === 'credit_note' ? 'Credit note' : 'Invoice'} ${i.supplier_ref} on file`, ok: docs.length > 0, detail: docs.length ? docs.map((d) => d.filename).join(', ') : 'No copy is attached' });
     evidence.push({ what: `${i.supplier_ref} matched and posted`, ok: !!i.journal_id, detail: i.override_reason ? `Price difference accepted: ${i.override_reason}` : i.journal_id ? (i.opening ? 'Brought forward in the opening balances' : 'Every line agreed') : e.internal });
-    for (const p of await ctx.db.q('select payment_id from payment_allocations where org_id = $1 and invoice_id = $2', [o, i.id])) pays.add(p.payment_id);
+    for (const p of await ctx.db.q('select a.payment_id, p.cancelled_on from payment_allocations a join payments p on p.id = a.payment_id where a.org_id = $1 and a.invoice_id = $2', [o, i.id])) { if (p.cancelled_on) related.push({ type: 'payment', id: p.payment_id }); else pays.add(p.payment_id); }
   }
   for (const pid of pays) {
     const p = await one(ctx, 'select p.*, r.number as run, a.name as prepared, b.name as approved, r.prepared_by, r.approved_by from payments p left join payment_runs r on r.id = p.run_id left join users a on a.id = r.prepared_by left join users b on b.id = r.approved_by where p.org_id = $1 and p.id = $2', [o, pid]);
     related.push({ type: 'payment', id: pid });
-    slips.push({ stage: 'payment', state: 'done', title: 'Payment', number: p.number, date: p.date, amount: p.amount, who: p.run ? `Run ${p.run}` : null, href: `/payables/runs/${p.run_id}`, entity: { type: 'payment', id: pid }, docs: [], journal: await journalOf(ctx, p.journal_id), lines: [`Prepared by ${p.prepared ?? 'NewBooks'}`, `Approved by ${p.approved ?? 'nobody'}`] });
+    slips.push({ stage: 'payment', state: 'done', title: 'Payment', number: p.number, date: p.date, amount: p.amount, who: p.run ? `Run ${p.run}` : null, href: `/payables/runs/${p.run_id}`, entity: { type: 'payment', id: pid }, docs: [], journal: await journalOf(ctx, p.journal_id), lines: [`Prepared by ${p.prepared ?? 'NewBooks'}`, `Approved by ${p.approved ?? 'nobody'}`, ...(p.to_account ? [`Paid to the account ending ${p.to_account.slice(-4)}`] : [])] });
     evidence.push({ what: `Payment ${p.number} prepared and approved by different people`, ok: !!p.approved_by && p.approved_by !== p.prepared_by, detail: `${p.prepared} and ${p.approved}` });
     await bankSlip(ctx, p.journal_id, slips, evidence, p.number);
   }
@@ -119,11 +119,12 @@ async function saleTrail(ctx: Ctx, id: string): Promise<Trail> {
   const rs = await ctx.db.q('select a.amount, r.* from (select receipt_id, sum(amount) as amount from ar_allocations where org_id = $1 and invoice_id = $2 and receipt_id is not null group by receipt_id) a join receipts r on r.id = a.receipt_id order by r.date', [o, id]);
   for (const r of rs) {
     related.push({ type: 'receipt', id: r.id });
+    if (r.cancelled_on) continue;
     slips.push({ stage: 'payment', state: 'done', title: 'Money received', number: r.number, date: r.date, amount: r.amount, who: i.customer, href: null, entity: { type: 'receipt', id: r.id }, docs: [], journal: await journalOf(ctx, r.journal_id), lines: r.reference ? [r.reference] : [] });
     await bankSlip(ctx, r.journal_id, slips, evidence, r.number);
   }
   const left = i.gross - i.paid;
-  if (left && i.kind === 'invoice') slips.push({ stage: 'payment', state: i.due_date < ctx.today ? 'held' : 'waiting', title: 'Money received', number: null, date: i.due_date, amount: left, who: i.customer, href: null, entity: null, docs: [], journal: null, lines: [i.due_date < ctx.today ? `Overdue. ${i.chase_stage ? `Reminder ${i.chase_stage} sent.` : 'Not chased yet.'}` : `Due ${showDate(i.due_date)}`] });
+  if (left && i.kind === 'invoice') slips.push({ stage: 'payment', state: i.due_date < ctx.today ? 'held' : 'waiting', title: 'Money received', number: null, date: i.due_date, amount: left, who: i.customer, href: null, entity: null, docs: [], journal: null, lines: [i.disputed ? 'Waiting until the dispute is settled.' : i.due_date < ctx.today ? `Overdue. ${i.chase_stage ? `Reminder ${i.chase_stage} sent.` : 'Not chased yet.'}` : `Due ${showDate(i.due_date)}`] });
   return finish(ctx, `Invoice ${i.number}`, i.customer, slips, evidence, related);
 }
 

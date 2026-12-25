@@ -16,7 +16,7 @@ export const net = (l: Pick2<LineIn, 'qty' | 'unitPrice'>): number => { const q 
 type Pick2<T, K extends keyof T> = { [P in K]: T[P] };
 
 /** The lines of a request, an invoice or a sale. The totals are a guide while typing. The server works them out again. */
-export function Lines({ accounts, funds, departments, start, suggest, supplierId = null, onLines, department }: { accounts: Pick[]; funds?: Pick[]; departments?: Pick[]; start?: Partial<LineIn>[]; suggest?: Suggest; supplierId?: string | null; onLines?: (l: LineIn[]) => void; department?: string }) {
+export function Lines({ accounts, funds, departments, start, suggest, supplierId = null, onLines, department, noDepartment = 'Same as above' }: { accounts: Pick[]; funds?: Pick[]; departments?: Pick[]; start?: Partial<LineIn>[]; suggest?: Suggest; supplierId?: string | null; onLines?: (l: LineIn[]) => void; department?: string; noDepartment?: string }) {
   const next = useRef(1), blank = (l: Partial<LineIn> = {}): Kept => ({ key: next.current++, description: '', qty: '1', unitPrice: '', taxCode: 'S', accountId: '', departmentId: department ?? '', fundId: '', ...l, chosen: !!l.accountId });
   const [lines, set] = useState<Kept[]>(() => (start?.length ? start : [{}]).map(blank)), box = useRef<HTMLDivElement>(null);
   const plain = lines.map(({ key: _k, why: _w, chosen: _c, ...l }) => l), text = JSON.stringify(plain);
@@ -34,7 +34,7 @@ export function Lines({ accounts, funds, departments, start, suggest, supplierId
       <label className="short"><span>Price each</span><input value={l.unitPrice} inputMode="decimal" className="n" placeholder="0.00" onChange={(e) => put(l.key, { unitPrice: e.target.value })} /></label>
       <label className="rate"><span>VAT</span><select value={l.taxCode} onChange={(e) => put(l.key, { taxCode: e.target.value })}>{Object.entries(TAX).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}</select></label>
       <label className="mid"><span>Account</span><select value={l.accountId} onChange={(e) => put(l.key, { accountId: e.target.value, chosen: true, why: undefined })}><Options list={accounts} none="Choose" /></select></label>
-      {departments && <label className="mid"><span>Department</span><select value={l.departmentId} onChange={(e) => put(l.key, { departmentId: e.target.value })}><Options list={departments} none="Same as above" /></select></label>}
+      {departments && <label className="mid"><span>Department</span><select value={l.departmentId} onChange={(e) => put(l.key, { departmentId: e.target.value })}><Options list={departments} none={noDepartment} /></select></label>}
       {!!funds?.length && <label className="mid"><span>Fund</span><select value={l.fundId} onChange={(e) => put(l.key, { fundId: e.target.value })}><Options list={funds} none="No fund" /></select></label>}
       <output className="line-net" aria-label={`Line ${i + 1} before VAT`}>{money(nets[i])}</output>
       {lines.length > 1 ? <button type="button" className="btn link" onClick={() => set((all) => all.filter((x) => x.key !== l.key))}>Remove<span className="unseen">{` line ${i + 1}`}</span></button> : null}

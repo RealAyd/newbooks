@@ -1,6 +1,6 @@
 import { Ctx, UserError, asSystem, inTx, need } from '../context';
 import { audit, automated, finishTasks, maybe, nextNumber, one, raiseTask, sendMessage } from '../core';
-import { control, post, postingDate, Line } from './ledger';
+import { control, post, postingDate, reverse, Line } from './ledger';
 import { isTaxCode, vatOn } from './tax-codes';
 import { addDays, Day, daysBetween, isDay, showDate } from '@/lib/dates';
 import { lineTotal, money, qtyText, sum } from '@/lib/money';
@@ -75,6 +75,18 @@ export async function issueSale(ctx: Ctx, id: string): Promise<void> {
   });
 }
 
+/** A draft has not reached the customer or the ledger, so it can go. Its number is recorded as unused, because gaps in a sequence get asked about. */
+export async function discardSale(ctx: Ctx, id: string): Promise<void> {
+  need(ctx, 'ar.process');
+  await inTx(ctx, async (c) => {
+    const i = await one(c, 'select * from ar_invoices where org_id = $1 and id = $2 for update', [c.org.id, id], 'That invoice was not found.');
+    if (i.status !== 'draft') throw new UserError(`${i.number} has been sent. Raise a credit note instead.`);
+    await c.db.q('delete from ar_invoice_lines where org_id = $1 and invoice_id = $2', [c.org.id, id]);
+    await c.db.q('delete from ar_invoices where org_id = $1 and id = $2', [c.org.id, id]);
+    await audit(c, 'ar_invoice', id, 'discarded', `${i.number} for ${money(i.gross)} was discarded before it was sent. The number will not be used again.`);
+  });
+}
+
 /** Applies an amount to an invoice from a receipt, credit note or write-off, and keeps every side in step. */
 async function settle(ctx: Ctx, invoiceId: string, amount: number, date: Day, from: { receipt?: string; credit?: string; writeOff?: string }): Promise<void> {
   const i = await one(ctx, 'select * from ar_invoices where org_id = $1 and id = $2 for update', [ctx.org.id, invoiceId]);
@@ -131,6 +143,7 @@ export async function allocate(ctx: Ctx, receiptId: string, parts: { invoiceId: 
   need(ctx, 'ar.process');
   await inTx(ctx, async (c) => {
     const r = await one(c, 'select * from receipts where org_id = $1 and id = $2 for update', [c.org.id, receiptId]);
+    if (r.cancelled_on) throw new UserError(`${r.number} was undone, so it can't pay anything.`);
     const use = parts.filter((p) => p.amount > 0);
     if (!use.length) throw new UserError('Enter an amount against at least one invoice.');
     if (sum(use, (p) => p.amount) > r.amount - r.allocated) throw new UserError(`Only ${money(r.amount - r.allocated)} of this receipt is left to allocate.`);
@@ -141,6 +154,30 @@ export async function allocate(ctx: Ctx, receiptId: string, parts: { invoiceId: 
     }
     await audit(c, 'receipt', receiptId, 'allocated', `${money(sum(use, (p) => p.amount))} of ${r.number} allocated`);
     if (r.allocated + sum(use, (p) => p.amount) === r.amount) await finishTasks(c, 'allocate_receipt', receiptId);
+  });
+}
+
+/**
+ * Takes back a receipt that belonged to someone else, or that the bank returned. The invoices it paid are owed again.
+ * After a mistake the bank line is freed so it can be matched properly. After a return it stays, because the money did arrive.
+ */
+export async function undoReceipt(ctx: Ctx, id: string, o: { reason: string; date?: Day | null; returned?: boolean }): Promise<void> {
+  need(ctx, 'ar.process');
+  const why = o.reason.trim();
+  if (!why) throw new UserError('Say why it is being undone.');
+  await inTx(ctx, async (c) => {
+    const r = await one(c, 'select r.*, u.name as customer, j.source, j.date as posted from receipts r join customers u on u.id = r.customer_id left join journals j on j.id = r.journal_id where r.org_id = $1 and r.id = $2 for update of r', [c.org.id, id], 'That receipt was not found.');
+    if (r.cancelled_on) throw new UserError(`${r.number} has already been undone.`);
+    if (r.source !== 'receipt') throw new UserError(`${r.number} came in with the opening balances, so it can't be undone here. Correct it with a journal.`);
+    const want: Day = o.date ?? r.posted;
+    if (!isDay(want) || want < r.posted || want > c.today) throw new UserError(`Enter a date between ${showDate(r.posted)}, when it was recorded, and today.`);
+    const date = await postingDate(c, want), j = await reverse(c, r.journal_id, date, why);
+    const back = await c.db.q("update ar_invoices i set paid = i.paid - a.amount, status = 'issued' from (select invoice_id, sum(amount) as amount from ar_allocations where org_id = $1 and receipt_id = $2 group by invoice_id) a where i.id = a.invoice_id returning i.id, i.number, a.amount", [c.org.id, id]);
+    await c.db.q('update receipts set cancelled_on = $2, cancel_journal_id = $3, cancel_reason = $4 where id = $1', [id, date, j.id, why]);
+    if (!o.returned) await c.db.q('update bank_transactions set journal_id = null, match_note = null, matched_at = null, by_hand = true where org_id = $1 and journal_id = $2', [c.org.id, r.journal_id]);
+    await finishTasks(c, 'allocate_receipt', id, 'cancelled');
+    for (const i of back) await audit(c, 'ar_invoice', i.id, 'receipt_undone', `${money(i.amount)} from ${r.number} no longer counts, so ${i.number} is owed again. ${why}`);
+    await audit(c, 'receipt', id, 'undone', `${r.number}, ${money(r.amount)} from ${r.customer}, undone by ${j.number}. ${why}`);
   });
 }
 
@@ -209,19 +246,19 @@ export async function openSales(ctx: Ctx, at: Day): Promise<OpenItem[]> {
   return ctx.db.q<OpenItem>(
     `select * from (
        select i.id, i.number, i.number as ref, u.id as party_id, u.name as party, i.invoice_date as date, i.due_date as due, i.gross, i.kind, i.disputed,
-         (case when i.kind = 'credit_note' then -1 else 1 end) * (i.gross - coalesce((select sum(a.amount) from ar_allocations a where (a.invoice_id = i.id or a.credit_id = i.id) and a.date <= $2),0)) as outstanding
+         (case when i.kind = 'credit_note' then -1 else 1 end) * (i.gross - coalesce((select sum(a.amount) from ar_allocations a left join receipts x on x.id = a.receipt_id where (a.invoice_id = i.id or a.credit_id = i.id) and a.date <= $2 and (x.cancelled_on is null or x.cancelled_on > $2)),0)) as outstanding
        from ar_invoices i join customers u on u.id = i.customer_id join journals j on j.id = i.journal_id where i.org_id = $1 and j.date <= $2
        union all
        select r.id, r.number, coalesce(r.reference, r.number), u.id, u.name, r.date, r.date, r.amount, 'receipt', false,
          -(r.amount - coalesce((select sum(a.amount) from ar_allocations a where a.receipt_id = r.id and a.date <= $2),0))
-       from receipts r join customers u on u.id = r.customer_id join journals j on j.id = r.journal_id where r.org_id = $1 and j.date <= $2) x
+       from receipts r join customers u on u.id = r.customer_id join journals j on j.id = r.journal_id where r.org_id = $1 and j.date <= $2 and (r.cancelled_on is null or r.cancelled_on > $2)) x
      where outstanding <> 0 order by party, due, number`, [ctx.org.id, at]);
 }
 export async function openPurchases(ctx: Ctx, at: Day): Promise<OpenItem[]> {
   return ctx.db.q<OpenItem>(
     `select * from (
        select i.id, i.number, i.supplier_ref as ref, s.id as party_id, s.name as party, i.invoice_date as date, i.due_date as due, i.gross, i.kind, i.disputed,
-         (case when i.kind = 'credit_note' then -1 else 1 end) * i.gross - coalesce((select sum(a.amount) from payment_allocations a join payments p on p.id = a.payment_id join journals pj on pj.id = p.journal_id where a.invoice_id = i.id and pj.date <= $2),0) as outstanding
+         (case when i.kind = 'credit_note' then -1 else 1 end) * i.gross - coalesce((select sum(a.amount) from payment_allocations a join payments p on p.id = a.payment_id join journals pj on pj.id = p.journal_id where a.invoice_id = i.id and pj.date <= $2 and (p.cancelled_on is null or p.cancelled_on > $2)),0) as outstanding
        from ap_invoices i join suppliers s on s.id = i.supplier_id join journals j on j.id = i.journal_id where i.org_id = $1 and j.date <= $2) x
      where outstanding <> 0 order by party, due, number`, [ctx.org.id, at]);
 }

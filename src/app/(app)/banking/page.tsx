@@ -1,0 +1,55 @@
+import Link from 'next/link';
+import { dropRule, toCustomer, toJournal, undoMatch } from './do';
+import { Answer } from '@/components/bank-line';
+import { Field, Form, Open, Send } from '@/components/form';
+import { More, limitOf } from '@/components/list';
+import { Table } from '@/components/table';
+import { Empty, Go, Page, Sect, Tabs } from '@/components/ui';
+import { allowed } from '@/server/context';
+import { accountsFor, customerList, departmentList, fundList } from '@/server/choices';
+import { bankAccounts, possible, reconcile, type Tx } from '@/server/domain/banking';
+import { Query, isId, query, screen } from '@/server/session';
+import { isDay, showDate, showDay } from '@/lib/dates';
+import { acc, money, sum } from '@/lib/money';
+
+const PATH = '/banking';
+export default async function Bank({ searchParams }: { searchParams: Query }) {
+  const c = await screen('bank.view', 'banking'), q = await query(searchParams), shown = q.n ? Math.min(limitOf(q), 600) : 15, banks = await bankAccounts(c), process = allowed(c, 'bank.process');
+  const bank = banks.find((b) => isId(q.account) && b.id === q.account) ?? banks[0], at = isDay(q.at) && q.at <= c.today ? q.at : c.today;
+  if (!bank) return <Page title="Bank accounts"><Empty>There are no bank accounts yet. An administrator can add one in settings.</Empty></Page>;
+  const [counts, r, open, done, rules] = await Promise.all([
+    c.db.q<{ id: string; n: number }>('select bank_account_id as id, count(*) as n from bank_transactions where org_id = $1 and journal_id is null group by 1', [c.org.id]), reconcile(c, bank.id, at),
+    c.db.q<Tx>(`select * from bank_transactions where org_id = $1 and bank_account_id = $2 and journal_id is null order by date, description limit 40`, [c.org.id, bank.id]),
+    c.db.q(`select t.id, t.date, t.description, t.amount, t.match_note, t.journal_id, j.source, j.source_id from bank_transactions t join journals j on j.id = t.journal_id where t.org_id = $1 and t.bank_account_id = $2 order by t.date desc, t.description limit ${shown + 1}`, [c.org.id, bank.id]),
+    c.db.q('select r.id, r.contains, a.code, a.name, d.name as department, f.name as fund from bank_rules r join accounts a on a.id = r.account_id left join departments d on d.id = r.department_id left join funds f on f.id = r.fund_id where r.org_id = $1 order by r.contains', [c.org.id])]);
+  const pick = process && open.length ? await Promise.all([customerList(c), accountsFor(c, 'coding'), departmentList(c), fundList(c), possible(c, bank.id, open.map((t) => t.id))]) : null;
+  const waiting = counts.find((x) => x.id === bank.id)?.n ?? 0, names = new Map((pick?.[0] ?? []).map((x) => [x.id, x.label])), few = (r.notAtBank.length + r.notInLedger.length) > 0;
+  const trail = (t: any): string => (t.source === 'payment' ? `/trail/payment/${t.source_id}` : t.source === 'receipt' ? `/receivables/receipts/${t.source_id}` : `/ledger/journals/${t.journal_id}`);
+  return <Page title={banks.length > 1 ? 'Bank accounts' : bank.name} actions={process && <Go href={`/banking/import?account=${bank.id}`}>Import a statement</Go>}
+    lead={waiting ? `${waiting} line${waiting === 1 ? '' : 's'} on the statement ${waiting === 1 ? 'needs' : 'need'} explaining. NewBooks matched the rest.` : r.lastLine ? `Every line on the statement is matched, up to ${showDay(r.lastLine)}.` : 'Import a statement and NewBooks will match it to payments, receipts and regular costs.'}>
+    {banks.length > 1 && <Tabs label="Bank accounts" on={bank.id} items={banks.map((b) => ({ key: b.id, label: b.name, href: `${PATH}?account=${b.id}`, count: counts.find((x) => x.id === b.id)?.n ?? 0 }))} />}
+    {open.length > 0 && <Sect title="Lines to explain"><ul className="bank-lines">{open.map((t) => {
+      const s = t.suggestion, found = pick?.[4][t.id] ?? [], name = s?.kind === 'customer' ? names.get(s.id) : found.find((x) => x.id === s?.id)?.number;
+      return <li key={t.id}>
+        <div className="bank-line"><span className="when">{showDate(t.date)}</span><b>{t.description}</b><span className="n">{money(Math.abs(t.amount))}<small>{t.amount > 0 ? 'paid in' : 'paid out'}</small></span></div>
+        <p>{s?.text ?? (t.by_hand ? 'Someone undid the match NewBooks made, so it is waiting for a person.' : found.length ? `${found.length === 1 ? 'One entry' : `${found.length} entries`} in the ledger for this amount, but the dates are far apart.` : 'Nothing in the ledger is for this amount, and no rule covers it.')}</p>
+        {pick && <div className="buttons">
+          {s && name && <Form act={s.kind === 'customer' ? toCustomer : toJournal} className="plain-form"><input type="hidden" name="id" value={t.id} /><input type="hidden" name={s.kind === 'customer' ? 'customer' : 'journal'} value={s.id} /><Send>{s.kind === 'customer' ? `Yes, it is from ${name}` : `Match it to ${name}`}</Send></Form>}
+          <Open label={s && name ? 'It was something else' : 'Say what it was'}><Answer id={t.id} into={t.amount > 0} text={t.description} customers={pick[0]} accounts={pick[1].filter((a) => a.id !== bank.account_id)} departments={pick[2]} funds={pick[3]} found={found.map((x) => ({ id: x.id, label: `${showDate(x.date)}, ${x.number}, ${x.description}` }))} /></Open>
+        </div>}
+      </li>; })}</ul>{waiting > open.length && <p className="more">{`Showing the oldest ${open.length} of ${waiting}.`}</p>}</Sect>}
+    <Sect id="agreed" title="Does the bank agree with the ledger?" lead={r.difference ? `There is ${money(Math.abs(r.difference))} that the items below don't explain.` : `Yes, at ${showDate(at)}. ${few ? 'The items below account for the whole difference.' : 'The two balances are the same.'}`}>
+      <form className="filters" action={PATH}><input type="hidden" name="account" value={bank.id} /><label className="field"><span>At the end of</span><input type="date" name="at" defaultValue={at} max={c.today} /></label><button className="btn" type="submit">Show</button>{allowed(c, 'reports.view') && <Link href={`/reports/bank-reconciliation?bank=${bank.id}&at=${at}`}>Print this</Link>}</form>
+      <div className="scroll"><table className="figures"><caption className="unseen">Bank reconciliation</caption><tbody>
+        <tr><th scope="row">Balance on the bank statement</th><td className="n">{acc(r.statement)}</td></tr>
+        {r.notInLedger.length > 0 && <tr><th scope="row">{`On the statement but not in the ledger yet (${r.notInLedger.length})`}</th><td className="n">{acc(-sum(r.notInLedger, (t) => t.amount))}</td></tr>}
+        {r.notAtBank.length > 0 && <tr><th scope="row">{`In the ledger but not on the statement yet (${r.notAtBank.length})`}</th><td className="n">{acc(sum(r.notAtBank, (t) => t.amount))}</td></tr>}
+        {r.difference !== 0 && <tr className="bad"><th scope="row">Not explained</th><td className="n">{acc(-r.difference)}</td></tr>}
+        <tr className="total"><th scope="row">Balance in the ledger</th><td className="n">{acc(r.ledger)}</td></tr></tbody></table></div>
+      {r.notAtBank.length > 0 && <Table caption="In the ledger but not on the statement" rows={r.notAtBank.slice(-20)} href={(j) => `/ledger/journals/${j.id}`} cols={[{ key: 'date', label: 'Date', kind: 'date' }, { key: 'number', label: 'Entry' }, { key: 'description', label: 'In the ledger, not at the bank yet', wide: true }, { key: 'amount', label: 'Amount', kind: 'money' }]} />}
+    </Sect>
+    <Sect title="Matched lines">{done.length ? <><Table caption="Matched bank lines" rows={done.slice(0, shown)} cols={[{ key: 'date', label: 'Date', kind: 'date' }, { key: 'description', label: 'On the statement', wide: true, cell: (t) => <><Link href={trail(t)}>{t.description}</Link><span className="sub">{t.match_note}</span></> }, { key: 'amount', label: 'Amount', kind: 'money' }, ...(process ? [{ key: 'undo', label: '', cell: (t: any) => <Open label="Undo" kind="link"><Form act={undoMatch}><input type="hidden" name="id" value={t.id} /><Field label="Why it is wrong" hint={t.source === 'bank' ? 'What was posted for this line will be reversed.' : t.source === 'receipt' && String(t.match_note).startsWith('received as') ? 'The receipt will be reversed and the invoices it paid will be owed again.' : 'The entry stays in the ledger. Only the match is undone.'}><input name="reason" required maxLength={200} /></Field><div className="buttons"><Send>Undo the match</Send></div></Form></Open> }] : [])]} /><More rows={done} n={shown} q={{ ...q, account: bank.id }} path={PATH} /></> : <Empty>Nothing has been matched yet.</Empty>}</Sect>
+    {rules.length > 0 && <Sect title="Rules" lead="Lines containing these words are posted without asking. A rule is saved when you explain a line and choose to always do the same.">
+      <Table caption="Rules for bank lines" rows={rules} cols={[{ key: 'contains', label: 'When the line contains' }, { key: 'name', label: 'Post it to', wide: true, cell: (x) => <>{`${x.code} ${x.name}`}{(x.department || x.fund) && <span className="sub">{[x.department, x.fund].filter(Boolean).join(', ')}</span>}</> }, ...(process ? [{ key: 'drop', label: '', cell: (x: any) => <Form act={dropRule} className="plain-form" sure={`Remove the rule for "${x.contains}"? Lines already posted stay as they are.`}><input type="hidden" name="id" value={x.id} /><Send kind="link" small>Remove</Send></Form> }] : [])]} /></Sect>}
+  </Page>;
+}

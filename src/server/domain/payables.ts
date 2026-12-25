@@ -1,6 +1,6 @@
 import { Ctx, UserError, asSystem, inTx, need, allowed } from '../context';
 import { audit, automated, finishTasks, maybe, nextNumber, one, raiseTask, sendMessage } from '../core';
-import { control, post, postingDate, withdrawAccruals, Line } from './ledger';
+import { control, post, postingDate, reverse, withdrawAccruals, Line } from './ledger';
 import { similarity, suggestAccount } from './coding';
 import { isTaxCode, vatOn } from './tax-codes';
 import { askReceiver } from './purchasing';
@@ -496,7 +496,10 @@ export async function payList(ctx: Ctx, runId: string): Promise<{ number: string
   if (!allowed(ctx, 'pay.approve')) need(ctx, 'pay.prepare');
   const run = await one(ctx, 'select * from payment_runs where org_id = $1 and id = $2', [ctx.org.id, runId], 'That payment run was not found.');
   if (!['approved', 'released'].includes(run.status)) throw new UserError(`${run.number} has to be approved before it can be paid.`);
-  const rows = await ctx.db.q('select s.id as supplier_id, s.name, s.bank_sort_code as sort_code, s.bank_account as account, s.bank_verified as verified, sum(x.amount) as amount from payment_run_items x join ap_invoices i on i.id = x.invoice_id join suppliers s on s.id = i.supplier_id where x.org_id = $1 and x.run_id = $2 and x.included group by s.id order by s.name', [ctx.org.id, runId]);
+  // Once it has been paid the list shows the accounts the money went to, whatever the supplier's record says now.
+  const rows = run.status === 'released'
+    ? await ctx.db.q('select s.id as supplier_id, s.name, p.to_sort_code as sort_code, p.to_account as account, true as verified, p.amount from payments p join suppliers s on s.id = p.supplier_id where p.org_id = $1 and p.run_id = $2 order by s.name', [ctx.org.id, runId])
+    : await ctx.db.q('select s.id as supplier_id, s.name, s.bank_sort_code as sort_code, s.bank_account as account, s.bank_verified as verified, sum(x.amount) as amount from payment_run_items x join ap_invoices i on i.id = x.invoice_id join suppliers s on s.id = i.supplier_id where x.org_id = $1 and x.run_id = $2 and x.included group by s.id order by s.name', [ctx.org.id, runId]);
   const bad = rows.find((r) => run.status === 'approved' && (!r.verified || !r.account || !r.sort_code));
   if (bad) throw new UserError(`${bad.name}'s bank details changed after approval. Verify them, or cancel the run and prepare a new one.`);
   if (run.status === 'approved') await audit(ctx, 'payment_run', runId, 'listed', `Payment list for ${run.number} downloaded`);
@@ -514,7 +517,7 @@ export async function releaseRun(ctx: Ctx, runId: string): Promise<{ payments: n
     for (const t of totals) {
       if (!t.verified) throw new UserError(`${t.name}'s bank details changed after approval. Verify them, or cancel the run and prepare a new one.`);
       const number = await nextNumber(c, 'payment');
-      const [p] = await c.db.q('insert into payments (org_id, number, run_id, supplier_id, date, amount) values ($1,$2,$3,$4,$5,$6) returning id', [c.org.id, number, runId, t.supplier_id, date, t.total]);
+      const [p] = await c.db.q('insert into payments (org_id, number, run_id, supplier_id, date, amount, to_sort_code, to_account) select $1,$2,$3,s.id,$5,$6,s.bank_sort_code,s.bank_account from suppliers s where s.id = $4 returning id', [c.org.id, number, runId, t.supplier_id, date, t.total]);
       const j = await post(sys, { date, description: `Payment ${number} to ${t.name}`, source: 'payment', sourceId: p.id, lines: [{ accountId: ap.id, debit: t.total, supplierId: t.supplier_id }, { accountId: run.bank_gl, credit: t.total, supplierId: t.supplier_id }] });
       await c.db.q('update payments set journal_id = $2 where id = $1', [p.id, j.id]);
       const items = await c.db.q('select x.amount, i.id, i.number, i.kind, i.supplier_ref, i.invoice_date, i.gross, i.paid, i.status from payment_run_items x join ap_invoices i on i.id = x.invoice_id where x.run_id = $1 and x.included and i.supplier_id = $2 order by i.invoice_date for update of i', [runId, t.supplier_id]);
@@ -534,6 +537,32 @@ export async function releaseRun(ctx: Ctx, runId: string): Promise<{ payments: n
     const total = sum(totals, (t) => t.total);
     await audit(c, 'payment_run', runId, 'released', `${run.number} recorded as paid from ${run.bank}: ${plural(totals.length, 'payment')}, ${money(total)}`);
     return { payments: totals.length, total };
+  });
+}
+/**
+ * For a payment the bank returned, or that was recorded but never made. The invoices are owed again and can go into another run,
+ * which needs its own approval. A returned payment usually means the account details are wrong, so they have to be checked again.
+ */
+export async function undoPayment(ctx: Ctx, id: string, o: { reason: string; date: Day; returned: boolean }): Promise<void> {
+  need(ctx, 'pay.approve');
+  const why = o.reason.trim();
+  if (!why) throw new UserError('Say what happened to the payment.');
+  await inTx(ctx, async (c) => {
+    const p = await one(c, 'select p.*, s.name as supplier, j.date as posted, j.source from payments p join suppliers s on s.id = p.supplier_id left join journals j on j.id = p.journal_id where p.org_id = $1 and p.id = $2 for update of p', [c.org.id, id], 'That payment was not found.');
+    if (p.cancelled_on) throw new UserError(`${p.number} has already been undone.`);
+    if (p.source !== 'payment') throw new UserError(`${p.number} came in with the opening balances, so it can't be undone here. Correct it with a journal.`);
+    if (!isDay(o.date) || o.date < p.posted || o.date > c.today) throw new UserError(`Enter a date between ${showDate(p.posted)}, when it was recorded, and today.`);
+    if (!o.returned && (await maybe(c, 'select 1 from bank_transactions where org_id = $1 and journal_id = $2', [c.org.id, p.journal_id]))) throw new UserError(`${p.number} is on the bank statement, so it did leave the bank. Undo the match first if that is wrong, or record that the bank returned it.`);
+    const date = await postingDate(c, o.date), j = await reverse(c, p.journal_id, date, why);
+    const back = await c.db.q("update ap_invoices i set paid = i.paid - abs(a.amount), status = 'posted' from (select invoice_id, sum(amount) as amount from payment_allocations where org_id = $1 and payment_id = $2 group by invoice_id) a where i.id = a.invoice_id returning i.id, i.number", [c.org.id, id]);
+    await c.db.q('update payments set cancelled_on = $2, cancel_journal_id = $3, cancel_reason = $4 where id = $1', [id, date, j.id, why]);
+    for (const i of back) await audit(c, 'ap_invoice', i.id, 'payment_undone', `${p.number} ${o.returned ? 'was returned by the bank' : 'was never made'}, so ${i.number} is owed again. ${why}`);
+    await audit(c, 'payment', id, 'undone', `${p.number}, ${money(p.amount)} to ${p.supplier}, ${o.returned ? 'returned by the bank' : 'not made'}. Undone by ${j.number}. ${why}`);
+    if (o.returned) {
+      await c.db.q('update suppliers set bank_verified = false where id = $1', [p.supplier_id]);
+      await audit(c, 'supplier', p.supplier_id, 'bank_returned', `The bank returned ${p.number}. Payments to ${p.supplier} are stopped until the account details are checked.`);
+      await raiseTask(asSystem(c), { kind: 'verify_bank', title: `Check ${p.supplier}'s bank details`, detail: `The bank returned ${p.number} for ${money(p.amount)}. ${why} Call the supplier on a number you already hold.`, entity: 'supplier', entityId: p.supplier_id, role: 'finance_manager', high: true });
+    }
   });
 }
 export async function cancelRun(ctx: Ctx, runId: string): Promise<void> {
@@ -611,7 +640,7 @@ export async function explain(ctx: Ctx, id: string): Promise<Explanation> {
   const i = await getInvoice(ctx, id);
   const ref = i.supplier_ref, amount = money(i.gross);
   if (i.status === 'paid') {
-    const p = await maybe(ctx, 'select p.number, p.date from payment_allocations a join payments p on p.id = a.payment_id where a.org_id = $1 and a.invoice_id = $2 order by p.date desc limit 1', [ctx.org.id, id]);
+    const p = await maybe(ctx, 'select p.number, p.date from payment_allocations a join payments p on p.id = a.payment_id where a.org_id = $1 and a.invoice_id = $2 and p.cancelled_on is null order by p.date desc limit 1', [ctx.org.id, id]);
     const on = p ? ` on ${showDate(p.date)}, reference ${p.number}` : '';
     return { stage: 'Paid', internal: `Paid${on}.`, external: `Invoice ${ref} for ${amount} was paid${on}. Remittance advice has been sent.`, waitingFor: null };
   }
@@ -622,7 +651,8 @@ export async function explain(ctx: Ctx, id: string): Promise<Explanation> {
     if (run) return { stage: 'In a payment run', internal: `In payment run ${run.number}, to pay on ${showDate(run.pay_date)}.`, external: `Invoice ${ref} for ${amount} is approved and is planned for payment on ${showDate(run.pay_date)}.`, waitingFor: null };
     const [s] = await ctx.db.q('select s.bank_account, s.bank_verified from ap_invoices i join suppliers s on s.id = i.supplier_id where i.org_id = $1 and i.id = $2', [ctx.org.id, id]);
     if (!s.bank_account) return { stage: 'Approved', internal: 'Approved, but no bank details are held for this supplier, so it can\'t go into a payment run.', external: `Invoice ${ref} for ${amount} is approved. We don't hold your bank details yet, so please send them on your letterhead.`, waitingFor: null };
-    if (!s.bank_verified) return { stage: 'Approved', internal: 'Approved, but the supplier\'s bank details have to be checked by a second person before it can be paid.', external: `Invoice ${ref} for ${amount} is approved. We need to confirm your bank details by phone before we can pay it.`, waitingFor: { name: 'the finance manager', userId: null } };
+    const back = await maybe(ctx, 'select p.number, p.cancelled_on, p.cancel_reason from payment_allocations a join payments p on p.id = a.payment_id where a.org_id = $1 and a.invoice_id = $2 and p.cancelled_on is not null order by p.cancelled_on desc limit 1', [ctx.org.id, id]);
+    if (!s.bank_verified) return { stage: 'Approved', internal: `${back ? `${back.number} was undone on ${showDate(back.cancelled_on)}: ${back.cancel_reason} ` : ''}Approved, but the supplier's bank details have to be checked by a second person before it can be paid.`, external: back ? `We paid invoice ${ref} for ${amount}, but the payment came back to us. We need to confirm your bank details by phone before we can send it again.` : `Invoice ${ref} for ${amount} is approved. We need to confirm your bank details by phone before we can pay it.`, waitingFor: { name: 'the finance manager', userId: null } };
     const late = i.due_date < ctx.today;
     return { stage: 'Ready to pay', internal: `Approved. Due ${showDate(i.due_date)}${late ? ` (${relative(i.due_date, ctx.today)})` : ''}, and will be picked up by the next payment run.`, external: `Invoice ${ref} for ${amount} is approved. ${late ? 'It will be included in our next payment run.' : `It is due for payment on ${showDate(i.due_date)}.`}`, waitingFor: null };
   }

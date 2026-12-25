@@ -108,7 +108,7 @@ export async function supplierPosition(ctx: Ctx, a: { supplier: string }): Promi
   need(ctx, 'ap.view');
   const s = await resolve(ctx, 'supplier', a.supplier);
   const open = await ctx.db.q<{ id: string; ref: string; date: Day; due: Day; gross: number; paid: number; kind: string }>("select id, supplier_ref as ref, invoice_date as date, due_date as due, gross, paid, kind from ap_invoices where org_id = $1 and supplier_id = $2 and status not in ('paid','rejected') order by due_date", [ctx.org.id, s.id]);
-  const [last] = await ctx.db.q<{ number: string; date: Day; amount: number; id: string }>('select id, number, date, amount from payments where org_id = $1 and supplier_id = $2 order by date desc, number desc limit 1', [ctx.org.id, s.id]);
+  const [last] = await ctx.db.q<{ number: string; date: Day; amount: number; id: string }>('select id, number, date, amount from payments where org_id = $1 and supplier_id = $2 and cancelled_on is null order by date desc, number desc limit 1', [ctx.org.id, s.id]);
   const rows: { id: string; ref: string; date: Day; due: Day; left: number; stage: string; why: string }[] = [];
   for (const i of open) { const e = await explain(ctx, i.id); rows.push({ id: i.id, ref: i.ref, date: i.date, due: i.due, left: (i.kind === 'credit_note' ? -1 : 1) * (i.gross - i.paid), stage: e.stage, why: e.internal }); }
   const paid = last ? ` The last payment was ${money(last.amount)} on ${showDate(last.date)}, reference ${last.number}.` : ' Nothing has been paid to them yet.';
@@ -125,7 +125,7 @@ export async function customerPosition(ctx: Ctx, a: { customer: string }): Promi
   need(ctx, 'ar.view');
   const s = await resolve(ctx, 'customer', a.customer), open = (await openSales(ctx, ctx.today)).filter((i) => i.party_id === s.id).sort((x, y) => x.due.localeCompare(y.due));
   const more = await ctx.db.q<{ id: string; stage: number; last: Day | null; reason: string | null }>('select id, chase_stage as stage, last_chased as last, dispute_reason as reason from ar_invoices where org_id = $1 and id = any($2::uuid[])', [ctx.org.id, open.map((i) => i.id)]), extra = new Map(more.map((m) => [m.id, m]));
-  const [last] = await ctx.db.q<{ number: string; date: Day; amount: number }>('select number, date, amount from receipts where org_id = $1 and customer_id = $2 order by date desc, number desc limit 1', [ctx.org.id, s.id]);
+  const [last] = await ctx.db.q<{ number: string; date: Day; amount: number }>('select number, date, amount from receipts where org_id = $1 and customer_id = $2 and cancelled_on is null order by date desc, number desc limit 1', [ctx.org.id, s.id]);
   const rows = open.map((i) => { const x = extra.get(i.id), late = daysBetween(i.due, ctx.today); return { ...i, late, why: i.kind !== 'invoice' ? (i.kind === 'credit_note' ? 'Credit not used yet' : 'Received but not allocated yet') : i.disputed ? `In dispute: ${x?.reason ?? 'no reason recorded'}` : late > 0 ? `${late} day${late === 1 ? '' : 's'} late${x?.last ? `, last chased ${showDate(x.last)}` : ', not chased yet'}` : 'Not due yet' }; });
   const owed = sum(rows, (r) => r.outstanding), late = sum(rows.filter((r) => r.kind === 'invoice' && r.late > 0), (r) => r.outstanding), paid = last ? ` The last money received was ${money(last.amount)} on ${showDate(last.date)}, reference ${last.number}.` : ' Nothing has been received from them yet.';
   return {
