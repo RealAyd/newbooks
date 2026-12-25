@@ -4,8 +4,9 @@ import { bankHolidays, nextPeriod, payeDue, periodOn, taxMonth, taxMonthDates, t
 import { forOne, readCode, taxFor, taxOn } from '@/server/payroll/paye';
 import { limits, letterFor, nicOn, partYear, pensionDay, yearly } from '@/server/payroll/ni';
 import { Order, byTable, loans, orders, pension, standing } from '@/server/payroll/deductions';
-import { average, longEnough, statutory, testDay } from '@/server/payroll/leave';
+import { Spell, average, longEnough, payWeeks, sickEnds, statutory, testDay } from '@/server/payroll/leave';
 import { Line, SlipIn, work } from '@/server/payroll/slip';
+import type { Day } from '@/lib/dates';
 
 const y = YEARS[2027], code = (t: string) => readCode(t)!;
 const tax = (t: string, pay: number, n: number, of: 12 | 52 = 12) => taxOn(y, code(t), pay, n, of).due;
@@ -275,6 +276,35 @@ describe('Statutory pay', () => {
     expect(statutory(a, '2026-07-13', '2026-07-15').amount).toBe(8328);
     expect(statutory({ ...a, awe: 150e6 }, '2026-07-13', '2026-07-19').amount).toBe(13_500);
     expect(statutory({ ...a, kind: 'paternity' }, '2026-06-01', '2026-07-31')).toMatchObject({ amount: 2 * 19_432, days: 14, ended: true });
+  });
+  describe('family pay is for whole weeks', () => {
+    const on = (d: Day): boolean => five.includes(new Date(d).getUTCDay()), spell = (o: Partial<Spell>): Spell => ({ id: 'a', kind: 'maternity', start: '2026-06-01', end: null, linkedTo: null, void: false, ...o });
+    const paid = (a: Spell, all: Spell[] = [a], had = 0): [number, Day[]] => { const w = payWeeks(a, all, on); return [statutory({ kind: a.kind, start: w.from, awe: 600e6, works: five, had, counts: w.counts }, w.from, w.to ?? '2027-12-31').amount, w.lost]; };
+    it('so two working weeks are two weeks of pay, and a week they work in is none', () => {
+      expect(paid(spell({ kind: 'paternity', start: '2026-10-05', end: '2026-10-16' }))).toEqual([2 * 19_432, []]);
+      expect(paid(spell({ kind: 'paternity', start: '2026-10-05', end: '2026-10-14' }))).toEqual([19_432, ['2026-10-12']]);
+      expect(paid(spell({ end: '2026-09-23' }))).toEqual([6 * 54_000 + 10 * 19_432, ['2026-09-21']]);
+      expect(paid(spell({ end: '2026-09-25' }))).toEqual([6 * 54_000 + 11 * 19_432, []]);
+    });
+    it('and maternity pay ends 39 weeks after it began, though they came back for part of it', () => {
+      // Four weeks off, three back at work, then off again. The higher rate is for the first six weeks that are paid.
+      const first = spell({ end: '2026-06-28' }), again = spell({ id: 'b', start: '2026-07-20', linkedTo: 'a' });
+      expect(paid(first, [first, again])).toEqual([4 * 54_000, []]);
+      expect(paid(again, [first, again], 28)).toEqual([2 * 54_000 + 30 * 19_432, []]);
+      expect(payWeeks(again, [first, again], on).until).toBe('2027-02-28');
+      // Off again on a Wednesday, so that week isn't paid.
+      const late = { ...again, start: '2026-07-22' };
+      expect(paid(late, [first, late], 28)).toEqual([2 * 54_000 + 29 * 19_432, ['2026-07-20']]);
+    });
+    it('and a week that two records share is paid once', () => {
+      const first = spell({ end: '2026-06-24' }), rest = spell({ id: 'b', start: '2026-06-25', end: '2026-07-05', linkedTo: 'a' });
+      expect([paid(first, [first, rest]), paid(rest, [first, rest], 28)]).toEqual([[4 * 54_000, []], [54_000, []]]);
+    });
+  });
+  it('knows when sick pay runs out, and when form SSP1 is due', () => {
+    // Twenty-eight weeks from Monday 4 May end on Friday 13 November. The twenty-third week begins on 5 October.
+    expect(sickEnds('2026-05-04', five, 0)).toEqual({ from: '2026-11-14', by: '2026-10-03' });
+    expect(sickEnds('2026-05-04', five, 138)).toEqual({ from: '2026-05-06', by: '2026-05-04' });
   });
   it('averages pay over the eight weeks the rules look back at', () => {
     const month = (m: string, niable: number) => ({ pays: `${m}-28`, start: `${m}-01`, end: `${m}-28`, niable });

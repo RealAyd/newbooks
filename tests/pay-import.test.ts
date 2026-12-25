@@ -61,7 +61,7 @@ describe('bringing people in from a file', () => {
     ], more), true);
     expect(r.rows.flatMap((x) => x.problems)).toEqual([]);
     expect(r).toMatchObject({ people: 4, gone: 1, kept: true, soFar: null, ignored: [] });
-    const nothing = 'There is nothing here for what they were paid earlier in 2026 to 2027. If they were paid, their tax will come out wrong.';
+    const nothing = 'The file doesn\'t say what they were paid earlier in 2026 to 2027. NewBooks asks for that before they can be paid.';
     expect(about(r, 'Leah Bell')!.notes).toEqual(['Their sort code was 40004 in the file. NewBooks put back the 0 at the front, which spreadsheets drop.', 'Their account number was 1112222 in the file. NewBooks put back the 0 at the front, which spreadsheets drop.', 'They sign in here with that email address, so they see their own payslips when they do.', nothing]);
     expect(about(r, 'Pia Bell')!.notes).toEqual(['Pay from an earlier job only counts in the tax year they started, so it was left out.', 'The file doesn\'t say when they joined the pension. NewBooks has used 30 Sept 2026.', nothing]);
     expect(about(r, 'Quin Bell')).toMatchObject({ problems: [], notes: ['Left on 31 Jul 2026, before payroll moved here, so they aren\'t brought in.'] });

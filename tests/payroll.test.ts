@@ -459,4 +459,28 @@ describe('leaving', () => {
     await on('neonatal', '2026-07-20', '2026-07-09');
     expect(await why()).toEqual([null]);
   });
+  it('gives adoption pay up for sick pay, and never the other way round', async () => {
+    w = await world({ today: '2026-06-18' }); await setUp('2026-06-28', { allowance: false });
+    const ida = await add('Ida'), rows = async () => (await person(w.as('accountant'), ida)).absenceRows, leave = { kind: 'adoption', about: '2026-06-10', average: 60_000 } as const;
+    const first = await recordAbsence(w.as('accountant'), ida, { ...leave, from: '2026-07-06', to: null }), ill = { kind: 'sick', from: '2026-08-05', to: '2026-08-11', average: 60_000 } as const;
+    await expect(recordAbsence(w.as('accountant'), ida, ill)).rejects.toThrow('Sick pay takes the place of adoption pay in any week they are sick.');
+    await recordAbsence(w.as('accountant'), ida, { ...leave, from: '2026-07-06', to: '2026-08-04' }, first);
+    await recordAbsence(w.as('accountant'), ida, ill);
+    await recordAbsence(w.as('accountant'), ida, { ...leave, from: '2026-08-12', to: null });
+    // Four whole weeks before. The two weeks they were ill in are lost to it, and the rest goes on from Monday 17 August.
+    expect((await rows()).map((a) => [a.kind, a.entitled, a.had])).toEqual([['adoption', true, 0], ['sick', true, 0], ['adoption', true, 28]]);
+    for (const d of ['2026-06-20', '2026-07-20', '2026-08-20', '2026-09-20'] as Day[]) await pass(await month(d));
+    // August has a line for each spell.
+    const paid = Object.fromEntries((await w.db.q("select l.name, sum(l.amount)::int as n from payslip_lines l join payslips s on s.id = l.payslip_id where s.employee_id = $1 and l.kind in ('sap','ssp') group by l.name", [ida])).map((x) => [x.name, x.n]));
+    // 17 August to 30 September is six weeks and three days: two more weeks at 90%, then four and three sevenths at £194.32.
+    expect(paid).toEqual({ 'Statutory adoption pay': 6 * 54_000 + 4 * 19_432 + 8_328, 'Statutory sick pay': 12_325 });
+    await sound();
+  });
+  it('gives no sick pay in the 39 weeks that maternity pay runs for', async () => {
+    const una = await add('Una');
+    await recordAbsence(w.as('accountant'), una, { kind: 'maternity', from: '2026-10-05', to: '2026-12-04', about: '2026-10-20', average: 60_000 });
+    await expect(recordAbsence(w.as('accountant'), una, { kind: 'sick', from: '2026-11-02', to: null })).rejects.toThrow('They are on maternity leave from 5 Oct 2026, and have maternity pay rather than sick pay while it lasts.');
+    await recordAbsence(w.as('accountant'), una, { kind: 'sick', from: '2027-01-11', to: '2027-01-15' });
+    expect((await person(w.as('accountant'), una)).absenceRows[1]).toMatchObject({ entitled: false, why_not: 'There is no sick pay in the 39 weeks that maternity pay runs for, which end on 4 Jul 2027. Record this as maternity leave with the same date for the baby, and their maternity pay goes on.' });
+  });
 });

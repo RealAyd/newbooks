@@ -1,10 +1,11 @@
 import { readFile } from 'node:fs/promises';
 import { Ctx, UserError, asSystem, inTx, need } from '../context';
 import { audit, automated, finishTasks, maybe, noEmail, one, raiseTask, sendMessage } from '../core';
-import { EmployeeRow, EmployerRow, STANDS, employer, fullName, schedules, schemeOf, theEmployer } from './pay-records';
+import { AbsenceRow, EmployeeRow, EmployerRow, NO_SICK, STANDS, TOLD, employer, fullName, load, schedules, schemeOf, theEmployer } from './pay-records';
 import { payYears } from './pay-year';
 import { Run, Workings, nextUnpaid, runName } from './payroll';
 import type { File } from './papers';
+import { NO_SSP, sickEnds } from '../payroll/leave';
 import { ageOn } from '../payroll/ni';
 import { Frequency, taxPeriod, taxYear, taxYearEnd, taxYearName } from '../payroll/calendar';
 import { PensionLetter, pensionLetter } from '../payroll/letters';
@@ -303,6 +304,8 @@ function pensionFacts(c: Ctx, e: EmployerRow, p: Pensioned, on: Day): PensionLet
 const NO_CONTACT = 'The letter has to say how people reach the pension provider to opt out. Add that under Payroll settings.';
 const cannot = (e: EmployerRow, p: Pensioned): string | null => (p.pension === 'none' ? 'They aren\'t assessed for the pension, so they don\'t get this letter.' : p.pension === 'out' ? 'They have left the pension. They get a letter when they are put back in it.' : p.pension === 'in' && !e.pension_contact ? NO_CONTACT : null);
 const pensioned = (c: Ctx, id: string): Promise<Pensioned> => one<Pensioned>(c, `${PENSIONED} and e.id = $2`, [c.org.id, id], 'That person was not found.');
+/** What the letter would be about now, or why there isn't one to send. */
+export async function pensionWait(c: Ctx, employeeId: string): Promise<{ why: string | null; email: string | null }> { const p = await pensioned(c, employeeId); return { why: cannot(await theEmployer(c), p), email: p.login ?? p.email }; }
 /** The letter as it would go today, to look at or print. */
 export async function pensionPaper(ctx: Ctx, employeeId: string): Promise<File> {
   need(ctx, 'payroll.view');
@@ -350,6 +353,42 @@ export async function toldPension(ctx: Ctx, employeeId: string, on: Day): Promis
   });
 }
 
+// Form SSP1 --------------------------------------------------------------------------------------------------
+
+/** Somebody who needs HMRC's form SSP1, because they are off sick and have no sick pay, or soon won't. They use it to claim a benefit instead. */
+export interface Ssp1 { id: string; employeeId: string; name: string; /** The first day sick pay can't be paid for. */ from: Day; by: Day; /** What the form gives as the reason, in its own words. */ why: string; /** When they had sick pay, in this absence and those linked to it. */ paid: { from: Day; to: Day }[]; given: Day | null }
+const BOX = {
+  left: 'Your contract of employment has ended or will be coming to an end.', years: 'You have been sick on and off for more than 3 years and you did not go back to work for more than 8 weeks before you were sick again.',
+  had: 'You will soon have been getting SSP for 28 weeks in a row. Or, you have had SSP for 28 weeks in total, made up of separate times you were sick that were 8 weeks or less apart.', nothing: 'Your earnings in the 8 weeks before your sickness absence began were £0.',
+};
+/** Who needs one. `soon` leaves out anybody who won't for a while, and spells that ended long ago. */
+export async function ssp1For(c: Ctx, ids: string[] | null, soon = false): Promise<Ssp1[]> {
+  const rows = await c.db.q<AbsenceRow>("select a.* from absences a join employees e on e.id = a.employee_id where a.org_id = $1 and a.kind = 'sick' and not a.void and not e.died and ($2::uuid[] is null or a.employee_id = any($2::uuid[])) order by a.starts_on, a.id", [c.org.id, ids]), people = new Map((await load(c, [...new Set(rows.map((a) => a.employee_id))])).map((p) => [p.id, p])), out: Ssp1[] = [];
+  for (const a of rows) {
+    const p = people.get(a.employee_id)!, works = p.pay.findLast((x) => x.from <= a.starts_on)?.works ?? p.pay[0]?.works ?? [], chain = [a], on = (d: Day) => a.starts_on <= d && (!a.ends_on || a.ends_on >= d);
+    for (let x = a.linked_to; x; x = chain[0].linked_to) { const y = rows.find((r) => r.id === x); if (!y) break; chain.unshift(y); }
+    // Somebody who came back early from maternity leave has maternity pay for it, so there is nothing to claim.
+    if (!a.entitled && a.why_not?.startsWith(NO_SICK.baby)) continue;
+    const ends = sickEnds(a.settled_to ? addDays(a.settled_to, 1) : a.starts_on, works, a.had), left = p.left && on(p.left) && p.left < ends.from ? addDays(p.left, 1) : null;
+    const found = !a.entitled ? { from: a.starts_on, by: addDays(a.starts_on, 7), why: a.why_not?.startsWith(TOLD) ? NO_SSP[a.why_not.slice(TOLD.length)] ?? a.why_not.slice(TOLD.length) : BOX[(Object.keys(NO_SICK) as (keyof typeof NO_SICK)[]).find((k) => a.why_not?.startsWith(NO_SICK[k])) as 'had'] ?? a.why_not ?? '' }
+      : left ? { from: left, by: addDays(left, 7), why: BOX.left } : !a.ends_on || a.ends_on >= ends.from ? { ...ends, why: BOX.had } : null;
+    if (!found || (soon && (found.by > addDays(c.today, 14) || (a.ends_on && a.ends_on < addDays(c.today, -28))))) continue;
+    out.push({ id: a.id, employeeId: p.id, name: p.name, ...found, given: a.ssp1_on, paid: chain.filter((x) => x.entitled).map((x) => ({ from: x.starts_on, to: x === a || !x.ends_on ? addDays(found.from, -1) : x.ends_on })).filter((x) => x.from <= x.to) });
+  }
+  return out;
+}
+/** They have been given the form, which is HMRC's and is filled in there. */
+export async function gaveSsp1(ctx: Ctx, absenceId: string, on: Day): Promise<void> {
+  need(ctx, 'payroll.run');
+  await inTx(ctx, async (c) => {
+    const a = await one<AbsenceRow>(c, "select * from absences where org_id = $1 and id = $2 and kind = 'sick' and not void", [c.org.id, absenceId], 'That absence was not found.');
+    if (!isDay(on) || on > c.today || on < a.starts_on) throw new UserError('Enter the day they were given the form.');
+    await c.db.q('update absences set ssp1_on = $2 where id = $1', [a.id, on]);
+    await audit(c, 'employee', a.employee_id, 'updated', `They were given a form about their absence on ${showDate(on)}`);
+    await paperwork(c);
+  });
+}
+
 // Every day ------------------------------------------------------------------------------------------------
 
 /**
@@ -380,6 +419,10 @@ export async function paperwork(c: Ctx): Promise<void> {
     const by = addDays(member ? p.pension_from! : p.started_on, 42), what = member ? `They have been in ${e.pension_name} since ${showDate(p.pension_from)}.` : e.pension_wait && addMonths(p.started_on, e.pension_wait) > c.today ? `They will be assessed for the pension on ${showDate(addMonths(p.started_on, e.pension_wait))}.` : 'They haven\'t been put in a pension, but can ask to join one.';
     await raiseTask(sys, { kind: 'pension_duty', title: `Tell ${name} about ${member ? 'their' : 'the'} pension`, detail: `${what} The law gives you until ${showDate(by)} to write to them. ${no ? `${no} NewBooks then has the letter ready.` : `${not}, so print the letter from their page and record the day they had it.`}`, entity: 'employee', entityId: p.id, role: 'management_accountant', due: by });
   }
+  // Form SSP1 is for whoever is off sick without sick pay, or soon will be.
+  const sick = (await ssp1For(c, null, true)).filter((x) => !x.given), held = await c.db.q<{ id: string; given: boolean }>("select t.entity_id as id, exists (select 1 from absences a where a.employee_id = t.entity_id and a.ssp1_on is not null and not a.void) as given from tasks t where t.org_id = $1 and t.kind = 'give_ssp1' and t.status = 'open' order by t.entity_id", [c.org.id]);
+  for (const t of held) if (!sick.some((x) => x.employeeId === t.id)) await finishTasks(c, 'give_ssp1', t.id, t.given ? 'done' : 'cancelled');
+  for (const x of sick) await raiseTask(sys, { kind: 'give_ssp1', title: `Give ${x.name} form SSP1`, detail: `They ${x.from <= c.today ? 'have had no sick pay' : 'will have no more sick pay'} from ${showDate(x.from)}, and use this form to claim a benefit instead. Their page has what to write on it.`, entity: 'employee', entityId: x.employeeId, role: 'management_accountant', due: x.by });
   // A P45 is due once somebody has left and has had their final pay.
   for (const p of await c.db.q<{ id: string }>(`select e.id from employees e where e.org_id = $1 and e.left_on <= $2 and not e.died and e.left_on >= e.paid_from and not exists (select 1 from pay_forms f where f.employee_id = e.id and f.kind = 'p45' and not f.void) and exists (select 1 from payslips s join pay_runs r on r.id = s.run_id where s.employee_id = e.id and r.status in ${STANDS} and not s.after_leaving and r.bank_day <= $2 and (s.final or r.ends_on >= e.left_on)) order by e.left_on, e.number`, [c.org.id, c.today])) {
     if (e.paye_office && e.paye_reference) await makeP45(sys, p.id);

@@ -3,16 +3,17 @@ import type { ReactNode } from 'react';
 import { Notices } from '@/components/form';
 import { NavGroup, Side } from '@/components/nav';
 import { Ctx, Module, Permission, ROLES, allowed, hasModule } from '@/server/context';
-import { rolesOf } from '@/server/core';
+import { mayRead, rolesOf } from '@/server/core';
 import { SAID, me } from '@/server/session';
 
 type Item = [string, string, Permission | Permission[] | null, Module?, number?];
-function groups(c: Ctx, work: number, drafts: number): NavGroup[] {
+function groups(c: Ctx, work: number, drafts: number, paid: boolean): NavGroup[] {
   const all: [string, Item[]][] = [
-    ['', [['/', 'Home', null], ['/work', 'My work', null, undefined, work], ['/ask', 'Ask', 'assistant.use'], ['/messages', 'Messages', 'messages.manage', undefined, drafts], ['/documents', 'Search records', 'documents.view']]],
+    ['', [['/', 'Home', null], ['/work', 'My work', null, undefined, work], ['/ask', 'Ask', 'assistant.use'], ['/messages', 'Messages', 'messages.manage', undefined, drafts], ['/documents', 'Search records', 'documents.view'], ...(paid ? [['/payslips', 'My payslips', null] as Item] : [])]],
     ['Buying', [['/purchasing/requisitions', 'Requests', 'purchasing.view', 'purchasing'], ['/purchasing/orders', 'Orders and deliveries', 'purchasing.view', 'purchasing']]],
     ['Paying', [['/payables', 'Invoices', 'ap.view', 'payables'], ['/payables/runs', 'Payment runs', 'ap.view', 'payables'], ['/payables/suppliers', 'Suppliers', 'ap.view', 'payables']]],
     ['Getting paid', [['/receivables', 'Sales invoices', 'ar.view', 'receivables'], ['/receivables/customers', 'Customers', 'ar.view', 'receivables']]],
+    ['Payroll', [['/payroll', 'Pay runs', 'payroll.view', 'payroll'], ['/payroll/people', 'People', 'payroll.view', 'payroll'], ['/payroll/owed', 'HMRC and pensions', 'payroll.view', 'payroll'], ['/payroll/settings', 'Payroll settings', 'payroll.run', 'payroll']]],
     ['Bank', [['/banking', 'Bank accounts', 'bank.view', 'banking'], ['/banking/forecast', 'Cash forecast', 'bank.view', 'banking']]],
     ['Planning', [['/budgets', 'Budgets', ['budget.view', 'budget.own'], 'budgeting'], ['/budgets/scenarios', 'What if', 'budget.view', 'budgeting'], ['/contracts', 'Contracts', 'contracts.view', 'contracts']]],
     ['Books', [['/ledger', 'Accounts', 'ledger.view'], ['/ledger/journals', 'Journals', 'ledger.view'], ['/assets', 'Assets', 'assets.view', 'assets'], ['/advance', 'Paid in advance', 'ledger.view'], ['/close', 'Month end', 'ledger.view']]],
@@ -26,10 +27,10 @@ function groups(c: Ctx, work: number, drafts: number): NavGroup[] {
 export default async function Shell({ children }: { children: ReactNode }) {
   const c = await me({ first: true }), said = (await cookies()).get(SAID)?.value;
   const [[n], orgs] = await Promise.all([
-    c.db.q<{ work: number; drafts: number }>("select (select count(*) from tasks where org_id = $1 and status = 'open' and (assignee_id = $2 or (assignee_id is null and assignee_role = any($3::text[])))) as work, (select count(*) from messages where org_id = $1 and direction = 'out' and status in ('draft','failed')) as drafts", [c.org.id, c.userId, await rolesOf(c)]),
+    c.db.q<{ work: number; drafts: number; paid: boolean }>(`select (select count(*) from tasks where org_id = $1 and status = 'open' and (assignee_id = $2 or (assignee_id is null and assignee_role = any($3::text[])))) as work, (select count(*) from messages m where org_id = $1 and direction = 'out' and status in ('draft','failed') and ${mayRead(c)}) as drafts, exists (select 1 from employees where org_id = $1 and user_id = $2) as paid`, [c.org.id, c.userId, await rolesOf(c)]),
     c.db.q<{ id: string; name: string }>('select o.id, o.name from memberships m join organisations o on o.id = m.org_id where m.user_id = $1 and m.active order by o.name, o.id', [c.userId]),
   ]);
-  const nav: NavGroup[] = c.temporary ? [] : c.role === 'supplier' ? [{ name: '', links: [{ href: '/portal', label: 'Your invoices' }, { href: '/portal/orders', label: 'Your orders' }] }] : groups(c, n.work, n.drafts);
+  const nav: NavGroup[] = c.temporary ? [] : c.role === 'supplier' ? [{ name: '', links: [{ href: '/portal', label: 'Your invoices' }, { href: '/portal/orders', label: 'Your orders' }] }] : groups(c, n.work, n.drafts, n.paid);
   return <div className="shell">
     <a className="skip" href="#main">Skip to the page</a>
     <Side groups={nav} orgs={orgs} org={{ id: c.org.id, name: c.org.name }} name={c.userName} role={ROLES[c.role]} note={c.org.settings.trial ? 'Trial copy. No email leaves it.' : c.org.settings.demo ? 'Invented records. No email leaves it.' : undefined} />

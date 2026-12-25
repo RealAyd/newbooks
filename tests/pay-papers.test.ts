@@ -1,12 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { World, world } from './world';
 import { addStaff, openTasks, passPay, payMonth, startPayroll } from './payroll-world';
-import { addItem, addOrder, choosePension, saveBefore, saveDetails, savePension, setLeaving, saveEmployer } from '@/server/domain/employees';
+import { addItem, addOrder, choosePension, dropAbsence, recordAbsence, saveBefore, saveDetails, savePension, setLeaving, saveEmployer } from '@/server/domain/employees';
 import { cancelPay, prepareExtra, prepareRun, typeLine } from '@/server/domain/payroll';
-import { formPaper, formsOf, gaveForms, dropP45, makeP45, makeP60s, mine, onPaper, ownForm, ownSlip, p45Facts, p60List, p60Wait, p60sPaper, payslipPaper, payslipsPaper, pensionPaper, sendPension, toldPension, paperwork } from '@/server/domain/pay-papers';
+import { formPaper, formsOf, gaveForms, dropP45, makeP45, makeP60s, mine, onPaper, ownForm, ownSlip, p45Facts, p60List, p60Wait, p60sPaper, payslipPaper, payslipsPaper, pensionPaper, sendPension, ssp1For, gaveSsp1, toldPension, paperwork } from '@/server/domain/pay-papers';
 import { payYears } from '@/server/domain/pay-year';
 import { attachmentFor } from '@/server/domain/papers';
-import { mayRead } from '@/server/core';
+import { mayDo, mayRead } from '@/server/core';
 import { deliver, discardDraft, sendDraft, sentByHand } from '@/server/domain/mail';
 import { sweep } from '@/server/domain/automation';
 import { pdfText } from '@/server/domain/documents';
@@ -358,6 +358,54 @@ describe('letters about the pension', () => {
       expect(forms[0].figures.body[0]).toBe('You asked to join, so we have enrolled you in Nest from 8 Dec 2026.');
       await expect(sendPension(w.as('accountant'), (await w.db.q<{ id: string }>("select id from employees where first_names = 'Paul'"))[0].id)).rejects.toThrow('has no email address');
     });
+  });
+});
+
+describe('form SSP1', () => {
+  let w: World, monthly: string;
+  const c = () => w.as('accountant'), form = async (id: string) => (await ssp1For(c(), [id]))[0];
+  beforeAll(async () => { w = await world({ today: '2026-06-18' }); monthly = await startPayroll(w, '2026-06-28'); });
+  afterAll(() => w.db.close());
+  it('is asked for within a week of being off sick with no sick pay', async () => {
+    const ada = await addStaff(w, monthly, 'Ada'), off = await recordAbsence(c(), ada, { kind: 'sick', from: '2026-06-15', to: null, whyNot: 'They were in custody' });
+    expect(await openTasks(w, 'give_ssp1')).toEqual([{ title: 'Give Ada Tester form SSP1', detail: 'They have had no sick pay from 15 Jun 2026, and use this form to claim a benefit instead. Their page has what to write on it.', entity_id: ada, due_on: '2026-06-22' }]);
+    expect(await form(ada)).toMatchObject({ from: '2026-06-15', why: expect.stringMatching(/^You were sick while in legal custody/), paid: [], given: null });
+    // A finance assistant doesn't see that somebody is ill, or any other work about pay.
+    const seen = async (who: string) => (await w.db.q(`select 1 from tasks t where t.org_id = $1 and t.kind = 'give_ssp1' and ${mayDo(w.as(who))}`, [w.org.id])).length;
+    expect([await seen('assistant'), await seen('manager')]).toEqual([0, 1]);
+    await expect(gaveSsp1(c(), off, '2026-06-10')).rejects.toThrow('Enter the day they were given the form.');
+    await gaveSsp1(c(), off, '2026-06-18');
+    expect([await openTasks(w, 'give_ssp1'), (await form(ada)).given]).toEqual([[], '2026-06-18']);
+  });
+  it('is asked for before the twenty-third week when sick pay will run out', async () => {
+    const bea = await addStaff(w, monthly, 'Bea');
+    await recordAbsence(c(), bea, { kind: 'sick', from: '2026-06-01', to: null, average: 60_000 });
+    expect(await openTasks(w, 'give_ssp1')).toEqual([]);
+    // Twenty-eight weeks from Monday 1 June end on Friday 11 December, and the twenty-third week begins on 2 November.
+    w.at('2026-10-16'); await paperwork(w.as('system'));
+    expect(await openTasks(w, 'give_ssp1')).toEqual([]);
+    w.at('2026-10-17'); await paperwork(w.as('system'));
+    expect(await openTasks(w, 'give_ssp1')).toMatchObject([{ title: 'Give Bea Tester form SSP1', due_on: '2026-10-31', detail: expect.stringMatching(/^They will have no more sick pay from 12 Dec 2026/) }]);
+    expect(await form(bea)).toMatchObject({ paid: [{ from: '2026-06-01', to: '2026-12-11' }], why: expect.stringMatching(/^You will soon have been getting SSP for 28 weeks in a row/) });
+    // They are leaving first, which ends it sooner.
+    await setLeaving(c(), bea, '2026-10-30');
+    expect(await form(bea)).toMatchObject({ from: '2026-10-31', by: '2026-11-07', why: 'Your contract of employment has ended or will be coming to an end.', paid: [{ from: '2026-06-01', to: '2026-10-30' }] });
+    await setLeaving(c(), bea, null);
+    // They came back, so nobody has to do anything.
+    await recordAbsence(c(), bea, { kind: 'sick', from: '2026-06-01', to: '2026-10-16', average: 60_000 }, (await form(bea)).id);
+    expect([await openTasks(w, 'give_ssp1'), await form(bea)]).toEqual([[], undefined]);
+  });
+  it('counts sickness it carries on from, and isn\'t asked for when the record is taken out', async () => {
+    const cy = await addStaff(w, monthly, 'Cy');
+    w.at('2026-10-20');
+    await recordAbsence(c(), cy, { kind: 'sick', from: '2026-07-06', to: '2026-10-02', average: 60_000 });
+    const again = await recordAbsence(c(), cy, { kind: 'sick', from: '2026-10-12', to: null });
+    // Thirteen weeks before, so nine more bring it to twenty-two, and fifteen to twenty-eight.
+    expect(await form(cy)).toMatchObject({ by: '2026-12-12', from: '2027-01-23', paid: [{ from: '2026-07-06', to: '2026-10-02' }, { from: '2026-10-12', to: '2027-01-22' }] });
+    w.at('2026-12-01'); await paperwork(w.as('system'));
+    expect((await openTasks(w, 'give_ssp1')).map((t) => t.entity_id)).toEqual([cy]);
+    await dropAbsence(c(), again);
+    expect(await openTasks(w, 'give_ssp1')).toEqual([]);
   });
 });
 

@@ -92,7 +92,7 @@ describe('leaving', () => {
     const first = p.pay('2026-06-10', [own('salary', 100_000)], 'extra', '2026-06-10').slip.ni, then = p.see('2026-06-10', [own('bonus', 100_000)], 'extra', '2026-06-10').slip.ni;
     expect([first.employee + then.employee, first.atLel + then.atLel, first.toPt + then.toPt]).toEqual([Math.round((200_000 - 104_800) * 0.08), 55_900, 48_900]);
   });
-  const baby = { id: 'a', kind: 'maternity' as const, start: '2026-05-01', end: null, entitled: true, awe: 700_000_000, fullPay: false, weeks: null, had: 0, settledTo: null, void: false };
+  const baby = { id: 'a', kind: 'maternity' as const, start: '2026-05-01', end: null, entitled: true, awe: 700_000_000, fullPay: false, weeks: null, had: 0, linkedTo: null, settledTo: null, void: false };
   it('goes on paying maternity pay after they have left, with a month\'s limits', () => {
     const p = new Payroll(nobody).is({ left: '2026-05-15', absences: [baby] });
     p.pay('2026-04-10');
@@ -180,7 +180,7 @@ describe('what a person is asked to look at', () => {
 });
 
 describe('time away', () => {
-  const away = { id: 'a', kind: 'maternity' as const, start: '2026-06-01', end: null, entitled: true, awe: 692_307_692, fullPay: false, weeks: null, had: 0, settledTo: null, void: false };
+  const away = { id: 'a', kind: 'maternity' as const, start: '2026-06-01', end: null, entitled: true, awe: 692_307_692, fullPay: false, weeks: null, had: 0, linkedTo: null, settledTo: null, void: false };
   it('pays maternity leave for 39 weeks and then nothing', () => {
     const p = new Payroll(nobody).is({ absences: [away] }), paid: number[] = [];
     p.pay('2026-04-10'); p.pay('2026-05-10');
@@ -191,6 +191,18 @@ describe('time away', () => {
     expect(paid.reduce((a, b) => a + b) / 100).toBeLessThan(weeks + 0.7);
     // 39 weeks from 1 June end on 28 February.
     expect(paid.at(-1)).toBe(0);
+  });
+  it('pays the last weekend of family leave with the month it falls in, and says when a week is lost', () => {
+    // Back on Monday 2 November, so the week from 26 October is paid in full, with its Sunday in November.
+    const p = new Payroll(nobody).is({ paidFrom: '2026-10-01', absences: [{ ...away, kind: 'paternity', start: '2026-10-19', end: '2026-10-30' }] });
+    expect(lines(p.pay('2026-10-10'))['Statutory paternity pay']).toBe(19_432 + 16_656);
+    expect(lines(p.pay('2026-11-10'))).toEqual({ Salary: 300_000, 'Statutory paternity pay': 19_432 - 16_656 });
+    // They came back on the Thursday after all.
+    p.is({ absences: [{ ...away, kind: 'paternity', start: '2026-10-19', end: '2026-10-28' }] });
+    const b = p.see('2026-12-10');
+    expect(lines(b)['Statutory paternity pay']).toBe(-19_432);
+    const k = new Payroll(nobody).is({ paidFrom: '2026-10-01', absences: [{ ...away, kind: 'paternity', start: '2026-10-19', end: '2026-10-28' }] }).see('2026-10-10');
+    expect([lines(k)['Statutory paternity pay'], said(k)]).toEqual([19_432, expect.stringContaining('look: There is no statutory paternity pay for the week that began on 26 Oct 2026, because they worked in it.')]);
   });
   it('takes nothing off somebody on full pay, and shows what part of it is statutory', () => {
     const b = new Payroll(nobody).is({ paidFrom: '2026-06-01', absences: [{ ...away, kind: 'sick', end: '2026-06-05', awe: 692_307_692, fullPay: true }] }).see('2026-06-10');

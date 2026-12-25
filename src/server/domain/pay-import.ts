@@ -162,7 +162,7 @@ export async function importPeople(ctx: Ctx, csv: string, keep: boolean): Promis
               const b: BeforeIn = { year, ...pay, ni: ni.earned ? [{ letter: letter || age, ...ni }] : [], statutory };
               await saveBefore(d, id, b, true);
               soFar.taxable += pay.taxable; soFar.tax += pay.tax; soFar.employeeNi += ni.employee; soFar.employerNi += ni.employer;
-            } else if (owes) row.notes.push(`There is nothing here for what they were paid earlier in ${taxYearName(year)}. If they were paid, their tax will come out wrong.`);
+            } else if (owes) row.notes.push(`The file doesn't say what they were paid earlier in ${taxYearName(year)}. NewBooks asks for that before they can be paid.`);
             if (!v.account) row.notes.push('No bank details.');
             took.push(id);
           });

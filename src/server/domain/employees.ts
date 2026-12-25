@@ -300,6 +300,7 @@ export async function setLeaving(ctx: Ctx, id: string, on: Day | null, died = fa
     const orders = on ? await c.db.q<{ kind: OrderKind; payee: string; reference: string | null }>(`select o.kind, o.payee, o.reference from employee_orders o where o.org_id = $1 and o.employee_id = $2 and (o.ends_on is null or o.ends_on >= $3) and (o.owed is null or o.owed > (select coalesce(sum(t.amount),0) from payslip_orders t join payslips s on s.id = t.payslip_id join pay_runs r on r.id = s.run_id where t.order_id = o.id and r.status in ${STANDS})) order by o.received_on, o.payee, o.id`, [c.org.id, id, on]) : [];
     if (orders.length) await raiseTask(asSystem(c), { kind: 'order_left', title: `Tell ${listed([...new Set(orders.map((o) => o.payee))])} that ${fullName(p)} ${died ? 'has died' : 'is leaving'}`, detail: `${died ? `They died on ${showDate(on)}` : `Their last day is ${showDate(on)}`}. ${orders.map((o) => `${o.payee}${o.reference ? `, reference ${o.reference},` : ''} has to be told by ${showDate(addDays(on!, ORDERS[o.kind].tell))}.`).join(' ')} Anything still paid to them after that has the order taken from it as usual.`, entity: 'employee', entityId: id, assignee: c.userId, role: 'management_accountant', due: addDays(on!, Math.min(...orders.map((o) => ORDERS[o.kind].tell))) });
     await redraft(c);
+    await paperwork(c);
     const [after] = on && !died ? await load(c, [id]) : [], going = after && familyUntil(after, on!);
     return going ? `Their ${going.pay} goes on until ${showDate(going.until)}, unless they start work for somebody else. After their final pay it is taxed with code 0T on its own. If they haven't asked for a P45, you can leave their last day out until the last payment, so that their usual code is used.` : '';
   });
@@ -390,6 +391,8 @@ export async function recordAbsence(ctx: Ctx, employeeId: string, a: AbsenceIn, 
     if (id && !old) throw new UserError('That absence was not found.');
     if (a.from < p.started_on) throw new UserError(`They started on ${showDate(p.started_on)}.`);
     const clash = all.find((x) => x.id !== id && !x.void && x.starts_on <= (a.to ?? '9999-12-31') && (x.ends_on ?? '9999-12-31') >= a.from);
+    if (clash && a.kind === 'sick' && clash.kind === 'maternity') throw new UserError(`They are on maternity leave from ${showDate(clash.starts_on)}, and have maternity pay rather than sick pay while it lasts.`);
+    if (clash && a.kind === 'sick' && clash.kind === 'adoption') throw new UserError('Sick pay takes the place of adoption pay in any week they are sick. End the adoption leave the day before, record the sickness, then record the rest of the leave with the same date they were matched.');
     if (clash) throw new UserError(`That overlaps with ${LEAVE[clash.kind].name.toLowerCase()} from ${showDate(clash.starts_on)}${clash.ends_on ? ` to ${showDate(clash.ends_on)}` : ', which has no last day yet'}.`);
     if (a.from < p.paid_from && !a.settledTo && (!a.to || a.to >= p.paid_from) && k.line) throw new UserError(`This began before their pay came to NewBooks on ${showDate(p.paid_from)}. Enter how many days of ${k.pay!.toLowerCase()} they had already been paid, up to the day before.`);
     const told = clean(a.whyNot), typed = a.average !== null && a.average !== undefined && a.average > 0;
@@ -400,6 +403,7 @@ export async function recordAbsence(ctx: Ctx, employeeId: string, a: AbsenceIn, 
     // Why somebody is away is health or family information, so the audit trail gives only the dates.
     await audit(c, 'employee', employeeId, 'updated', `${fullName(p)}: time away ${old ? 'changed' : 'recorded'}, from ${showDate(a.from)}${a.to ? ` to ${showDate(a.to)}` : ''}`);
     await redraft(c);
+    await paperwork(c);
     return r.id;
   });
 }
@@ -415,6 +419,7 @@ export async function dropAbsence(ctx: Ctx, id: string): Promise<void> {
     await decideAll(c, a.employee_id);
     await audit(c, 'employee', a.employee_id, 'updated', `${fullName(p)}: time away from ${showDate(a.starts_on)} taken out`);
     await redraft(c);
+    await paperwork(c);
   });
 }
 
@@ -485,7 +490,8 @@ export async function people(ctx: Ctx, gone = false): Promise<PersonLine[]> {
     missing: [!r.account_number && 'bank details', !r.nino && 'National Insurance number', !r.user_id && !r.email && 'email address', r.amount === null && 'pay', us && !r.begun && cameWithPay(us, r) && 'pay so far this year'].filter((x): x is string => !!x),
   }));
 }
-export async function person(ctx: Ctx, id: string): Promise<Person & { row: EmployeeRow; absenceRows: AbsenceRow[] }> {
+export type Whole = Person & { row: EmployeeRow; absenceRows: AbsenceRow[] };
+export async function person(ctx: Ctx, id: string): Promise<Whole> {
   need(ctx, 'payroll.view');
   const [p] = await load(ctx, [id]);
   if (!p) throw new UserError('That person was not found.');

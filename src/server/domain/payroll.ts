@@ -89,7 +89,7 @@ export async function redraft(c: Ctx): Promise<void> {
 }
 
 /** Somebody who can be paid in a period: they are still here, or their family pay goes on after they left. */
-const HERE = (start: string, end: string): string => `(e.left_on is null or e.left_on >= ${start} or (not e.died and exists (select 1 from absences a where a.employee_id = e.id and a.entitled and not a.void and a.kind in (${(Object.keys(LEAVE) as Leave[]).filter(isFamily).map((k) => `'${k}'`).join(',')}) and a.starts_on <= ${end} and coalesce(a.ends_on, ${start}) >= ${start} and a.starts_on + 273 > ${start})))`;
+const HERE = (start: string, end: string): string => `(e.left_on is null or e.left_on >= ${start} or (not e.died and exists (select 1 from absences a where a.employee_id = e.id and a.entitled and not a.void and a.kind in (${(Object.keys(LEAVE) as Leave[]).filter(isFamily).map((k) => `'${k}'`).join(',')}) and a.starts_on <= ${end} and coalesce(a.ends_on + 6, ${start}) >= ${start} and a.starts_on + 273 > ${start})))`;
 /** The next pay period that has no run yet. */
 export async function nextUnpaid(c: Ctx, s: ScheduleRow, e: EmployerRow): Promise<Period> {
   const had = new Set((await c.db.q<{ d: Day }>("select starts_on as d from pay_runs where org_id = $1 and schedule_id = $2 and kind = 'regular' and status <> 'cancelled'", [c.org.id, s.id])).map((x) => x.d));

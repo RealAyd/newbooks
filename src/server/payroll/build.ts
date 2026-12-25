@@ -1,19 +1,19 @@
 import type { TaxYear } from './years';
 import { FREQUENCIES, Frequency, Period, Schedule, nextPeriod, periodOn, taxMonth, taxWeek, taxYear, taxYearEnd, taxYearStart } from './calendar';
 import { NI_BASIS, NiBasis, LETTERS, Letter, ageOn, letterFor } from './ni';
-import { LEAVE, Leave, Micro, isFamily, statutory, workDays } from './leave';
+import { LEAVE, Leave, Micro, Weeks, isFamily, payWeeks, statutory, workDays } from './leave';
 import { Held, Order, OrderKind, ORDERS, STANDING, Scheme, Standing, Taken, standing } from './deductions';
 import { ENDING, LINES, Line, LineKind, NiToDate, STATUTORY, Slip, SlipIn, WAGES, work } from './slip';
 import { readCode } from './paye';
 import type { Plan } from './years';
-import { Day, addDays, addMonths, daysBetween, showDate, showMonth, showDay } from '@/lib/dates';
+import { Day, addDays, addMonths, daysBetween, showDate, showMonth, showDay, weekday } from '@/lib/dates';
 import { lineTotal, money, mulDiv, qtyText, sum } from '@/lib/money';
 
 /** Turns what is known about somebody into the lines of one payslip, and says what a person should look at. No database here. */
 export interface PayRow { from: Day; basis: 'salary' | 'hourly'; amount: number; /** A week. None for somebody whose hours vary. */ hours: number | null; works: number[]; departmentId: string | null; fundId: string | null; /** Who entered it. */ by?: string | null }
 export interface Item { id: string; kind: 'bonus' | 'commission' | 'other' | 'benefit' | 'expenses' | 'sacrifice' | 'deduct'; name: string; amount: number; from: Day; to: Day | null; /** Ends once this much has gone through in total. */ stopAt: number | null; accountId: string | null }
 export interface OrderRow { id: string; kind: OrderKind; payee: string; received: Day; amount: number; protect: number; owed: number | null; fee: boolean; from: Day; to: Day | null; /** Taken on earlier payslips. */ taken: number; /** Carried from the last one. */ behind: number; guard: number }
-export interface Absence { id: string; kind: Leave; start: Day; end: Day | null; entitled: boolean; awe: Micro | null; fullPay: boolean; weeks: number | null; had: number; settledTo: Day | null; void: boolean }
+export interface Absence { id: string; kind: Leave; start: Day; end: Day | null; entitled: boolean; awe: Micro | null; fullPay: boolean; weeks: number | null; had: number; /** Earlier leave for the same child, or sickness this carries on from. */ linkedTo: string | null; settledTo: Day | null; void: boolean }
 export interface PastLine { key: string; kind: LineKind; amount: number; quantity: number | null; itemId: string | null; absenceId: string | null; byHand: boolean }
 /** An earlier payslip that still stands. */
 export interface Past {
@@ -83,10 +83,17 @@ const zero = (code: string): string => ({ S: 'S0T', C: 'C0T', uk: '0T' })[readCo
 
 /** The last day an absence can be paid for. Family pay goes on after somebody leaves, up to the end of the week in which they die. Sick pay ends with the job. */
 const lastPaid = (p: Person, a: Absence): Day | null => (!p.left || !isFamily(a.kind) || (p.died && p.left < a.start) ? p.left : !p.died ? null : addDays(a.start, Math.floor(daysBetween(a.start, p.left) / 7) * 7 + 6));
+/** The weeks somebody's family pay covers. Nobody works after they have left. */
+export function weeksFor(p: Pick<Person, 'pay' | 'left'> & { absences: Pick<Absence, 'id' | 'kind' | 'start' | 'end' | 'linkedTo' | 'void'>[] }, a: Pick<Absence, 'id' | 'kind' | 'start' | 'end' | 'linkedTo' | 'void'>): Weeks {
+  const rows = [...p.pay].sort((x, y) => (x.from < y.from ? -1 : 1));
+  return payWeeks(a, p.absences, (d) => !(p.left && d > p.left) && !!(rows.findLast((x) => x.from <= d) ?? rows[0])?.works.includes(weekday(d)));
+}
+/** The first day counted here. What was paid before payroll came to NewBooks is told to us as a number of days, so counting starts the day after. */
+export const countsFrom = (a: Pick<Absence, 'start' | 'settledTo'>, w: Weeks | null): Day => (a.settledTo ? addDays(a.settledTo, 1) : w?.from ?? a.start);
 
 /** The last day that somebody's family pay can run to, or null when it has nothing left to run. */
 export function familyUntil(p: Person, on: Day): { pay: string; until: Day } | null {
-  const runs = p.absences.filter((a) => isFamily(a.kind) && a.entitled && !a.void).map((a) => { const from = a.settledTo ? addDays(a.settledTo, 1) : a.start; return { pay: LEAVE[a.kind].pay!.toLowerCase(), until: sooner(sooner(addDays(from, Math.min(LEAVE[a.kind].weeks, a.weeks ?? 39) * 7 - a.had - 1), a.end), lastPaid(p, a)) }; });
+  const runs = p.absences.filter((a) => isFamily(a.kind) && a.entitled && !a.void).map((a) => { const w = weeksFor(p, a); return { pay: LEAVE[a.kind].pay!.toLowerCase(), until: sooner(sooner(sooner(addDays(countsFrom(a, w), Math.min(LEAVE[a.kind].weeks, a.weeks ?? 39) * 7 - a.had - 1), w.until), w.to), lastPaid(p, a)) }; });
   return runs.filter((x) => x.until > on).sort((a, b) => (a.until < b.until ? 1 : -1))[0] ?? null;
 }
 
@@ -110,19 +117,20 @@ function automatic(p: Person, r: RunIn): { lines: Made[]; flags: Flag[]; family:
   }
   let family = 0;
   for (const a of p.absences) {
-    const kind = LEAVE[a.kind], from = later(a.start, a.settledTo && addDays(a.settledTo, 1), start), all = [...back, per].filter((k) => k.end >= from && !(a.end && k.start > a.end)), done = p.past.flatMap((x) => x.lines.filter((l) => l.absenceId === a.id));
+    const kind = LEAVE[a.kind], weeks = isFamily(a.kind) && a.entitled ? weeksFor(p, a) : null, first = countsFrom(a, weeks), from = later(a.start, a.settledTo && addDays(a.settledTo, 1), start), last = weeks ? weeks.to : a.end, all = [...back, per].filter((k) => k.end >= later(first, start) && !(last && k.start > last)), done = p.past.flatMap((x) => x.lines.filter((l) => l.absenceId === a.id));
     let off = 0, stat = 0, away = 0, on = 0, now = 0;
     if (!a.void) for (const k of all) {
-      const f = later(from, k.start), t = sooner(sooner(k.end, a.end), lastPaid(p, a));
-      if (f > t) continue;
-      const w = worth(p, s, k, f, t), rows = [...p.pay].sort((x, y) => (x.from < y.from ? -1 : 1)), works = (rows.findLast((x) => x.from <= f) ?? rows[0]).works;
-      // What was paid before payroll came here is told to us as a number of days, so counting starts the day after.
-      const paid = kind.line && a.entitled && a.awe !== null ? statutory({ kind: a.kind, start: a.settledTo ? addDays(a.settledTo, 1) : a.start, began: a.start, awe: a.awe, works, had: a.had, most: a.weeks ?? undefined }, f, t) : { amount: 0, days: 0 };
+      // Whole weeks are paid for, so family pay can cover days on either side of the leave that they don't work.
+      const stop = lastPaid(p, a), f = later(from, k.start), t = sooner(sooner(k.end, a.end), stop), pf = later(first, start, k.start), pt = sooner(sooner(k.end, last), stop);
+      if (f > t && pf > pt) continue;
+      const w = f > t ? { days: 0, amount: 0 } : worth(p, s, k, f, t), rows = [...p.pay].sort((x, y) => (x.from < y.from ? -1 : 1)), works = (rows.findLast((x) => x.from <= f) ?? rows[0]).works;
+      const paid = kind.line && a.entitled && a.awe !== null && pf <= pt ? statutory({ kind: a.kind, start: first, began: a.start, awe: a.awe, works, had: a.had, most: a.weeks ?? undefined, counts: weeks?.counts }, pf, pt) : { amount: 0, days: 0 };
       off += w.days; stat += paid.amount; on += paid.days;
       away += a.fullPay ? Math.min(paid.amount, w.amount) : w.amount;
       if (k.start === per.start) now = paid.amount;
       if (kind.line && a.entitled && a.awe === null && k.start === per.start) flags.push({ level: 'stop', text: `Enter their average weekly earnings for the ${kind.name.toLowerCase()} absence that began on ${showDate(a.start)}.` });
     }
+    for (const d of a.void || a.awe === null ? [] : weeks?.lost ?? []) if (d <= per.end && addDays(d, 6) >= per.start) flags.push({ level: 'look', text: `There is no ${kind.pay!.toLowerCase()} for the week that began on ${showDate(d)}, because they ${p.absences.some((x) => x.kind === 'sick' && x.entitled && !x.void && x.start <= addDays(d, 6) && (!x.end || x.end >= d)) ? 'had sick pay' : 'worked'} in it.` });
     const had = (k: 'away' | 'stat') => done.filter((l) => (l.kind === 'away') === (k === 'away'));
     const less = away + sum(had('away'), (l) => l.amount), more = stat - sum(had('stat'), (l) => l.amount), n = off - sum(had('away'), (l) => l.quantity ?? 0), m = on - sum(had('stat'), (l) => l.quantity ?? 0);
     if (less) lines.push({ key: `away:${a.id}`, kind: 'away', name: a.fullPay ? `${kind.name}: statutory pay is part of your normal pay` : `${kind.name}, ${days(Math.abs(n))}${less < 0 ? ' put back' : ''}`, amount: -less, quantity: n, absenceId: a.id });

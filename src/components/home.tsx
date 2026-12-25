@@ -6,7 +6,7 @@ import { Table } from './table';
 import { Mark, Meter, Sect, Status, Tell } from './ui';
 import { Task, WorkList, mine, taskLink } from './work';
 import { Ctx, ROLES, Role, allowed, byOnePerson, hasModule } from '@/server/context';
-import { EFFORT, rolesOf } from '@/server/core';
+import { EFFORT, mayDo, rolesOf } from '@/server/core';
 import { ctxFor } from '@/server/org';
 import { cashForecast } from '@/server/domain/banking';
 import { byAccount } from '@/server/domain/budgets';
@@ -47,7 +47,7 @@ export function MonthEnd({ p, checks }: { p: Period; checks: Check[] }) {
 /** Who is holding things up. Finance never has to run a report to find out. */
 export async function Waiting({ c }: { c: Ctx }) {
   // Something that was turned down waits for whoever asked, and holds nobody else up.
-  const rows = await c.db.q<Task & { days: number }>("select t.*, u.name as assignee, $3::date - t.created_on as days from tasks t left join users u on u.id = t.assignee_id where t.org_id = $1 and t.status = 'open' and t.kind <> 'turned_down' and not (t.assignee_id = $2 or (t.assignee_id is null and t.assignee_role = any($4::text[]))) order by t.created_on, t.title, t.id", [c.org.id, c.userId, c.today, await rolesOf(c)]);
+  const rows = await c.db.q<Task & { days: number }>(`select t.*, u.name as assignee, $3::date - t.created_on as days from tasks t left join users u on u.id = t.assignee_id where t.org_id = $1 and t.status = 'open' and t.kind <> 'turned_down' and ${mayDo(c)} and not (t.assignee_id = $2 or (t.assignee_id is null and t.assignee_role = any($4::text[]))) order by t.created_on, t.title, t.id`, [c.org.id, c.userId, c.today, await rolesOf(c)]);
   const by = [...Map.groupBy(rows, (r) => r.assignee ?? ROLES[r.assignee_role as Role] ?? 'Anyone').entries()].map(([who, ts]) => ({ id: who, who, n: ts.length, oldest: Math.max(...ts.map((t) => t.days)), first: ts[0] })).sort((a, b) => b.oldest - a.oldest);
   return <Sect title="Waiting on other people" aside={allowed(c, 'audit.view') && <Link href="/work?show=everyone">Everything open</Link>}>
     <Table caption="Work waiting on other people" rows={by} empty="Nobody is holding anything up." cols={[{ key: 'who', label: 'Who' }, { key: 'first', label: 'Longest waiting', wide: true, cell: (r) => <Link href={taskLink(r.first)}>{r.first.title}</Link> }, { key: 'oldest', label: 'Days', kind: 'count' }, { key: 'n', label: 'Items', kind: 'count' }]} />

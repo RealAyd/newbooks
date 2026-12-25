@@ -76,7 +76,7 @@ const STAND_IN: Partial<Record<Role, Role[]>> = {
 const NEEDS: Record<string, Permission> = {
   approve_requisition: 'req.approve', approve_invoice: 'ap.override', price_query: 'ap.override', approve_run: 'pay.approve', verify_bank: 'suppliers.bank',
   approve_journal: 'journal.approve', approve_budget: 'budget.approve', approve_transfer: 'budget.approve', approve_bursary: 'education.approve',
-  check_pay: 'payroll.run', approve_pay: 'payroll.approve', pay_people: 'payroll.run', pay_owed: 'payroll.run', pay_rates: 'payroll.run', pension_duty: 'payroll.run', give_p45: 'payroll.run', give_p60: 'payroll.run', order_left: 'payroll.run',
+  check_pay: 'payroll.run', approve_pay: 'payroll.approve', pay_people: 'payroll.run', pay_owed: 'payroll.run', pay_rates: 'payroll.run', pension_duty: 'payroll.run', give_p45: 'payroll.run', give_p60: 'payroll.run', order_left: 'payroll.run', give_ssp1: 'payroll.run',
 };
 type Out = (string | null | undefined)[];
 const rolesHeld = async (ctx: Ctx, not: Out = []): Promise<Set<Role>> => new Set((await ctx.db.q<{ role: Role }>('select distinct role from memberships where org_id = $1 and active and not user_id = any($2::uuid[])', [ctx.org.id, not.filter(Boolean)])).map((m) => m.role));
@@ -166,6 +166,8 @@ export async function readdress(ctx: Ctx, whose: 'supplier_id' | 'customer_id', 
 
 /** Emails about somebody's pay. Only people who may see pay can read them, or deal with one that didn't go. */
 export const PAY_MAIL = ['payslip', 'payslip_file', 'pay_form', 'pay_form_file'];
+/** SQL: the work somebody may see on a list, where the table is called `t`. A task about pay can name a court order or somebody's illness. */
+export const mayDo = (ctx: Ctx): string => (allowed(ctx, 'payroll.view') ? 'true' : `t.kind not in (${Object.keys(NEEDS).filter((k) => NEEDS[k].startsWith('payroll.')).map((k) => `'${k}'`).join(', ')})`);
 /** The messages somebody may see, as a condition on the messages table under the name `m`. */
 export const mayRead = (ctx: Ctx): string => (allowed(ctx, 'payroll.view') ? 'true' : `m.kind not in (${PAY_MAIL.map((k) => `'${k}'`).join(', ')})`);
 /** An order or a payment that no longer stands. If the message about it hasn't gone, it never should. */

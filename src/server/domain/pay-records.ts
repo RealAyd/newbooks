@@ -1,7 +1,7 @@
 import { Ctx, UserError, asSystem } from '../context';
 import { audit, maybe } from '../core';
 import { Account, PAY_ACCOUNTS, PayAccount } from './ledger';
-import { Employer, Past, Person } from '../payroll/build';
+import { Employer, Past, Person, countsFrom, weeksFor } from '../payroll/build';
 import { Frequency, Schedule, taxYear, taxYearStart } from '../payroll/calendar';
 import { LEAVE, Leave, average, isFamily, longEnough, statutory, testDay } from '../payroll/leave';
 import type { Scheme } from '../payroll/deductions';
@@ -81,7 +81,7 @@ export async function load(c: Ctx, ids: string[], not?: string): Promise<(Person
       pay: (P.get(e.id) ?? []).map((x) => ({ from: x.from_date, basis: x.basis, amount: x.amount, hours: x.hours, works: [...x.works].map(Number), departmentId: x.department_id, fundId: x.fund_id, by: x.who })),
       items: (I.get(e.id) ?? []).map((x) => ({ id: x.id, kind: x.kind, name: x.name, amount: x.amount, from: x.starts_on, to: x.ends_on, stopAt: x.stop_at, accountId: x.account_id })),
       orders: (O.get(e.id) ?? []).map((x) => ({ id: x.id, kind: x.kind, payee: x.payee, received: x.received_on, amount: x.amount, protect: x.protect, owed: x.owed, fee: x.fee, from: x.starts_on, to: x.ends_on, taken: x.taken, behind: x.behind, guard: x.guard })),
-      absences: (A.get(e.id) ?? []).map((x) => ({ id: x.id, kind: x.kind, start: x.starts_on, end: x.ends_on, entitled: x.entitled, awe: x.awe, fullPay: x.full_pay, weeks: x.weeks, had: x.had, settledTo: x.settled_to, void: x.void })),
+      absences: (A.get(e.id) ?? []).map((x) => ({ id: x.id, kind: x.kind, start: x.starts_on, end: x.ends_on, entitled: x.entitled, awe: x.awe, fullPay: x.full_pay, weeks: x.weeks, had: x.had, linkedTo: x.linked_to, settledTo: x.settled_to, void: x.void })),
       before: b ? { year: b.year, taxable: b.taxable, tax: b.tax, leaving: b.leaving, ni: b.ni } : null,
       past: (S.get(e.id) ?? []).map((s): Past => ({
         year: s.tax_year, pays: s.pay_day, start: s.starts_on, end: s.ends_on, regular: s.kind === 'regular', code: s.tax_code, letter: s.ni_letter, payee: s.workings.account ? `${s.workings.sortCode} ${s.workings.account}` : null, gross: s.gross, taxable: s.taxable, niable: s.niable, tax: s.tax, student: s.student, postgrad: s.postgrad,
@@ -95,7 +95,10 @@ export async function load(c: Ctx, ids: string[], not?: string): Promise<(Person
 
 // Time away ----------------------------------------------------------------------------------------
 
-export interface AbsenceRow { id: string; employee_id: string; kind: Leave; starts_on: Day; ends_on: Day | null; about: Day | null; entitled: boolean; why_not: string | null; awe: number | null; awe_how: string | null; awe_typed: boolean; full_pay: boolean; weeks: number | null; linked_to: string | null; had: number; settled_to: Day | null; void: boolean }
+export interface AbsenceRow { id: string; employee_id: string; kind: Leave; starts_on: Day; ends_on: Day | null; about: Day | null; entitled: boolean; why_not: string | null; awe: number | null; awe_how: string | null; awe_typed: boolean; full_pay: boolean; weeks: number | null; linked_to: string | null; had: number; settled_to: Day | null; ssp1_on: Day | null; void: boolean }
+/** How each reason for having no sick pay begins, which is also how the right box on form SSP1 is found. */
+export const NO_SICK = { baby: 'There is no sick pay in the 39 weeks', years: 'This is one of a series of linked spells', had: 'They have had the most sick pay there is', nothing: 'They were paid nothing in the eight weeks before' } as const;
+const spell = (x: AbsenceRow) => ({ id: x.id, kind: x.kind, start: x.starts_on, end: x.ends_on, linkedTo: x.linked_to, void: x.void });
 type Decision = Pick<AbsenceRow, 'entitled' | 'why_not' | 'awe' | 'awe_how' | 'linked_to' | 'had'>;
 /**
  * Works out whether somebody can have the pay the law sets for time away, and the average earnings it follows from.
@@ -105,17 +108,19 @@ function decide(p: Person, a: AbsenceRow, all: AbsenceRow[], f: Frequency): Deci
   const k = LEAVE[a.kind], no = (why_not: string): Decision => ({ entitled: false, why_not, awe: null, awe_how: null, linked_to: null, had: a.had }), typed = a.awe_typed ? { awe: a.awe, awe_how: a.awe_how } : null;
   if (!k.line) return { entitled: false, why_not: null, awe: null, awe_how: null, linked_to: null, had: 0 };
   const rest = all.filter((x) => x.id !== a.id && !x.void && x.starts_on < a.starts_on), y = YEARS[Math.max(taxYear(a.starts_on), Math.min(...Object.keys(YEARS).map(Number)))] ?? Object.values(YEARS).at(-1)!;
-  const works = p.pay.findLast((x) => x.from <= a.starts_on)?.works ?? p.pay[0]?.works ?? [1, 2, 3, 4, 5], used = (x: AbsenceRow): number => (x.awe === null || !x.entitled ? 0 : statutory({ kind: x.kind, start: x.settled_to ? addDays(x.settled_to, 1) : x.starts_on, awe: x.awe, works, had: x.had, most: x.weeks ?? undefined }, x.starts_on, x.ends_on ?? addDays(a.starts_on, -1)).days);
+  const works = p.pay.findLast((x) => x.from <= a.starts_on)?.works ?? p.pay[0]?.works ?? [1, 2, 3, 4, 5], weeks = (x: AbsenceRow) => weeksFor({ pay: p.pay, left: p.left, absences: all.map(spell) }, spell(x));
+  const used = (x: AbsenceRow): number => { if (x.awe === null || !x.entitled) return 0; const w = isFamily(x.kind) ? weeks(x) : null, first = countsFrom({ start: x.starts_on, settledTo: x.settled_to }, w); return statutory({ kind: x.kind, start: first, awe: x.awe, works, had: x.had, most: x.weeks ?? undefined, counts: w?.counts }, first, w?.to ?? x.ends_on ?? addDays(a.starts_on, -1)).days; };
   // Sickness within eight weeks of an earlier spell carries on from it. So does family leave for the same child.
   const before = rest.filter((x) => x.kind === a.kind && (a.kind === 'sick' ? x.ends_on && daysBetween(x.ends_on, a.starts_on) - 1 <= 56 : x.about === a.about)).sort((x, z) => (x.starts_on < z.starts_on ? 1 : -1))[0];
   const link = before ? { linked_to: before.id, had: before.had + used(before) } : { linked_to: null, had: a.had };
   if (a.kind === 'sick') {
-    const other = rest.find((x) => ['maternity', 'adoption'].includes(x.kind) && x.entitled && (!x.ends_on || x.ends_on >= a.starts_on) && addDays(x.starts_on, 39 * 7) > a.starts_on);
-    if (other) return no(`They are on ${LEAVE[other.kind].name.toLowerCase()} leave, and can't have sick pay while they have ${LEAVE[other.kind].pay!.toLowerCase()}.`);
+    // Maternity pay has the 39 weeks to itself, even for somebody who came back early. Adoption pay gives way to sick pay instead.
+    const baby = rest.find((x) => x.kind === 'maternity' && x.entitled && weeks(x).until! >= a.starts_on);
+    if (baby) return no(`${NO_SICK.baby} that maternity pay runs for, which end on ${showDate(weeks(baby).until)}. Record this as maternity leave with the same date for the baby, and their maternity pay goes on.`);
     let first: AbsenceRow | undefined = before;
     while (first?.linked_to) { const id: string = first.linked_to; first = all.find((x) => x.id === id); }
-    if (first && first.starts_on < addMonths(a.starts_on, -36)) return no('This is one of a series of linked spells of sickness that has gone on for more than three years.');
-    if (link.had >= 28 * works.length) return { ...no('They have had the most sick pay there is, 28 weeks, in this and the spells linked to it. Give them form SSP1.'), linked_to: link.linked_to };
+    if (first && first.starts_on < addMonths(a.starts_on, -36)) return no(`${NO_SICK.years} of sickness that has gone on for more than three years.`);
+    if (link.had >= 28 * works.length) return { ...no(`${NO_SICK.had}, which is 28 weeks in this and the spells linked to it.`), linked_to: link.linked_to };
   } else {
     if (!a.about) return no(`${k.asks} is needed to decide this.`);
     const test = testDay(a.kind, a.about);
@@ -131,6 +136,7 @@ function decide(p: Person, a: AbsenceRow, all: AbsenceRow[], f: Frequency): Deci
     // Nobody has paid them yet, so what they agreed to is what counts.
     : a.kind === 'sick' && here && !known && rate && (rate.basis === 'salary' || rate.hours) ? { awe: Math.floor(((rate.basis === 'salary' ? rate.amount / 52 : rate.amount * rate.hours!)) * 10_000), awe_how: rate.basis === 'salary' ? 'their salary, over 52, because they hadn\'t been paid yet' : 'their usual hours at their hourly rate, because they hadn\'t been paid yet' }
       : { awe: null, awe_how: null });
+  if (a.kind === 'sick' && found.awe === 0) return { ...no(`${NO_SICK.nothing}, and sick pay is a share of that.`), awe: 0, awe_how: found.awe_how };
   if (isFamily(a.kind) && found.awe !== null && found.awe < y.family.lel * 10_000) return { ...no(`They earned ${money(Math.floor(found.awe / 10_000))} a week on average, and it has to be at least ${money(y.family.lel)}.`), awe: found.awe, awe_how: found.awe_how };
   return { entitled: true, why_not: null, ...found, ...link };
 }

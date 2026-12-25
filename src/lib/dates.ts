@@ -16,6 +16,8 @@ export function addMonths(d: Day, n: number): Day {
   return iso(Date.UTC(y, m, Math.min(day, last)));
 }
 export const endOfMonth = (d: Day): Day => addDays(addMonths(startOfMonth(d), 1), -1);
+export const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+/** Sunday is 0. */
 export const weekday = (d: Day): number => new Date(utc(d)).getUTCDay();
 export const monthsBetween = (a: Day, b: Day): number => (+b.slice(0, 4) - +a.slice(0, 4)) * 12 + +b.slice(5, 7) - +a.slice(5, 7);
 /** The same day in the month that holds another date. The last day of a month stays the last day. */

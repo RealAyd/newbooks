@@ -103,6 +103,7 @@ create table absences (
   weeks int check (weeks between 1 and 39),                   -- how many weeks of pay they are taking, when it is fewer than the most
   linked_to uuid, had int not null default 0 check (had >= 0),                    -- days of the same pay already had
   settled_to date,                                            -- paid up to here before payroll came to NewBooks
+  ssp1_on date,                                               -- the day they were given HMRC's form SSP1, when they need it
   void boolean not null default false,                        -- entered by mistake after it had been paid, so the next pay puts it right
   recorded_by uuid references users(id), created_at timestamptz not null default nb_now(),
   unique (org_id, id), foreign key (org_id, employee_id) references employees(org_id, id), foreign key (org_id, linked_to) references absences(org_id, id), check (ends_on >= starts_on)
