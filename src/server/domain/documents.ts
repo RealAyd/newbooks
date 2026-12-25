@@ -34,24 +34,30 @@ export async function pdfText(bytes: Uint8Array): Promise<string> {
   return pages.join('\n\n');
 }
 
-export async function store(ctx: Ctx, file: { name: string; bytes: Uint8Array }, links: { type: string; id: string }[] = []): Promise<{ id: string; text: string; mime: string; duplicate: boolean }> {
-  need(ctx, 'documents.add');
+export interface Opened { name: string; bytes: Uint8Array; mime: string; text: string }
+/** Checks that a file is what it says it is and takes out its text. Needs no database, so it can run before a transaction. */
+export async function openFile(file: { name: string; bytes: Uint8Array }): Promise<Opened> {
   const name = file.name.replace(/[\u0000-\u001f\\/:*?"<>|]+/g, ' ').trim().slice(0, 160) || 'Document';
   const kind = KINDS[name.split('.').pop()!.toLowerCase()];
   if (!kind) throw new UserError('Use a PDF, an image, a Word document, a spreadsheet, a CSV or a text file.');
   if (!file.bytes.length) throw new UserError(`${name} is empty.`);
   if (file.bytes.length > MAX_BYTES) throw new UserError(`${name} is larger than 10 MB.`);
   if (kind.magic && !kind.magic(file.bytes)) throw new UserError(`${name} doesn't look like the kind of file its name says it is.`);
-  const sha = createHash('sha256').update(file.bytes).digest('hex');
+  let text = '';
+  if (kind.mime === 'application/pdf') try { text = await pdfText(file.bytes); } catch { text = ''; }
+  else if (kind.mime.startsWith('text/')) text = new TextDecoder().decode(file.bytes);
+  return { name, bytes: file.bytes, mime: kind.mime, text: text.replace(/\u0000/g, '').slice(0, 200_000) };
+}
+export const shaOf = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex');
+
+export async function store(ctx: Ctx, file: { name: string; bytes: Uint8Array } | Opened, links: { type: string; id: string }[] = []): Promise<{ id: string; text: string; mime: string; duplicate: boolean }> {
+  need(ctx, 'documents.add');
+  const f = 'mime' in file ? file : await openFile(file), sha = shaOf(f.bytes);
   let doc = await maybe<{ id: string; text_content: string; mime: string }>(ctx, 'select id, text_content, mime from documents where org_id = $1 and sha256 = $2 limit 1', [ctx.org.id, sha]);
   const duplicate = !!doc;
   if (!doc) {
-    let text = '';
-    if (kind.mime === 'application/pdf') try { text = await pdfText(file.bytes); } catch { text = ''; }
-    else if (kind.mime.startsWith('text/')) text = new TextDecoder().decode(file.bytes);
-    text = text.replace(/\u0000/g, '').slice(0, 200_000);
-    [doc] = await ctx.db.q('insert into documents (org_id, filename, mime, size, sha256, content, text_content, uploaded_by, on_date) values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning id, text_content, mime', [ctx.org.id, name, kind.mime, file.bytes.length, sha, Buffer.from(file.bytes), text, ctx.userId, ctx.today]);
-    await audit(ctx, 'document', doc!.id, 'stored', `${name} stored`, { sha256: sha });
+    [doc] = await ctx.db.q('insert into documents (org_id, filename, mime, size, sha256, content, text_content, uploaded_by, on_date) values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning id, text_content, mime', [ctx.org.id, f.name, f.mime, f.bytes.length, sha, Buffer.from(f.bytes), f.text, ctx.userId, ctx.today]);
+    await audit(ctx, 'document', doc!.id, 'stored', `${f.name} stored`, { sha256: sha });
   }
   for (const l of links) await ctx.db.q('insert into document_links (org_id, document_id, entity_type, entity_id) values ($1,$2,$3,$4) on conflict do nothing', [ctx.org.id, doc!.id, l.type, l.id]);
   return { id: doc!.id, text: doc!.text_content, mime: doc!.mime, duplicate };
@@ -63,6 +69,7 @@ export const docsFor = (ctx: Ctx, type: string, id: string): Promise<Doc[]> => c
 export interface Found { type: string; id: string; title: string; detail: string; date: string; amount: number | null; href: string }
 /** One search over records and the text inside stored files. */
 export async function search(ctx: Ctx, query: string, limit = 60): Promise<Found[]> {
+  need(ctx, 'documents.view');
   const words = query.trim().toLowerCase().split(/\s+/).filter((w) => w.length > 1).slice(0, 8);
   if (!words.length) return [];
   const like = words.map((w) => `%${w.replace(/[\\%_]/g, (m) => `\\${m}`)}%`);

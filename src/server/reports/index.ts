@@ -4,6 +4,7 @@ import { ACCOUNTS } from './accounts';
 import { TRADING } from './trading';
 import { CONTROL } from './control';
 import { Col, Params, Report, Result, Value } from './types';
+import { sentence } from './say';
 import { lastMonth } from './variance';
 import { isDay, showDate } from '@/lib/dates';
 import { Sheet, xlsx } from '@/lib/xlsx';
@@ -29,6 +30,7 @@ export async function run(ctx: Ctx, id: string, q: Record<string, string | undef
   const p = params(ctx, report, q), result = await report.run(ctx, p);
   // Turning a debit into a credit can leave minus zero, which would print as "-0.00".
   for (const r of result.rows) for (const k in r.cells) if (r.cells[k] === 0) r.cells[k] = 0;
+  result.headline ??= sentence(ctx, report, p, result);
   return { report, params: p, result };
 }
 

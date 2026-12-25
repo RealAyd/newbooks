@@ -75,7 +75,7 @@ export const ACCOUNTS: Report[] = [
   { id: 'account-movement', area: 'Accounts', title: 'Movement on an account', what: 'What moved a balance between two dates, grouped by what it was', needs: ['range', 'account'], allow: 'ledger.view', async run(ctx, p) {
     if (!p.account) throw new UserError('Choose an account.');
     const m = await explainMovement(ctx, p.account, p.from, p.to);
-    return { cols: [col('what', 'What moved it'), col('count', 'Entries', 'count'), col('amount', 'Amount', 'money')], rows: [{ cells: { what: `Balance on ${showDate(addDays(p.from, -1))}`, amount: m.opening }, style: 'sub' }, ...m.rows.map((r): Row => ({ cells: { what: r.what, count: r.count, amount: r.amount }, href: r.count === 1 ? r.links[0]?.href : ledger(m.account.id, p) }))], total: { what: `Balance on ${showDate(p.to)}`, amount: m.closing }, headline: `${m.account.code} ${m.account.name}` };
+    return { cols: [col('what', 'What moved it'), col('count', 'Entries', 'count'), col('amount', 'Amount', 'money')], rows: [{ cells: { what: `Balance on ${showDate(addDays(p.from, -1))}`, amount: m.opening }, style: 'sub' }, ...m.rows.map((r): Row => ({ cells: { what: r.what, count: r.count, amount: r.amount }, href: r.count === 1 ? r.links[0]?.href : ledger(m.account.id, p) }))], total: { what: `Balance on ${showDate(p.to)}`, amount: m.closing }, headline: `${m.account.name} went from ${money(m.opening)} to ${money(m.closing)}${m.closing === m.opening ? '' : `, ${m.closing > m.opening ? 'up' : 'down'} ${money(Math.abs(m.closing - m.opening))}`}` };
   } },
   { id: 'profit-by-month', area: 'Accounts', title: 'Profit by month', what: 'Each month of the year side by side', needs: ['date', 'department'], allow: 'ledger.view', async run(ctx, p) {
     const y = yearOf(ctx, p.at), ps = (await periods(ctx)).filter((x) => x.fy === y.fy && x.start_date <= p.at), rows: Row[] = [];
@@ -102,7 +102,7 @@ export const ACCOUNTS: Report[] = [
       add(r.fs_line === 'equity' ? r.name : r.type === 'asset' ? `${r.name} ${more ? 'went up, so less has been received' : 'came down, so more has been received'}` : `${r.name} ${more ? 'went up, so less has been paid' : 'came down, so more has been paid'}`, v, ledger(r.id, p));
     }
     const closing = opening + sum(cash, (r) => r.amount);
-    return { cols: [col('what', ''), col('amount', 'Amount', 'money')], rows: out, total: { what: `In the bank on ${showDate(p.to)}`, amount: closing }, headline: `Cash went ${closing >= opening ? 'up' : 'down'} by ${money(Math.abs(closing - opening))}` };
+    return { cols: [col('what', ''), col('amount', 'Amount', 'money')], rows: out, total: { what: `In the bank on ${showDate(p.to)}`, amount: closing }, headline: closing === opening ? 'The bank balance did not change' : `Cash went ${closing > opening ? 'up' : 'down'} by ${money(Math.abs(closing - opening))}` };
   } },
   { id: 'control-accounts', area: 'Accounts', title: 'Control accounts', what: 'Whether each ledger total agrees to the detail behind it', needs: ['date'], allow: 'ledger.view', async run(ctx, p) {
     return make(await controlChecks(ctx, p.at), [col('name', 'Account'), col('ledger', 'Ledger', 'money'), col('detail', 'Detail', 'money'), col('difference', 'Difference', 'money')], { href: (r) => r.href, notes: ['Goods received not invoiced is always compared as it stands today.'] });

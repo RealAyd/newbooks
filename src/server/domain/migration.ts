@@ -365,6 +365,7 @@ export async function attachEvidence(ctx: Ctx, id: string, upload: { name: strin
 }
 /** Kept with its original reference, and never mixed into the live ledger. */
 export async function searchArchive(ctx: Ctx, text: string, limit = 200) {
+  need(ctx, 'documents.view');
   const words = text.trim().split(/\s+/).filter(Boolean).slice(0, 6).map((w) => `%${w.replace(/[\\%_]/g, (m) => `\\${m}`)}%`);
   return ctx.db.q<{ id: number; date: Day; reference: string; account: string; party: string | null; description: string; amount: number }>("select * from archive_lines where org_id = $1 and ($2::text[] = '{}' or (reference || ' ' || account || ' ' || coalesce(party,'') || ' ' || description) ilike all($2::text[])) order by date desc, id limit $3", [ctx.org.id, words, limit]);
 }

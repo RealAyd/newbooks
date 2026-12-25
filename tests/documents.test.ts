@@ -1,9 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { fakeClaude, reply, say, withAi } from './claude';
 import { World, invariants, world } from './world';
 import { createRequisition, decideRequisition, recordReceipt } from '@/server/domain/purchasing';
 import { pdfText, search, store } from '@/server/domain/documents';
 import { readByRules, readInvoice } from '@/server/domain/extract';
-import { deliver, receive, sendDraft } from '@/server/domain/mail';
+import { deliver, enterChecked, reading, receive, sendDraft, setAside, upload } from '@/server/domain/mail';
 import { document } from '@/server/domain/papers';
 import { createSale } from '@/server/domain/receivables';
 import { evidencePack, createRequest, answerRequest, closeRequest, auditRequests, sample } from '@/server/domain/auditing';
@@ -19,6 +20,42 @@ export const bill = (o: { ref: string; po?: string; date?: string; qty?: number;
     columns: [{ label: 'Description', w: 245 }, { label: 'Quantity', w: 55, right: true }, { label: 'Unit price', w: 75, right: true }, { label: 'VAT', w: 50, right: true }, { label: 'Net', w: 74, right: true }],
     rows: [['27 inch monitor', String(q), money(u), '20%', money(net)]], totals: [['Net total', money(net)], ['VAT', money(vat)], ['Total due', money(net + vat + (o.wrong ? 100 : 0))]] });
 };
+
+describe('reading an invoice with Claude', () => {
+  let w: World, f: Awaited<ReturnType<typeof fakeClaude>>;
+  const read = { kind: 'invoice', supplierName: 'Northlight Displays Ltd', vatNumber: 'GB 987 6543 21', ref: 'ND-77', date: '2026-10-09', due: null, poNumber: null, creditsRef: null, lines: [{ description: '27 inch monitor', quantity: '2', unitPrice: '185.00', net: '370.00', vatPercent: '20' }], net: '370.00', vat: '74.00', gross: '444.00' };
+  const photo = (n: number) => ({ name: `photo ${n}.png`, bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47, n]) });
+  beforeAll(async () => { w = await world(); f = await fakeClaude(); });
+  afterAll(async () => { await f.stop(); await w.db.close(); });
+
+  it('reads a photo, which layout rules can\'t, and enters it once the arithmetic agrees', async () => {
+    f.script = [say(JSON.stringify(read))];
+    const [r] = await upload(withAi(w.as('assistant')), [photo(1)]);
+    expect(r).toMatchObject({ invoiceId: expect.any(String), said: expect.stringContaining('read and entered as PIN-') });
+    const [b] = f.sent; expect(b).toMatchObject({ model: 'claude-opus-5-6', fallbacks: 'default', output_config: { effort: 'low', format: { type: 'json_schema' } } }); expect(b.messages[0].content[0]).toMatchObject({ type: 'image', source: { type: 'base64', media_type: 'image/png' } });
+    for (const k of ['thread', 'temperature', 'thinking', 'tools']) expect(b).not.toHaveProperty(k);
+    expect((await w.db.q('select extraction from ap_invoices where id = $1', [r.invoiceId]))[0].extraction).toEqual({ readBy: 'claude' });
+  });
+  it('doesn\'t trust a reading whose figures disagree, and never pays to read the same file twice', async () => {
+    f.script = [say(JSON.stringify({ ...read, ref: 'ND-78', gross: '484.00' }))]; f.sent = [];
+    const [r] = await upload(withAi(w.as('assistant')), [photo(2)]); expect(r.invoiceId).toBeNull(); expect(r.said).toContain('do not add up');
+    expect((await reading(withAi(w.as('assistant')), r.documentId!)).problems).toHaveLength(1); await upload(withAi(w.as('assistant')), [photo(2)]); expect(f.sent).toHaveLength(1);
+    const done = await enterChecked(w.as('assistant'), r.documentId!, { supplierId: w.supplier.screens, supplierRef: 'ND-78', invoiceDate: '2026-10-09', departmentId: w.dept('IT'), lines: [{ description: '27 inch monitor', qty: 2, unitPrice: 18_500, taxCode: 'S', accountId: w.acc('7100') }] });
+    expect(done.number).toMatch(/^PIN-/); expect(await w.db.q("select 1 from tasks where kind = 'review_document' and status = 'open'")).toHaveLength(0);
+  });
+  it('falls back to layout rules when Claude\'s reply can\'t be used', async () => {
+    const pdf = { name: 'ND-79.pdf', bytes: bill({ ref: 'ND-79' }) };
+    f.script = [() => reply([{ type: 'text', text: '{"kind":' }], 'schema_enforcement_failed')];
+    const [r] = await upload(withAi(w.as('assistant')), [pdf]);
+    expect((await w.db.q('select reading from documents where id = $1', [r.documentId]))[0].reading.readBy).toBe('rules'); expect(r.said).toContain('read and entered');
+  });
+  it('sets aside a file that isn\'t an invoice, with the reason', async () => {
+    const [r] = await upload(w.as('assistant'), [photo(3)]); expect(r.invoiceId).toBeNull();
+    await expect(setAside(w.as('assistant'), r.documentId!, '')).rejects.toThrow(/Say why/); await setAside(w.as('assistant'), r.documentId!, 'A photo of the shop front');
+    expect(await w.db.q("select 1 from tasks where kind = 'review_document' and status = 'open'")).toHaveLength(0);
+    await expect(upload(w.as('ceo'), [photo(4)])).rejects.toThrow(/role/);
+  });
+});
 
 describe('documents, email and evidence', () => {
   let w: World, po: { id: string; number: string; line: string };

@@ -2,6 +2,7 @@ import { Ctx } from '../context';
 import { one } from '../core';
 import { kindOf, plain } from '../domain/coding';
 import { yearOf } from '../domain/ledger';
+import { Result, Row, col } from './types';
 import { addDays, addMonths, Day, showDate, showMonth, startOfMonth } from '@/lib/dates';
 import { money, qtyText, sum } from '@/lib/money';
 
@@ -128,6 +129,23 @@ export async function explainResult(ctx: Ctx, from: Day, to: Day, departmentId?:
   for (const r of ranked.slice(0, top)) causes.push({ ...(await explainAccount(ctx, r.accountId, from, to, departmentId)), effect: r.sign * r.variance });
   const rest = ranked.slice(top), actual = sum(rows, (r) => r.sign * r.actual), budget = sum(rows, (r) => r.sign * r.budget);
   return { actual, budget, variance: actual - budget, causes, rest: { count: rest.length, effect: sum(rest, (r) => r.sign * r.variance) } };
+}
+
+const COMPARED = 'Reasons compare each supplier or cost with its own average over up to six earlier months. They always add up to the difference.';
+/** Causes and their reasons as rows: each account in bold, with what lies behind it underneath. */
+export function reasonsTable(why: Awaited<ReturnType<typeof explainResult>>, from: Day, to: Day): Result {
+  return {
+    cols: [col('what', 'Account and reason'), col('actual', 'Actual', 'money'), col('budget', 'Budget', 'money'), col('effect', 'Effect on the result', 'money')],
+    rows: why.causes.flatMap((c): Row[] => [
+      { cells: { what: c.account.name, actual: c.actual, budget: c.budget, effect: c.effect }, href: `/ledger/accounts/${c.account.id}?from=${from}&to=${to}`, style: 'sub' },
+      ...c.reasons.map((r) => ({ cells: { what: r.text, effect: c.account.type === 'income' ? r.amount : -r.amount }, href: r.links[0]?.href ?? null })),
+    ]),
+    total: { what: `Total difference${why.rest.count ? `, with ${why.rest.count} other account${why.rest.count === 1 ? '' : 's'}` : ''}`, actual: why.actual, budget: why.budget, effect: why.variance }, notes: [COMPARED],
+  };
+}
+/** The same for a single account. */
+export function accountTable(e: Explained): Result {
+  return { cols: [col('what', 'Reason'), col('amount', 'Effect', 'money')], rows: [{ cells: { what: 'Budget', amount: e.budget }, style: 'sub', href: '/budgets' }, ...e.reasons.map((r): Row => ({ cells: { what: r.text, amount: r.amount }, href: r.links[0]?.href ?? null }))], total: { what: 'Actual', amount: e.actual }, notes: [COMPARED] };
 }
 
 export interface Movement { account: { id: string; code: string; name: string; type: string }; from: Day; to: Day; opening: number; closing: number; rows: { what: string; amount: number; count: number; links: Link[] }[] }

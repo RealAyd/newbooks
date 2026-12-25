@@ -45,7 +45,7 @@ export async function createRequest(ctx: Ctx, r: { title: string; detail?: strin
 export function summary(t: Trail): string {
   const rows = t.slips.filter((s) => s.entity).map((s) => `${s.title}${s.number ? ` ${s.number}` : ''}, ${showDate(s.date)}${s.amount !== null ? `, ${money(s.amount)}` : ''}${s.who ? `, ${s.who}` : ''}`);
   const gaps = t.evidence.filter((e) => !e.ok);
-  return `${t.title}, ${t.party}\n\n${rows.join('\n')}\n\n${gaps.length ? `Not yet available: ${gaps.map((g) => `${g.what.charAt(0).toLowerCase()}${g.what.slice(1)} (${g.detail})`).join('; ')}.` : 'Every document and approval is present.'}`;
+  return `${t.title}, ${t.party}\n\n${rows.join('\n')}\n\n${gaps.length ? `Checks that don't pass yet:\n${gaps.map((g) => `${g.what}: ${g.detail}`).join('\n')}` : 'Every document and approval is present.'}`;
 }
 export async function answerRequest(ctx: Ctx, id: string, response: string): Promise<void> {
   need(ctx, 'audit.answer');

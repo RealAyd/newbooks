@@ -11,7 +11,7 @@ import { outlook, scenarios } from '../domain/scenarios';
 import { capital, resultWords, statements } from './accounts';
 import { priceChanges } from './trading';
 import { Result, Row, col, make } from './types';
-import { explainResult, lastMonth } from './variance';
+import { explainResult, lastMonth, reasonsTable } from './variance';
 import { addDays, daysBetween, showDate, showDay, showMon } from '@/lib/dates';
 import { money, sum } from '@/lib/money';
 
@@ -102,16 +102,8 @@ export async function pack(ctx: Ctx, periodId?: string): Promise<Pack> {
     id: 'reasons', title: 'Why the result differs from budget', headline: why.causes.length ? `${capital(list(why.causes.slice(0, 2).map((c) => c.account.name.replace(/^([A-Z])(?![A-Z])/, (l) => l.toLowerCase()))))} explain most of the difference` : 'Nothing differed from budget',
     points: why.causes.slice(0, 4).flatMap((c): Point[] => { const r = c.reasons.find((x) => x.links.length) ?? c.reasons[0]; return r ? [{ lead: c.account.name, text: `${r.text}.`, href: r.links[0]?.href ?? `/ledger/accounts/${c.account.id}?${range}`, tone: c.effect < 0 ? 'bad' : 'good' }] : []; }),
     chart: why.causes.length ? { kind: 'bars', title: `Effect on the result, ${period.name}`, signed: true, labels: [...why.causes.map((c) => c.account.name), ...(why.rest.effect ? [`${why.rest.count} other accounts`] : [])], series: [{ name: 'Effect on the result', values: [...why.causes.map((c) => c.effect), ...(why.rest.effect ? [why.rest.effect] : [])] }] } : undefined,
-    table: {
-      cols: [col('what', 'Account and reason'), col('actual', 'Actual', 'money'), col('budget', 'Budget', 'money'), col('effect', 'Effect on the result', 'money')],
-      rows: why.causes.flatMap((c): Row[] => [
-        { cells: { what: c.account.name, actual: c.actual, budget: c.budget, effect: c.effect }, href: `/ledger/accounts/${c.account.id}?${range}`, style: 'sub' },
-        ...c.reasons.map((r) => ({ cells: { what: r.text, effect: c.account.type === 'income' ? r.amount : -r.amount }, href: r.links[0]?.href ?? null })),
-      ]),
-      total: { what: `Total difference${why.rest.count ? `, with ${why.rest.count} other accounts` : ''}`, actual: why.actual, budget: why.budget, effect: why.variance },
-      notes: ['Reasons compare each supplier or cost with its own average over up to six earlier months. They always add up to the difference.'],
-    },
-    more: { label: 'Spending against budget by account', href: `/reports/budget-variance?${range}` }, sources: ['Transactions on each account, compared with earlier months'],
+    table: reasonsTable(why, from, to),
+    more: { label: 'Why the result differs from budget', href: `/reports/result-variance?${range}` }, sources: ['Transactions on each account, compared with earlier months'],
   });
 
   const net = bs.netAssets - opened.netAssets;

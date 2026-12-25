@@ -501,6 +501,8 @@ create index messages_entity on messages (org_id, entity_type, entity_id);
 create table documents (
   id uuid primary key default gen_random_uuid(), org_id uuid not null references organisations(id),
   filename text not null, mime text not null, size int not null, sha256 text not null, content bytea not null, text_content text not null default '',
+  -- What was read from an invoice, before any checks. Kept so that a document is never read twice.
+  reading jsonb,
   uploaded_by uuid references users(id), uploaded_at timestamptz not null default nb_now(), on_date date not null,
   unique (org_id, id)
 );

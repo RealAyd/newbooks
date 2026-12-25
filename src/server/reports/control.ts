@@ -1,4 +1,4 @@
-import { ROLES } from '../context';
+import { ROLES, UserError } from '../context';
 import { EFFORT } from '../core';
 import { byAccount } from '../domain/budgets';
 import { contracts, noticeBy, unusedCost, worthReviewing } from '../domain/contracts';
@@ -7,7 +7,8 @@ import { outlook } from '../domain/scenarios';
 import { ctEstimate, nextVatPeriod, vatReturn } from '../domain/tax';
 import { lineLabel, yearOf } from '../domain/ledger';
 import { Report, Row, col, make } from './types';
-import { explainSpending } from './variance';
+import { capital, resultWords } from './accounts';
+import { accountTable, explainAccount, explainResult, explainSpending, reasonsTable } from './variance';
 import { addMonths, daysBetween, showDate } from '@/lib/dates';
 import { money, sum } from '@/lib/money';
 
@@ -25,7 +26,16 @@ export const CONTROL: Report[] = [
       for (const r of a.reasons) rows.push({ cells: { what: r.text, diff: r.amount }, href: r.links[0]?.href });
     }
     if (s.rest.count) rows.push({ cells: { what: `${s.rest.count} other accounts`, diff: s.rest.variance }, style: 'sub' });
-    return { cols: [col('what', 'Account and reason'), col('budget', 'Budget', 'money'), col('actual', 'Actual', 'money'), col('diff', 'Over, or under if negative', 'money')], rows, total: { what: 'Total spending', budget: s.budget, actual: s.actual, diff: s.variance }, headline: `Spending was ${money(Math.abs(s.variance))} ${s.variance > 0 ? 'over' : 'under'} budget in ${s.label}`, notes: ['Reasons compare each supplier or cost with its own average over up to six earlier months. They always add up to the difference.'] };
+    return { cols: [col('what', 'Account and reason'), col('budget', 'Budget', 'money'), col('actual', 'Actual', 'money'), col('diff', 'Over, or under if negative', 'money')], rows, total: { what: 'Total spending', budget: s.budget, actual: s.actual, diff: s.variance }, headline: s.variance ? `Spending was ${money(Math.abs(s.variance))} ${s.variance > 0 ? 'over' : 'under'} budget in ${s.label}` : `Spending was in line with budget in ${s.label}`, notes: ['Reasons compare each supplier or cost with its own average over up to six earlier months. They always add up to the difference.'] };
+  } },
+  { id: 'result-variance', area: 'Budgets', title: 'Why the result differs from budget', what: 'Income and costs together, ranked by what each did to the result', needs: ['range', 'department'], allow: 'budget.view', module: 'budgeting', async run(ctx, p) {
+    const why = await explainResult(ctx, p.from, p.to, p.department, 8), v = why.variance;
+    return { ...reasonsTable(why, p.from, p.to), headline: `${capital(resultWords(ctx, why.actual))}, ${v ? `${money(Math.abs(v))} ${v > 0 ? 'better' : 'worse'} than budget` : 'in line with budget'}` };
+  } },
+  { id: 'account-variance', area: 'Budgets', title: 'Why one account differs from budget', what: 'From the budget to the actual figure, one reason at a time', needs: ['range', 'account', 'department'], allow: 'budget.view', module: 'budgeting', async run(ctx, p) {
+    if (!p.account) throw new UserError('Choose an account.');
+    const e = await explainAccount(ctx, p.account, p.from, p.to, p.department), v = e.variance;
+    return { ...accountTable(e), headline: `${e.account.name}${e.department ? ` in ${e.department}` : ''} came to ${money(e.actual)}, ${v ? `${money(Math.abs(v))} ${v > 0 ? 'over' : 'under'} its budget of ${money(e.budget)}` : 'the same as its budget'}` };
   } },
   { id: 'budget-transfers', area: 'Budgets', title: 'Budget transfers', what: 'Money moved between budgets, who asked and who decided', needs: ['range'], allow: 'budget.view', module: 'budgeting', async run(ctx, p) {
     const rows = await ctx.db.q<any>("select t.number, t.date, t.amount, t.reason, t.status, fa.name || ', ' || fd.name as source, ta.name || ', ' || td.name as target, r.name as asked, x.name as decided from budget_transfers t join accounts fa on fa.id = t.from_account_id join departments fd on fd.id = t.from_department_id join accounts ta on ta.id = t.to_account_id join departments td on td.id = t.to_department_id join users r on r.id = t.requested_by left join users x on x.id = t.decided_by where t.org_id = $1 and t.date between $2 and $3 order by t.date desc", [ctx.org.id, p.from, p.to]);
@@ -67,7 +77,7 @@ export const CONTROL: Report[] = [
 
   { id: 'vat-return', area: 'Tax', title: 'VAT return', what: 'The nine boxes for the next return, before it is finalised', needs: [], allow: 'tax.view', module: 'tax', async run(ctx) {
     const v = await nextVatPeriod(ctx), r = await vatReturn(ctx, v.start, v.end);
-    return { cols: [col('box', 'Box'), col('what', ''), col('amount', 'Amount', 'money')], rows: VAT_BOXES.map((w, i) => ({ cells: { box: String(i + 1), what: w, amount: (r as any)[`box${i + 1}`] ?? 0 }, style: i === 4 ? 'total' : undefined, href: i === 0 || i === 3 || i > 4 ? `/reports/vat-transactions?from=${v.start}&to=${v.end}` : null })), headline: `${showDate(v.start)} to ${showDate(v.end)}, due by ${showDate(r.due)}`, notes: [...r.warnings, 'NewBooks works the return out but does not send it to HMRC.'] };
+    return { cols: [col('box', 'Box'), col('what', ''), col('amount', 'Amount', 'money')], rows: VAT_BOXES.map((w, i) => ({ cells: { box: String(i + 1), what: w, amount: (r as any)[`box${i + 1}`] ?? 0 }, style: i === 4 ? 'total' : undefined, href: i === 0 || i === 3 || i > 4 ? `/reports/vat-transactions?from=${v.start}&to=${v.end}` : null })), headline: `${r.box5 ? `${money(Math.abs(r.box5))} to ${r.box5 > 0 ? 'pay' : 'reclaim'}` : 'Nothing to pay'} for ${showDate(v.start)} to ${showDate(v.end)}${v.end >= ctx.today ? ' so far' : ''}, due by ${showDate(r.due)}`, notes: [...r.warnings, 'NewBooks works the return out but does not send it to HMRC.'] };
   } },
   { id: 'vat-transactions', area: 'Tax', title: 'VAT transactions', what: 'Every document behind a VAT return', needs: ['range'], allow: 'tax.view', module: 'tax', usual: nextVatPeriod, async run(ctx, p) {
     const r = await vatReturn(ctx, p.from, p.to);

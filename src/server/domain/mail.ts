@@ -1,8 +1,8 @@
 import { Ctx, UserError, asSystem, inTx, need } from '../context';
 import { audit, finishTasks, maybe, one, raiseTask } from '../core';
-import { answerEnquiry, captureInvoice } from './payables';
-import { readInvoice, Reading } from './extract';
-import { store } from './documents';
+import { InvoiceIn, answerEnquiry, captureInvoice } from './payables';
+import { Reading, Transcript, check, transcribe } from './extract';
+import { Opened, openFile, shaOf, store } from './documents';
 import { attachmentFor } from './papers';
 import { addDays } from '@/lib/dates';
 
@@ -22,26 +22,80 @@ async function sender(ctx: Ctx, table: 'suppliers' | 'customers', address: strin
 export interface Incoming { from: string; to?: string; subject: string; body: string; attachments: { name: string; bytes: Uint8Array }[] }
 export interface Outcome { messageId: string; outcome: string; invoices: string[]; replyId: string | null }
 
+type Ready = { name: string; file: Opened; read: Transcript } | { name: string; problem: string };
+/** Opens and reads files before any transaction starts, a few at a time, so a slow document never holds up other work. */
+async function readAhead(ctx: Ctx, files: { name: string; bytes: Uint8Array }[]): Promise<Ready[]> {
+  const out: Ready[] = [];
+  for (let i = 0; i < files.length; i += 4) out.push(...(await Promise.all(files.slice(i, i + 4).map(async (f): Promise<Ready> => {
+    try {
+      const file = await openFile(f), before = await maybe<{ reading: Transcript }>(ctx, 'select reading from documents where org_id = $1 and sha256 = $2 and reading is not null limit 1', [ctx.org.id, shaOf(file.bytes)]);
+      return { name: file.name, file, read: before?.reading ?? (await transcribe(ctx, file)) };
+    } catch (e) { if (e instanceof UserError) return { name: f.name, problem: e.message }; throw e; }
+  }))));
+  return out;
+}
+/** Stores one file, checks what was read against the records, and enters it if everything agrees. */
+async function enterFile(ctx: Ctx, r: Ready, source: 'email' | 'upload', links: { type: string; id: string }[], supplierId: string | null): Promise<{ documentId: string; invoiceId: string | null; said: string }> {
+  if ('problem' in r) throw new UserError(r.problem);
+  const doc = await store(ctx, r.file, links);
+  await ctx.db.q('update documents set reading = $2 where id = $1 and reading is null', [doc.id, JSON.stringify(r.read)]);
+  return { documentId: doc.id, ...(await enterReading(ctx, await check(ctx, r.read.raw, doc.text, r.read.readBy, supplierId), doc.id, source)) };
+}
+
+/** Files that someone in finance adds by hand. Each one stands alone, so one that can't be read never loses the others. */
+export async function upload(ctx: Ctx, files: { name: string; bytes: Uint8Array }[]): Promise<{ name: string; documentId: string | null; invoiceId: string | null; said: string }[]> {
+  need(ctx, 'ap.process');
+  if (!files.length) throw new UserError('Choose at least one file.');
+  if (files.length > 20) throw new UserError('Add up to 20 files at a time.');
+  const out: { name: string; documentId: string | null; invoiceId: string | null; said: string }[] = [];
+  for (const r of await readAhead(ctx, files)) try { out.push({ name: r.name, ...(await inTx(ctx, (c) => enterFile(c, r, 'upload', [], null))) }); } catch (e) { if (!(e instanceof UserError)) throw e; out.push({ name: r.name, documentId: null, invoiceId: null, said: e.message }); }
+  return out;
+}
+/** What was read from a stored document, checked again now. A supplier added since then will be recognised. */
+export async function reading(ctx: Ctx, documentId: string): Promise<Reading> {
+  need(ctx, 'ap.view');
+  const d = await one<{ content: Buffer; mime: string; text: string; reading: Transcript | null }>(ctx, 'select content, mime, text_content as text, reading from documents where org_id = $1 and id = $2', [ctx.org.id, documentId], 'That document no longer exists.');
+  let t = d.reading;
+  if (!t) { t = await transcribe(ctx, { bytes: d.content, mime: d.mime, text: d.text }); await ctx.db.q('update documents set reading = $2 where id = $1', [documentId, JSON.stringify(t)]); }
+  return check(ctx, t.raw, d.text, t.readBy, null);
+}
+/** Enters an invoice that a person has checked against the document, and closes the task that asked for it. */
+export async function enterChecked(ctx: Ctx, documentId: string, i: Omit<InvoiceIn, 'documentId' | 'source'>): Promise<{ id: string; number: string; status: string }> {
+  return inTx(ctx, async (c) => {
+    const r = await captureInvoice(c, { ...i, source: 'upload', documentId });
+    await finishTasks(c, 'review_document', documentId);
+    return r;
+  });
+}
+/** For a file that turned out not to be an invoice. It stays on record, with the reason. */
+export async function setAside(ctx: Ctx, documentId: string, why: string): Promise<void> {
+  need(ctx, 'ap.process');
+  if (why.trim().length < 3) throw new UserError('Say why this document doesn\'t need entering.');
+  await inTx(ctx, async (c) => {
+    const d = await one<{ filename: string }>(c, 'select filename from documents where org_id = $1 and id = $2', [c.org.id, documentId], 'That document no longer exists.');
+    await finishTasks(c, 'review_document', documentId, 'cancelled');
+    await audit(c, 'document', documentId, 'set aside', `${d.filename} set aside without entering it: ${why.trim()}`);
+  });
+}
+
 /** Everything that arrives by email comes through here: invoices are read and entered, questions get a prepared reply. */
 export async function receive(ctx: Ctx, m: Incoming): Promise<Outcome> {
   const sys = asSystem(ctx);
   const from = addressOf(m.from);
   if (!from) throw new UserError('The message has no sender address.');
   if (m.attachments.length > 20) throw new UserError('That message has too many attachments.');
+  const files = await readAhead(sys, m.attachments);
   return inTx(sys, async (c) => {
     const s = await sender(c, 'suppliers', from), k = s ? null : await sender(c, 'customers', from);
     const [row] = await c.db.q("insert into messages (org_id, direction, kind, from_addr, to_addr, subject, body, status, supplier_id, customer_id, prepared_by, on_date) values ($1,'in',$2,$3,$4,$5,$6,'received',$7,$8,'sender',$9) returning id",
       [c.org.id, m.attachments.length ? 'documents' : s ? 'enquiry' : k ? 'customer' : 'other', from, m.to ? addressOf(m.to) : null, m.subject.slice(0, 300) || 'No subject', m.body.slice(0, 50_000), s?.id ?? null, k?.id ?? null, c.today]);
     await audit(c, 'message', row.id, 'received', `Message from ${s?.name ?? k?.name ?? from}: ${m.subject}`);
     const said: string[] = [], invoices: string[] = [];
-    for (const a of m.attachments) {
+    for (const a of files) {
       try {
         // Each attachment stands alone, so one that can't be read never loses the others.
         await c.db.tx(async (d) => {
-          const cc = { ...c, db: d };
-          const doc = await store(cc, a, [{ type: 'message', id: row.id }]);
-          const r = await readInvoice(cc, { bytes: a.bytes, mime: doc.mime, text: doc.text }, { supplierId: s?.id });
-          const res = await enterReading(cc, r, doc.id, 'email');
+          const res = await enterFile({ ...c, db: d }, a, 'email', [{ type: 'message', id: row.id }], s?.id ?? null);
           if (res.invoiceId) invoices.push(res.invoiceId);
           said.push(`${a.name}: ${res.said}`);
         });
