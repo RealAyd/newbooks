@@ -14,7 +14,7 @@ import { people } from '@/server/domain/employees';
 import { type Frequency, taxYear, taxYearEnd, taxYearName } from '@/server/payroll/calendar';
 import { YEARS } from '@/server/payroll/years';
 import { Query, query, screen } from '@/server/session';
-import { addMonths, showDate } from '@/lib/dates';
+import { addMonths, showDate, type Day } from '@/lib/dates';
 import { money } from '@/lib/money';
 import { listed, upper } from '@/lib/words';
 
@@ -40,10 +40,12 @@ function SetUp({ done, next }: { done: [string, string, boolean, string, string]
 }
 async function ExtraPay({ c, live }: { c: Ctx; live: ScheduleRow[] }) {
   const staff = await c.db.q<{ id: string; name: string; what: string; schedule_id: string }>("select id, first_names || ' ' || last_name as name, concat_ws(', ', number, nullif(job, ''), case when left_on < $2 then 'has left' end) as what, schedule_id from employees where org_id = $1 and started_on <= $2 and (left_on is null or left_on >= $3) order by left_on < $2 nulls first, lower(last_name), lower(first_names), number", [c.org.id, c.today, addMonths(c.today, -15)]);
+  // Tax is worked out on the year so far, so pay can't go before a pay day that has already been approved.
+  const [{ last }] = await c.db.q<{ last: Day | null }>("select max(pay_day) as last from pay_runs where org_id = $1 and status in ('approved','paid')", [c.org.id]), first = last && last > c.today ? last : c.today;
   const on = live.filter((s) => staff.some((p) => p.schedule_id === s.id)), pick = (s: ScheduleRow) => <Who name="person" label="Who is being paid" list={staff.filter((p) => p.schedule_id === s.id)} />;
   if (!on.length) return null;
   return <Open label="Pay somebody outside the usual days"><Form act={extra}><p className="sub">For a bonus that can&apos;t wait, a mistake to put right, or pay owed to somebody who has left. You say what each person gets, and NewBooks works out the tax.</p>
-    <Field label="Day they will be paid"><input type="date" name="day" defaultValue={c.today} min={addMonths(c.today, -1)} required /></Field>
+    <Field label="Day they will be paid"><input type="date" name="day" defaultValue={first} min={addMonths(c.today, -1)} required /></Field>
     {on.length === 1 ? <><input type="hidden" name="schedule" value={on[0].id} />{pick(on[0])}</> : <Choose name="schedule" label="When they are usually paid" none="Choose" list={on.map((s) => ({ id: s.id, label: s.name }))}>{on.map((s) => <When key={s.id} is={s.id}>{pick(s)}</When>)}</Choose>}
     <div className="buttons"><Send>Start this pay run</Send></div></Form></Open>;
 }

@@ -67,8 +67,9 @@ export interface Workings {
 async function save(c: Ctx, r: Run, w: Worked): Promise<void> {
   const people = new Map((await c.db.q<{ id: string; by: string; key: string }>('select s.employee_id as id, l.by_hand as by, l.key from payslip_lines l join payslips s on s.id = l.payslip_id where l.org_id = $1 and s.run_id = $2 and l.by_hand is not null', [c.org.id, r.id])).map((x) => [`${x.id} ${x.key}`, x.by]));
   for (const t of ['payslip_orders', 'payslip_lines']) await c.db.q(`delete from ${t} where org_id = $1 and payslip_id in (select id from payslips where org_id = $1 and run_id = $2)`, [c.org.id, r.id]);
-  await c.db.q('delete from payslips where org_id = $1 and run_id = $2', [c.org.id, r.id]);
-  const slips = w.made.map((m) => ({ ...m, id: randomUUID() }));
+  // Whoever has a payslip open is still looking at the same one afterwards.
+  const had = new Map((await c.db.q<{ id: string; who: string }>('delete from payslips where org_id = $1 and run_id = $2 returning id, employee_id as who', [c.org.id, r.id])).map((x) => [x.who, x.id]));
+  const slips = w.made.map((m) => ({ ...m, id: had.get(m.p.id) ?? randomUUID() }));
   await insertAll(c, 'payslips', SLIP_COLS, slips.map(({ id, p, b }) => ({
     id, run_id: r.id, ...figures({ p, b }), flags: b.flags,
     workings: { tax: { due: b.slip.tax.due, free: b.slip.tax.free, taxable: b.slip.tax.taxable, bands: b.slip.tax.bands, cumulative: b.slip.tax.cumulative, limited: b.slip.tax.limited }, before: { taxable: b.in.before.taxable, tax: b.in.before.tax }, number: b.after ? 1 : taxPeriod(b.in.pays, b.in.frequency).told, limits: b.slip.limits, director: b.in.director ? { weeks: b.in.director.weeks, way: b.in.director.way } : null, standing: b.standing, scheme: b.in.scheme, attachable: b.slip.attachable, sortCode: p.row.sort_code, account: p.row.account_number, accountName: p.row.account_name, refund: !!b.in.refund, who: { name: p.name, lines: linesOf(p.row.address, p.row.postcode, p.row.country), nino: p.nino },
@@ -323,7 +324,7 @@ export async function sendBack(ctx: Ctx, runId: string, why: string): Promise<vo
     await refresh(c, r.id);
     await finishTasks(c, 'approve_pay', r.id, 'cancelled');
     await audit(c, 'pay_run', r.id, own ? 'withdrawn' : 'rejected', own ? `${r.number} taken back by the person who sent it` : `${r.number} sent back: ${why.trim()}`);
-    if (!own) await turnedDown(c, { entity: 'pay_run', entityId: r.id, title: `${r.number} was sent back: ${money(t.net)} to ${people(t.people)}`, why, to: r.submitted_by });
+    if (!own) await turnedDown(c, { entity: 'pay_run', entityId: r.id, title: `Pay for ${runName(r, r.schedule)} was sent back: ${money(t.net)} to ${people(t.people)}`, why, to: r.submitted_by });
     else await raiseTask(asSystem(c), { kind: 'check_pay', title: `Check pay for ${runName(r, r.schedule)}`, detail: `${r.number} was taken back so that it could be changed.`, entity: 'pay_run', entityId: r.id, assignee: c.userId, role: 'management_accountant', due: sooner(addDays(r.bank_day, -3), c.today) });
   });
 }

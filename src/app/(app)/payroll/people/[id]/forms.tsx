@@ -27,7 +27,7 @@ export async function FormsView({ c, p, us, run }: { c: Ctx; p: Whole; us: Emplo
       {!logo && !p.died && <Note><p>HMRC wants its logo on all three parts of a P45, and gives it out on request. It hasn&apos;t been added here, so the P45 leaves its place empty. The README says how to add it.</p></Note>}
     </Sect>}
     {letter && !left && <Sect title="Letter about the pension" lead="The law says that everybody has to be told in writing how the pension affects them, within six weeks.">
-      {letter.why ? <p>{letter.why}</p> : <><p>{told ? `They were written to on ${showDate(told)}.` : 'They haven\'t been written to yet.'}</p>
+      {letter.why ? <p>{letter.why}</p> : <><p>{told ? `They were written to on ${showDate(told)}.` : p.paidFrom > p.started ? 'They were already working here when their pay came to NewBooks, so it hasn\'t written to them. Send this if you aren\'t sure that they were told before.' : 'They haven\'t been written to yet.'}</p>
         <div className="buttons below"><Get href={`/api/papers/pension-letter/${p.id}`}>{told ? 'Look at the letter as it would be today' : 'Look at the letter'}</Get>
           {run && letter.email && <Form act={pensionLetter} className="plain-form"><input type="hidden" name="id" value={p.id} /><input type="hidden" name="do" value="email" /><Send kind={told ? 'plain' : 'main'}>{told ? 'Email it again' : `Email it to ${letter.email}`}</Send></Form>}
           {run && !told && <Open label="I have given it to them"><Form act={pensionLetter}><input type="hidden" name="id" value={p.id} /><Field label="Day they had it"><input type="date" name="on" defaultValue={c.today} required /></Field><div className="buttons"><Send>Record it</Send></div></Form></Open>}</div></>}

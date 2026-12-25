@@ -45,7 +45,10 @@ describe('a month of pay', () => {
   });
   it('pays overtime at so many times the usual rate, and takes it off again', async () => {
     const extra = async () => w.db.q("select l.name, l.quantity, l.rate, l.amount from payslip_lines l join payslips s on s.id = l.payslip_id where s.run_id = $1 and s.employee_id = $2 and l.kind = 'overtime'", [april, ben]);
+    const slips = () => w.db.q("select employee_id, id from payslips where run_id = $1 order by employee_id", [april]), was = await slips();
     await typeHours(w.as('accountant'), april, [{ employeeId: ben, hours: 120, overtime: 4 }]);
+    // Whoever has a payslip open is still looking at the same one after it has been worked out again.
+    expect(await slips()).toEqual(was);
     expect(await extra()).toEqual([{ name: 'Overtime', quantity: 4, rate: 2_025, amount: 8_100 }]);
     expect(await slip(april, ben)).toMatchObject({ gross: 170_100, hours: 124 });
     await typeHours(w.as('accountant'), april, [{ employeeId: ben, hours: 120, overtime: 2.5 }], 2);
@@ -71,7 +74,7 @@ describe('a month of pay', () => {
     await sendBack(w.as('director'), april, 'Ben worked 121 hours');
     expect((await run(april)).status).toBe('draft');
     expect((await slip(april, ben)).hours).toBe(120);
-    expect((await tasks('turned_down')).map((t) => t.title)).toEqual(['PYR-00001 was sent back: £5,647.32 to 3 people']);
+    expect((await tasks('turned_down')).map((t) => t.title)).toEqual(['Pay for April 2026 was sent back: £5,647.32 to 3 people']);
     await typeHours(w.as('accountant'), april, [{ employeeId: ben, hours: 120 }]);
   });
   it('notices when somebody\'s record changed after it was checked', async () => {
