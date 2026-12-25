@@ -43,11 +43,12 @@ export async function openPglite(dir?: string): Promise<Db> {
   };
 }
 
-export async function openPostgres(url: string): Promise<Db> {
+/** `idle` is how many milliseconds a connection may wait for its next question before it is closed. */
+export async function openPostgres(url: string, idle = 10_000): Promise<Db> {
   const { default: pg } = await import('pg');
   const types = { getTypeParser: (oid: number, format?: any) => ({ [INT8]: num, [NUMERIC]: num, [DATE]: text, [TIMESTAMP]: instant, [TIMESTAMPTZ]: instant } as any)[oid] ?? pg.types.getTypeParser(oid, format) };
   const pool = new pg.Pool({
-    connectionString: url, max: Number(process.env.DATABASE_POOL_MAX ?? 10), types: types as any,
+    connectionString: url, max: Number(process.env.DATABASE_POOL_MAX ?? 10), idleTimeoutMillis: idle, types: types as any,
     // Compiling each query first is meant for ones that run for many seconds. Here it takes longer than the query does.
     onConnect: async (c: { query: (s: string) => Promise<unknown> }) => { await c.query('set jit = off'); },
   } as import('pg').PoolConfig);

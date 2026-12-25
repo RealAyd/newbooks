@@ -30,10 +30,11 @@ async function make(): Promise<Db> {
   const server = process.env.TEST_POSTGRES;
   if (!server) { const d = await openPglite(); await migrate(d); return d; }
   const name = `nb_test_${randomBytes(6).toString('hex')}`;
-  const admin = await openPostgres(server);
+  // A file can open dozens of databases, and a server takes about a hundred connections. Ones that aren't in use are closed at once.
+  const admin = await openPostgres(server, 100);
   await admin.exec(`create database ${name}`);
   const url = new URL(server); url.pathname = `/${name}`;
-  const d = await openPostgres(url.toString());
+  const d = await openPostgres(url.toString(), 100);
   await migrate(d);
   return { ...d, close: async () => { await d.close(); await admin.exec(`drop database ${name}`); await admin.close(); } };
 }

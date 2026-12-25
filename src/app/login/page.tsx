@@ -28,7 +28,9 @@ export default async function Login({ searchParams }: { searchParams: Query }) {
   if (await signedIn()) redirect('/');
   const people = await demoPeople(await db()), first = people[0]?.org, here = people.filter((p) => p.org === first);
   // One person for each role, the busiest first, and everybody else a click away.
-  const main = ORDER.flatMap((r) => here.filter((p) => p.role === r).slice(0, 1)), rest = [...here.filter((p) => !main.includes(p)), ...people.filter((p) => p.org !== first && p.orgs < 2)];
+  const main = ORDER.flatMap((r) => here.filter((p) => p.role === r).slice(0, 1)), listed = new Set(here.map((p) => p.id));
+  // Somebody with more than one organisation is listed once, at the first of them, which is where they are signed in.
+  const rest = [...here.filter((p) => !main.includes(p)), ...people.filter((p) => !listed.has(p.id) && listed.add(p.id))];
   const person = (p: (typeof people)[number], elsewhere = false) => <li key={`${p.id}${p.org}`}><button name="person" value={p.id} type="submit"><b>{p.name}</b><span>{ROLES[p.role as Role]}{p.role === 'budget_holder' ? `, ${p.department}` : p.role === 'supplier' ? `, ${p.supplier}` : ''}</span><small>{elsewhere ? p.org : SEES[p.role as Role]}</small></button></li>;
   return <main id="main" className="door">
     <title>Sign in, NewBooks</title>

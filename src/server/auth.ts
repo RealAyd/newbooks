@@ -94,10 +94,10 @@ export async function switchOrg(db: Db, token: string, userId: string, orgId: st
 /** Demonstration sign-in exists only while the demonstration data is in use. */
 export const demoOn = (): boolean => process.env.NEWBOOKS_DEMO === 'on' || (!process.env.DATABASE_URL && process.env.NEWBOOKS_DEMO !== 'off');
 
-export interface DemoPerson { id: string; name: string; role: string; org: string; department: string | null; supplier: string | null; orgs: number; work: number }
+export interface DemoPerson { id: string; name: string; role: string; org: string; department: string | null; supplier: string | null; work: number }
 /** Only people whose every organisation is part of the demonstration. Nobody real can be signed in as this way. */
 const DEMO = "from users u join memberships m on m.user_id = u.id and m.active join organisations o on o.id = m.org_id where not exists (select 1 from memberships x join organisations y on y.id = x.org_id where x.user_id = u.id and coalesce((y.settings->>'demo')::boolean, false) = false)";
-export const demoPeople = async (db: Db): Promise<DemoPerson[]> => (demoOn() ? db.q<DemoPerson>(`select u.id, u.name, m.role, o.name as org, (select name from departments d where d.id = m.department_id) as department, (select name from suppliers s where s.id = m.supplier_id) as supplier, (select count(*) from memberships z where z.user_id = u.id) as orgs, (select count(*) from tasks t where t.org_id = o.id and t.assignee_id = u.id and t.status = 'open') as work ${DEMO} order by o.created_at, work desc, u.name, u.email`) : []);
+export const demoPeople = async (db: Db): Promise<DemoPerson[]> => (demoOn() ? db.q<DemoPerson>(`select u.id, u.name, m.role, o.name as org, (select name from departments d where d.id = m.department_id) as department, (select name from suppliers s where s.id = m.supplier_id) as supplier, (select count(*) from tasks t where t.org_id = o.id and t.assignee_id = u.id and t.status = 'open') as work ${DEMO} order by o.created_at, work desc, u.name, u.email`) : []);
 export async function demoSession(db: Db, userId: string): Promise<string> {
   const ok = demoOn() && (await db.q(`select 1 ${DEMO} and u.id = $1 limit 1`, [userId])).length > 0;
   if (!ok) throw new UserError('That demonstration person isn\'t available.');
