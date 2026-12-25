@@ -36,6 +36,7 @@ export function fyStart(fy: number, startMonth: number): Day {
   const y = startMonth === 1 ? fy : fy - 1;
   return `${y}-${String(startMonth).padStart(2, '0')}-01`;
 }
+export const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 export const fyLabel = (fy: number, startMonth: number): string => (startMonth === 1 ? String(fy) : `${fy - 1}/${String(fy).slice(2)}`);
 
 const short = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });

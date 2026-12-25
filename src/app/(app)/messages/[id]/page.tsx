@@ -23,7 +23,7 @@ export default async function Message({ params }: { params: Promise<{ id: string
   return <Page title={m.subject} back={{ href: '/messages', label: 'Messages' }}>
     <div className="main-side">
       <div>
-        {m.error && <Note tone="bad"><p>This couldn't be sent. The mail server said: {m.error}</p></Note>}
+        {m.error && (m.status === 'queued' ? <Note tone="hold"><p>This hasn't gone yet, and NewBooks keeps trying. The mail server said: {m.error}</p></Note> : <Note tone="bad"><p>This couldn't be sent. The mail server said: {m.error}</p></Note>)}
         {before.map((b) => <Letter key={b.id} m={b} who={party ?? b.from_addr} />)}
         {editable ? <Form act={send} className="form letter-form"><input type="hidden" name="id" value={id} /><Field label={`Your reply to ${party ?? m.to_addr ?? 'them'}`} hint="NewBooks wrote this from the records as they stand. Change anything you like."><textarea name="body" rows={16} required defaultValue={m.body} /></Field><div className="buttons"><Send name="do" value="send">Send</Send><Send kind="stop" name="do" value="discard">Discard it</Send></div></Form>
           : <Letter m={m} who={incoming ? party ?? m.from_addr : c.org.name} />}

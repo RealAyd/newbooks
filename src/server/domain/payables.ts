@@ -1,5 +1,5 @@
 import { Ctx, UserError, asSystem, inTx, need, allowed } from '../context';
-import { audit, automated, finishTasks, maybe, nextNumber, one, raiseTask, sendMessage } from '../core';
+import { audit, automated, finishTasks, maybe, nextNumber, one, raiseTask, remind, sendMessage } from '../core';
 import { control, post, postingDate, reverse, withdrawAccruals, Line } from './ledger';
 import { similarity, suggestAccount } from './coding';
 import { isTaxCode, vatOn } from './tax-codes';
@@ -681,26 +681,27 @@ export async function answerEnquiry(ctx: Ctx, messageId: string): Promise<string
   const m = await one(ctx, 'select * from messages where org_id = $1 and id = $2', [ctx.org.id, messageId]);
   if (!m.supplier_id) return null;
   const sup = await one(ctx, 'select * from suppliers where org_id = $1 and id = $2', [ctx.org.id, m.supplier_id]);
-  const text = `${m.subject}\n${m.body}`.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const bare = (s: string) => s.toUpperCase().replace(/[^A-Z0-9]/g, ''), asked = `${m.subject}\n${m.body}`, text = bare(asked);
   const all = await ctx.db.q<ApInvoice>("select * from ap_invoices where org_id = $1 and supplier_id = $2 and kind = 'invoice' order by invoice_date desc", [ctx.org.id, m.supplier_id]);
-  const named = all.filter((i) => { const r = i.supplier_ref.toUpperCase().replace(/[^A-Z0-9]/g, ''); return r.length >= 3 && text.includes(r); });
+  const named = all.filter((i) => { const r = bare(i.supplier_ref); return r.length >= 3 && text.includes(r); });
+  // Numbers they quote that match nothing here. A reference always has a digit in it, so "invoice for" isn't taken for one.
+  const missing = [...new Set([...asked.matchAll(/\b(?:invoices?|inv)(?:\s+(?:number|no|ref|reference))?[\s#:.]*((?=[A-Z/-]*\d)[A-Z0-9][A-Z0-9/-]{2,})/gi)].map((x) => x[1]!))].filter((q) => !named.some((i) => bare(q).includes(bare(i.supplier_ref)) || bare(i.supplier_ref).includes(bare(q))));
   const about = named.length ? named : all.filter((i) => !['paid', 'rejected'].includes(i.status));
   const parts: string[] = [];
   for (const i of about.slice(0, 10)) {
     const e = await explain(ctx, i.id);
     parts.push(e.external);
-    if (e.waitingFor && i.po_id) {
+    // Asked about a different invoice, so telling a colleague they asked about this one would be wrong.
+    if (e.waitingFor && i.po_id && (named.length || !missing.length)) {
       const t = await maybe(ctx, "select * from tasks where org_id = $1 and kind = 'confirm_receipt' and entity_id = $2 and status = 'open'", [ctx.org.id, i.po_id]);
       if (t && t.last_reminded !== ctx.today) {
-        await ctx.db.q('update tasks set reminders = reminders + 1, last_reminded = $2, priority = \'high\' where id = $1', [t.id, ctx.today]);
-        await audit(ctx, 'po', i.po_id, 'reminded', `${e.waitingFor.name} reminded to confirm the delivery, because ${sup.name} asked about ${i.supplier_ref}`);
-        await automated(ctx, 'reminder', 'po', i.po_id);
+        await ctx.db.q("update tasks set priority = 'high' where id = $1", [t.id]);
+        await remind(ctx, t.id, `${sup.name} has asked when invoice ${i.supplier_ref} will be paid.`);
       }
     }
   }
-  const refs = m.body.match(/\b(?:invoice|inv)[\s#:.no]*([A-Z0-9][A-Z0-9/-]{2,})/i);
-  const body = parts.length ? parts.join('\n\n')
-    : refs ? `We have no record of invoice ${refs[1]}. Please send a copy to this address and quote our purchase order number.` : 'All of the invoices we hold for you have been paid. If you are expecting payment for another, please send a copy and quote our purchase order number.';
+  const unknown = missing.length ? [`We have no record of invoice ${missing.slice(0, 5).join(' or ')}. Please send a copy to this address and quote our purchase order number.`] : [];
+  const body = [...unknown, ...parts].join('\n\n') || 'All of the invoices we hold for you have been paid. If you are expecting payment for another, please send a copy and quote our purchase order number.';
   const id = await sendMessage(ctx, { kind: 'enquiry_reply', to: m.from_addr, status: 'draft', entity: about[0] ? 'ap_invoice' : undefined, entityId: about[0]?.id, supplierId: m.supplier_id, replyTo: messageId, subject: /^re:/i.test(m.subject) ? m.subject : `Re: ${m.subject}`, body: `Thank you for your message.\n\n${body}\n\nAccounts payable\n${ctx.org.name}` });
   await audit(ctx, 'message', messageId, 'reply_prepared', `Reply prepared for ${sup.name}`, { replyId: id });
   await automated(ctx, 'enquiry_reply', 'message', messageId);

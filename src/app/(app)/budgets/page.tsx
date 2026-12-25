@@ -11,7 +11,7 @@ import { BudgetLine, budgetLines, budgetYear, byAccount } from '@/server/domain/
 import { yearOf } from '@/server/domain/ledger';
 import { againstBudget, lastMonth } from '@/server/reports/variance';
 import { Query, isId, query, screen } from '@/server/session';
-import { fyLabel, showDate, showMonth } from '@/lib/dates';
+import { fyLabel, fyStart, showDate, showMonth } from '@/lib/dates';
 import { acc, money, sum } from '@/lib/money';
 
 const PATH = '/budgets';
@@ -45,7 +45,7 @@ export default async function Budgets({ searchParams }: { searchParams: Query })
           <div className="row"><Field label="Change income by (%)" hint="Use a minus sign for a fall."><input name="income" inputMode="decimal" className="n" placeholder="0" /></Field><Field label="Change costs by (%)"><input name="costs" inputMode="decimal" className="n" placeholder="0" /></Field></div>
           <div className="buttons"><Send>{`Draft the ${y.label} budget`}</Send></div></Form></Sect>}
       {add && <Sect title={nothing ? 'Or enter it yourself' : 'Something missing'}>{add}</Sect>}
-      {allowed(c, 'reports.view') && fy < now && <p className="more"><Link href={linkTo('/reports/budget-variance', { from: yearOf(c, `${fy - 1}-12-31`).start, to: yearOf(c, `${fy - 1}-12-31`).end, department: dept })}>Compare that year with what happened</Link></p>}
+      {allowed(c, 'reports.view') && fy < now && <p className="more"><Link href={linkTo('/reports/budget-variance', { from: yearOf(c, fyStart(fy, c.org.year_start_month)).start, to: yearOf(c, fyStart(fy, c.org.year_start_month)).end, department: dept })}>Compare that year with what happened</Link></p>}
     </Page>;
   }
 

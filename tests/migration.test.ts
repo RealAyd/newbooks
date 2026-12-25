@@ -150,6 +150,7 @@ describe('moving from another system', () => {
   });
   it('keeps the old transactions searchable and links scanned evidence', async () => {
     expect((await searchArchive(c, 'boiler repair')).map((a) => a.reference)).toEqual(['ND-101']);
+    expect((await searchArchive(c, 'repair', 10, { from: '2025-03-01' })).map((a) => a.reference)).toEqual(['JV-9']); expect((await searchArchive(c, '', 10, { to: '2025-02-28' })).map((a) => a.reference)).toEqual(['ND-101']);
     const text = (s: string) => new TextEncoder().encode(s);
     expect(await attachEvidence(c, id, [{ name: 'OM-12.txt', bytes: text('Old Mill Timber invoice') }, { name: 'scan0007.txt', bytes: text('Unknown page') }])).toEqual({ linked: 1, loose: ['scan0007.txt'] });
     expect((await search(c, 'old mill timber')).some((f) => f.type === 'Document')).toBe(true);

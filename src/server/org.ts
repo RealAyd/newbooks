@@ -1,7 +1,8 @@
 import type { Db } from './db/client';
-import { Ctx, MODULES, Module, Org, ROLES, Role, UserError, inTx, need } from './context';
+import { Ctx, MODULES, Module, Org, ROLES, Role, UserError, can, inTx, need } from './context';
 import { EFFORT, audit, maybe, one } from './core';
 import { createChart, createYear } from './domain/ledger';
+import { money } from '@/lib/money';
 import { hashPassword } from './auth';
 import { Day, fyOf, today as now } from '@/lib/dates';
 
@@ -27,8 +28,8 @@ export async function createOrganisation(db: Db, o: NewOrg, today: Day = now()):
 export const systemCtx = (db: Db, org: Org, today: Day = now()): Ctx => ({ db, org, today, userId: null, userName: 'NewBooks', role: 'finance_director', departmentId: null, supplierId: null, approvalLimit: 0, system: true });
 
 export async function ctxFor(db: Db, orgId: string, userId: string, today: Day = now()): Promise<Ctx | null> {
-  const [m] = await db.q('select m.*, u.name as user_name, to_jsonb(o) as org from memberships m join users u on u.id = m.user_id join organisations o on o.id = m.org_id where m.org_id = $1 and m.user_id = $2 and m.active', [orgId, userId]);
-  return m ? { db, org: m.org, today, userId, userName: m.user_name, role: m.role, departmentId: m.department_id, supplierId: m.supplier_id, approvalLimit: m.approval_limit } : null;
+  const [m] = await db.q('select m.*, u.name as user_name, u.temporary, to_jsonb(o) as org from memberships m join users u on u.id = m.user_id join organisations o on o.id = m.org_id where m.org_id = $1 and m.user_id = $2 and m.active', [orgId, userId]);
+  return m ? { db, org: m.org, today, userId, userName: m.user_name, temporary: m.temporary, role: m.role, departmentId: m.department_id, supplierId: m.supplier_id, approvalLimit: m.approval_limit } : null;
 }
 
 /** New organisations can be created by anyone who can reach NewBooks, unless whoever runs it turns that off. */
@@ -61,11 +62,20 @@ export interface Member { user_id: string; name: string; email: string; role: Ro
 export const members = (ctx: Ctx): Promise<Member[]> => ctx.db.q<Member>('select m.*, u.name, u.email, d.name as department from memberships m join users u on u.id = m.user_id left join departments d on d.id = m.department_id where m.org_id = $1 order by u.name', [ctx.org.id]);
 
 export interface MemberIn { name: string; email: string; role: Role; departmentId?: string | null; supplierId?: string | null; approvalLimit?: number; password?: string }
+/** Only a finance director can hand out more authority than their own, or touch the access of the people at the top. */
+function mayGive(ctx: Ctx, role: Role, limit: number, was?: Role, had = 0): void {
+  if (ctx.role === 'finance_director') return;
+  const top = (r?: Role) => r === 'finance_director' || r === 'ceo';
+  if (top(role) || top(was)) throw new UserError(`Only a finance director can ${was ? 'change the access of' : 'add'} a finance director or chief executive.`);
+  if (limit > Math.max(ctx.approvalLimit, had)) throw new UserError(`You can give a limit up to your own, ${money(ctx.approvalLimit, { round: true })}. Ask a finance director to give a higher one.`);
+}
 export async function addMember(ctx: Ctx, m: MemberIn): Promise<string> {
   need(ctx, 'settings.manage');
   const email = m.email.trim().toLowerCase();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new UserError('Enter a valid email address.');
   if (!(m.role in ROLES)) throw new UserError('Choose a role.');
+  if (!((m.approvalLimit ?? 0) >= 0)) throw new UserError('Enter an approval limit of zero or more.');
+  mayGive(ctx, m.role, m.approvalLimit ?? 0);
   if (m.role === 'supplier' && !m.supplierId) throw new UserError('Choose which supplier this person belongs to.');
   if (m.role === 'budget_holder' && !m.departmentId) throw new UserError('Choose which department\'s budget this person holds.');
   return inTx(ctx, async (c) => {
@@ -73,7 +83,8 @@ export async function addMember(ctx: Ctx, m: MemberIn): Promise<string> {
     if (!u) {
       if (!m.name.trim()) throw new UserError('Enter their name.');
       if (!m.password) throw new UserError('Set a first password for them.');
-      [u] = await c.db.q('insert into users (email, name, password_hash) values ($1,$2,$3) returning id, name', [email, m.name.trim(), await hashPassword(m.password)]);
+      // Whoever adds them knows this password, so it is only good for the first sign-in.
+      [u] = await c.db.q('insert into users (email, name, password_hash, temporary) values ($1,$2,$3,true) returning id, name', [email, m.name.trim(), await hashPassword(m.password)]);
     }
     if (await maybe(c, 'select 1 from memberships where org_id = $1 and user_id = $2', [c.org.id, u!.id])) throw new UserError(`${email} already has access.`);
     await c.db.q('insert into memberships (org_id, user_id, role, department_id, supplier_id, approval_limit) values ($1,$2,$3,$4,$5,$6)', [c.org.id, u!.id, m.role, m.departmentId || null, m.role === 'supplier' ? m.supplierId : null, m.approvalLimit ?? 0]);
@@ -82,18 +93,54 @@ export async function addMember(ctx: Ctx, m: MemberIn): Promise<string> {
     return u!.id;
   });
 }
-export async function updateMember(ctx: Ctx, userId: string, m: { role: Role; departmentId?: string | null; approvalLimit: number; active: boolean }): Promise<void> {
+export async function updateMember(ctx: Ctx, userId: string, m: { role: Role; departmentId?: string | null; approvalLimit: number; active: boolean }): Promise<{ handedOver: number }> {
   need(ctx, 'settings.manage');
   if (!(m.role in ROLES)) throw new UserError('Choose a role.');
   if (!(m.approvalLimit >= 0)) throw new UserError('Enter an approval limit of zero or more.');
   // Otherwise one person could prepare a payment run, raise their own limit and approve it from a second role.
   if (userId === ctx.userId) throw new UserError('You can\'t change your own access. Ask someone else who manages settings.');
-  await inTx(ctx, async (c) => {
+  return inTx(ctx, async (c) => {
     const old = await one(c, 'select m.*, u.name from memberships m join users u on u.id = m.user_id where m.org_id = $1 and m.user_id = $2 for update of m', [c.org.id, userId]);
+    mayGive(c, m.role, m.approvalLimit, old.role, old.approval_limit);
+    if (m.role === 'budget_holder' && !m.departmentId) throw new UserError('Choose which department\'s budget this person holds.');
     if (old.role === 'supplier' !== (m.role === 'supplier')) throw new UserError('A supplier login can\'t become a staff login, or the other way round. Add a new person instead.');
     await c.db.q('update memberships set role = $3, department_id = $4, approval_limit = $5, active = $6 where org_id = $1 and user_id = $2', [c.org.id, userId, m.role, m.departmentId || null, m.approvalLimit, m.active]);
+    if (m.role === 'budget_holder' && m.active) await c.db.q('update departments set manager_user_id = $3 where org_id = $1 and id = $2 and manager_user_id is null', [c.org.id, m.departmentId, userId]);
     if (!m.active) await c.db.q('delete from sessions where user_id = $1 and org_id = $2', [userId, c.org.id]);
     await audit(c, 'user', userId, m.active ? 'updated' : 'removed', `${old.name}: ${m.active ? `now ${ROLES[m.role].toLowerCase()}, approval limit £${(m.approvalLimit / 100).toLocaleString('en-GB')}` : 'access removed'}`, { was: { role: old.role, limit: old.approval_limit, active: old.active } });
+    const approves = can(m.role, 'req.approve');
+    return { handedOver: m.active && approves ? 0 : await handOver(c, userId, old.name, m.active) };
+  });
+}
+/** Work left with somebody who has gone, or who can't approve any more, would wait for ever. It moves to whoever can finish it. */
+async function handOver(c: Ctx, userId: string, name: string, staying: boolean): Promise<number> {
+  const holder = 'select d.manager_user_id from departments d where d.id = x.department_id and d.manager_user_id <> $2';
+  await c.db.q('update departments set manager_user_id = null where org_id = $1 and manager_user_id = $2', [c.org.id, userId]);
+  await c.db.q("update approvals set approver_id = null, approver_role = 'finance_manager', reason = $3 where org_id = $1 and approver_id = $2 and status = 'waiting'", [c.org.id, userId, `${name} ${staying ? 'can\'t approve any more' : 'no longer has access'}, so finance approves`]);
+  if (!staying) {
+    await c.db.q(`update purchase_orders x set receiver_id = (${holder}) where x.org_id = $1 and x.receiver_id = $2 and x.status in ('open','part_received')`, [c.org.id, userId]);
+    await c.db.q(`update requisitions x set receiver_id = (${holder}) where x.org_id = $1 and x.receiver_id = $2 and x.status in ('draft','submitted','approved')`, [c.org.id, userId]);
+    await c.db.q("update tasks t set assignee_id = o.receiver_id, assignee_role = case when o.receiver_id is null then 'finance_assistant' end from purchase_orders o where t.org_id = $1 and t.assignee_id = $2 and t.status = 'open' and t.kind = 'confirm_receipt' and o.id = t.entity_id", [c.org.id, userId]);
+  }
+  if (!staying) await c.db.q('update contracts set owner_id = null where org_id = $1 and owner_id = $2 and end_date >= $3', [c.org.id, userId, c.today]);
+  const moved = await c.db.q(`update tasks set assignee_id = null, assignee_role = 'finance_manager' where org_id = $1 and assignee_id = $2 and status = 'open' ${staying ? "and kind like '%approve\\_%'" : ''} returning id`, [c.org.id, userId]);
+  if (moved.length) await audit(c, 'user', userId, 'handed over', `${moved.length === 1 ? 'One task' : `${moved.length} tasks`} waiting for ${name} moved to the finance manager`);
+  return moved.length;
+}
+/** For someone who can't sign in. The new password lasts for one sign-in, and then they choose their own. */
+export async function setPassword(ctx: Ctx, userId: string, password: string): Promise<void> {
+  need(ctx, 'settings.manage');
+  if (userId === ctx.userId) throw new UserError('Change your own password on your account page.');
+  if (ctx.org.settings?.demo) throw new UserError('People in the demonstration sign in with one click and have no password.');
+  const hash = await hashPassword(password);
+  await inTx(ctx, async (c) => {
+    const m = await one(c, 'select m.role, u.name from memberships m join users u on u.id = m.user_id where m.org_id = $1 and m.user_id = $2 and m.active for update of u', [c.org.id, userId], 'That person was not found.');
+    mayGive(c, m.role, 0, m.role);
+    if (await maybe(c, 'select 1 from memberships where user_id = $1 and org_id <> $2', [userId, c.org.id])) throw new UserError(`${m.name} also uses NewBooks for another organisation, so only they can change their password.`);
+    await c.db.q('update users set password_hash = $2, temporary = true, failed_logins = 0, locked_until = null where id = $1', [userId, hash]);
+    await c.db.q('delete from sessions where user_id = $1', [userId]);
+    await c.db.q('delete from password_links where user_id = $1', [userId]);
+    await audit(c, 'user', userId, 'password', `${m.name} given a new password for one sign-in, and signed out everywhere`);
   });
 }
 
@@ -128,15 +175,25 @@ export async function saveOrg(ctx: Ctx, o: { name: string; vatNumber: string; co
     await audit(c, 'organisation', c.org.id, 'updated', 'Organisation details changed');
   });
 }
-export async function saveBank(ctx: Ctx, id: string, b: { name: string; sortCode: string; accountNumber: string }): Promise<void> {
+/** Changes an account, or adds one with its own place in the ledger. */
+export async function saveBank(ctx: Ctx, id: string | null, b: { name: string; sortCode: string; accountNumber: string }): Promise<void> {
   need(ctx, 'settings.manage');
   const sc = b.sortCode.replace(/\D/g, ''), an = b.accountNumber.replace(/\D/g, '');
   if (!b.name.trim()) throw new UserError('Name the account.');
   if ((sc && sc.length !== 6) || (an && an.length !== 8)) throw new UserError('A sort code has six digits and an account number has eight.');
   await inTx(ctx, async (c) => {
-    await one(c, 'select id from bank_accounts where org_id = $1 and id = $2 for update', [c.org.id, id]);
+    if (!id) {
+      const used = new Set((await c.db.q<{ code: string }>("select code from accounts where org_id = $1 and code between '1200' and '1299'", [c.org.id])).map((a) => a.code)), code = Array.from({ length: 100 }, (_, i) => String(1200 + i)).find((k) => Number(k) % 10 === 0 && !used.has(k)) ?? Array.from({ length: 100 }, (_, i) => String(1200 + i)).find((k) => !used.has(k));
+      if (!code) throw new UserError('Every account code from 1200 to 1299 is in use.');
+      const [a] = await c.db.q("insert into accounts (org_id, code, name, type, fs_line, control, ct_treatment) values ($1,$2,$3,'asset','cash','bank','allowable') returning id", [c.org.id, code, b.name.trim()]);
+      const [n] = await c.db.q('insert into bank_accounts (org_id, name, sort_code, account_number, account_id) values ($1,$2,$3,$4,$5) returning id', [c.org.id, b.name.trim(), sc || null, an || null, a.id]);
+      await audit(c, 'bank_account', n.id, 'added', `${b.name.trim()} added, as ${code} in the ledger`);
+      return;
+    }
+    const was = await one(c, 'select * from bank_accounts where org_id = $1 and id = $2 for update', [c.org.id, id]);
     await c.db.q('update bank_accounts set name = $2, sort_code = $3, account_number = $4 where id = $1', [id, b.name.trim(), sc || null, an || null]);
-    await audit(c, 'bank_account', id, 'updated', `Details of ${b.name.trim()} changed. Customers are asked to pay into the account shown here.`);
+    await c.db.q('update accounts set name = $2 where id = $1 and name = $3', [was.account_id, b.name.trim(), was.name]);
+    await audit(c, 'bank_account', id, 'updated', `Details of ${b.name.trim()} changed`, { was: { name: was.name, sortCode: was.sort_code, accountNumber: was.account_number } });
   });
 }
 export interface Department { id: string; code: string; name: string; manager_user_id: string | null; manager?: string | null }
@@ -147,7 +204,10 @@ export async function saveDepartment(ctx: Ctx, d: { code: string; name: string; 
   return inTx(ctx, async (c) => {
     const code = d.code.trim().toUpperCase();
     if (await maybe(c, 'select 1 from departments where org_id = $1 and code = $2 and id is distinct from $3', [c.org.id, code, id ?? null])) throw new UserError(`The code ${code} is already used.`);
-    if (d.managerId) await one(c, 'select 1 from memberships where org_id = $1 and user_id = $2 and active', [c.org.id, d.managerId], 'Choose a budget holder from your own people.');
+    if (d.managerId) {
+      const p = await one(c, 'select m.role, u.name from memberships m join users u on u.id = m.user_id where m.org_id = $1 and m.user_id = $2 and m.active', [c.org.id, d.managerId], 'Choose a budget holder from your own people.');
+      if (!can(p.role, 'req.approve')) throw new UserError(`${p.name} can't approve requests as ${ROLES[p.role as Role].toLowerCase()}. Make them a budget holder first.`);
+    }
     const [r] = id ? await c.db.q('update departments set code = $3, name = $4, manager_user_id = $5 where org_id = $1 and id = $2 returning id', [c.org.id, id, code, d.name.trim(), d.managerId || null])
       : await c.db.q('insert into departments (org_id, code, name, manager_user_id) values ($1,$2,$3,$4) returning id', [c.org.id, code, d.name.trim(), d.managerId || null]);
     if (!r) throw new UserError('That department was not found.');

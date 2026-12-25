@@ -58,3 +58,12 @@ export function Notices({ first }: { first?: string }) {
 export function Filters({ children, action }: { children: ReactNode; action: string }) {
   return <form className="filters" action={action} onChange={(e) => { const t = e.target as unknown as HTMLInputElement; if (t.tagName === 'SELECT' || t.type === 'checkbox') e.currentTarget.requestSubmit(); }}>{children}</form>;
 }
+/** Letters and digits that can't be mistaken for each other when a password is read out. */
+const CLEAR = 'abcdefghjkmnpqrstuvwxyz23456789';
+const suggestion = (): string => { const b = crypto.getRandomValues(new Uint32Array(15)); return Array.from(b, (n, i) => (i && i % 5 === 0 ? '-' : '') + CLEAR[n % CLEAR.length]).join(''); };
+/** A password that can be shown, so a typing mistake is found before it is saved. */
+export function Secret({ label, name = 'password', hint, fresh, suggest, autoFocus }: { label: string; name?: string; hint?: ReactNode; /** They are choosing it now, not remembering it. */ fresh?: boolean; /** Offers one, for a password chosen on someone else's behalf. */ suggest?: boolean; autoFocus?: boolean }) {
+  const [on, set] = useState(false), id = useId(), box = useRef<HTMLInputElement>(null);
+  const offer = () => { set(true); if (box.current) box.current.value = suggestion(); };
+  return <div className="field secret"><label htmlFor={id}>{label}</label><span><input ref={box} id={id} name={name} type={on ? 'text' : 'password'} autoComplete={fresh ? 'new-password' : 'current-password'} minLength={fresh ? 10 : undefined} maxLength={200} required autoFocus={autoFocus} spellCheck={false} autoCapitalize="none" /><button type="button" className="btn small" aria-pressed={on} onClick={() => set(!on)}>{on ? 'Hide' : 'Show'}</button>{suggest && <button type="button" className="btn small" onClick={offer}>Suggest one</button>}</span>{hint && <small>{hint}</small>}</div>;
+}

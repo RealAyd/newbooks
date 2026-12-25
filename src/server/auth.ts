@@ -35,6 +35,41 @@ export async function checkSignIn(db: Db, email: string, password: string): Prom
   return u.id as string;
 }
 
+/** The person changes their own. Everywhere else they are signed in is signed out, in case someone else knew the old one. */
+export async function changePassword(db: Db, userId: string, now: string, next: string, keep: string): Promise<void> {
+  const [u] = await db.q<{ email: string }>('select email from users where id = $1', [userId]);
+  try { await checkSignIn(db, u?.email ?? '', now); } catch (e) { if (e instanceof UserError) throw new UserError('That isn\'t your current password. After five wrong attempts, sign-in is paused for 15 minutes.'); throw e; }
+  if (next === now) throw new UserError('Choose a password that is different from the current one.');
+  await choose(db, userId, await hashPassword(next), keep);
+}
+const choose = (db: Db, userId: string, hash: string, keep: string | null): Promise<void> => db.tx(async (d) => {
+  await d.q('update users set password_hash = $2, temporary = false, failed_logins = 0, locked_until = null where id = $1', [userId, hash]);
+  await d.q('delete from sessions where user_id = $1 and token_hash is distinct from $2', [userId, keep ? hashToken(keep) : null]);
+  await d.q('delete from password_links where user_id = $1', [userId]);
+});
+export const endOthers = async (db: Db, userId: string, keep: string): Promise<number> => (await db.q('delete from sessions where user_id = $1 and token_hash <> $2 returning user_id', [userId, hashToken(keep)])).length;
+
+const LINK_MINUTES = 60;
+/** A one-time link for whoever has this address, or null when there is nobody to send one to. The caller says the same thing either way. */
+export async function passwordLink(db: Db, email: string): Promise<{ to: string; name: string; key: string } | null> {
+  // Demonstration people have no password, and nobody without access to an organisation needs one.
+  const [u] = await db.q("select id, email, name from users u where lower(email) = $1 and password_hash like 'scrypt$%' and exists (select 1 from memberships m where m.user_id = u.id and m.active)", [email.trim().toLowerCase()]);
+  if (!u) return null;
+  await db.q('delete from password_links where expires_at < now()');
+  // A few an hour is plenty. More would let a stranger fill someone's inbox.
+  if ((await db.q('select 1 from password_links where user_id = $1', [u.id])).length >= 3) return null;
+  const key = randomBytes(32).toString('base64url');
+  await db.q(`insert into password_links (token_hash, user_id, expires_at) values ($1,$2, now() + interval '${LINK_MINUTES} minutes')`, [hashToken(key), u.id]);
+  return { to: u.email, name: u.name, key };
+}
+export const linkWorks = async (db: Db, key: string): Promise<boolean> => (await db.q('select 1 from password_links where token_hash = $1 and expires_at > now()', [hashToken(key)])).length > 0;
+export async function useLink(db: Db, key: string, next: string): Promise<string> {
+  const hash = await hashPassword(next), [l] = await db.q<{ user_id: string }>('delete from password_links where token_hash = $1 and expires_at > now() returning user_id', [hashToken(key)]);
+  if (!l) throw new UserError('This link has been used or has run out. Ask for a new one.');
+  await choose(db, l.user_id, hash, null);
+  return l.user_id;
+}
+
 export const SESSION_HOURS = 12;
 const hashToken = (t: string) => createHash('sha256').update(t).digest('hex');
 /** Only a hash of the token is stored, so a copy of the database can't be used to sign in. */

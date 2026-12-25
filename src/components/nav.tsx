@@ -17,7 +17,7 @@ export function Side({ groups, orgs, org, name, role, note }: { groups: NavGroup
     <div className="side-rest" id="menu">
       <div className="org" ref={form}>{orgs.length > 1 ? <Form act={changeOrg} keep className="plain-form" label="Organisation"><label><span className="unseen">Organisation</span><select name="org" defaultValue={org.id} key={org.id} onChange={(e) => e.currentTarget.form?.requestSubmit()}>{orgs.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}</select></label></Form> : <p className="org-name">{org.name}</p>}{note && <p className="org-note">{note}</p>}</div>
       <nav aria-label="Main">{groups.map((g) => <div key={g.name || 'top'}>{g.name && <h2>{g.name}</h2>}<ul>{g.links.map((l) => <li key={l.href}><Link href={l.href} aria-current={l.href === here ? 'page' : undefined}>{l.label}{!!l.count && <span className="count">{l.count}<span className="unseen"> waiting</span></span>}</Link></li>)}</ul></div>)}</nav>
-      <div className="whoami"><b>{name}</b><span>{role}</span><Form act={signOut} className="plain-form"><Send kind="link">Sign out</Send></Form></div>
+      <div className="whoami"><Link href="/account" aria-label={`${name}, your account`}><b>{name}</b></Link><span>{role}</span><Form act={signOut} className="plain-form"><Send kind="link">Sign out</Send></Form></div>
     </div>
   </div>;
 }

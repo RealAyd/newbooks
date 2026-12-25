@@ -23,12 +23,12 @@ function groups(c: Ctx, work: number, drafts: number): NavGroup[] {
   return all.map(([name, items]) => ({ name, links: items.filter(([, , p, m]) => (!p || [p].flat().some((x) => allowed(c, x))) && (!m || hasModule(c.org, m))).map(([href, label, , , count]) => ({ href, label, count })) })).filter((g) => g.links.length);
 }
 export default async function Shell({ children }: { children: ReactNode }) {
-  const c = await me(), said = (await cookies()).get(SAID)?.value;
+  const c = await me({ first: true }), said = (await cookies()).get(SAID)?.value;
   const [[n], orgs] = await Promise.all([
     c.db.q<{ work: number; drafts: number }>("select (select count(*) from tasks where org_id = $1 and status = 'open' and (assignee_id = $2 or (assignee_id is null and assignee_role = $3))) as work, (select count(*) from messages where org_id = $1 and direction = 'out' and status in ('draft','failed')) as drafts", [c.org.id, c.userId, c.role]),
     c.db.q<{ id: string; name: string }>('select o.id, o.name from memberships m join organisations o on o.id = m.org_id where m.user_id = $1 and m.active order by o.name', [c.userId]),
   ]);
-  const nav: NavGroup[] = c.role === 'supplier' ? [{ name: '', links: [{ href: '/portal', label: 'Your invoices' }, { href: '/portal/orders', label: 'Your orders' }] }] : groups(c, n.work, n.drafts);
+  const nav: NavGroup[] = c.temporary ? [] : c.role === 'supplier' ? [{ name: '', links: [{ href: '/portal', label: 'Your invoices' }, { href: '/portal/orders', label: 'Your orders' }] }] : groups(c, n.work, n.drafts);
   return <div className="shell">
     <a className="skip" href="#main">Skip to the page</a>
     <Side groups={nav} orgs={orgs} org={{ id: c.org.id, name: c.org.name }} name={c.userName} role={ROLES[c.role]} note={c.org.settings.trial ? 'Trial copy. No email leaves it.' : c.org.settings.demo ? 'Invented records. No email leaves it.' : undefined} />

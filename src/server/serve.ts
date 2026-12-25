@@ -11,6 +11,7 @@ export function file(name: string, mime: string, data: Buffer | Uint8Array | str
 export async function forMe(fn: (c: Ctx) => Promise<Response | null>): Promise<Response> {
   const c = await signedIn();
   if (!c) return plain('Sign in to NewBooks first.', 401);
+  if (c.temporary) return plain('Choose your own password first. Open your account page to do that.', 403);
   try { return (await fn(c)) ?? plain('That file was not found.', 404); }
   catch (e) {
     if (e instanceof Forbidden) return plain(e.message, 403);

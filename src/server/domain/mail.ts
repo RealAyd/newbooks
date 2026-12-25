@@ -19,8 +19,8 @@ async function sender(ctx: Ctx, table: 'suppliers' | 'customers', address: strin
   return by.length === 1 ? by[0] : null;
 }
 
-export interface Incoming { from: string; to?: string; subject: string; body: string; attachments: { name: string; bytes: Uint8Array }[] }
-export interface Outcome { messageId: string; outcome: string; invoices: string[]; replyId: string | null }
+export interface Incoming { from: string; to?: string; subject: string; body: string; attachments: { name: string; bytes: Uint8Array }[]; /** The mail service's own reference, so a message it delivers twice is only taken in once. */ ref?: string | null; /** Known because they signed in, so nothing has to be worked out from the address. */ supplierId?: string }
+export interface Outcome { messageId: string; outcome: string; invoices: string[]; replyId: string | null; files: { name: string; invoiceId: string | null; problem: string | null }[] }
 
 type Ready = { name: string; file: Opened; read: Transcript } | { name: string; problem: string };
 /** Opens and reads files before any transaction starts, a few at a time, so a slow document never holds up other work. */
@@ -78,30 +78,34 @@ export async function setAside(ctx: Ctx, documentId: string, why: string): Promi
   });
 }
 
+/** A database can't hold a null character, and one sent by mistake shouldn't lose the message. */
+const whole = (s: string): string => s.replace(/\u0000/g, '').trim();
 /** Everything that arrives by email comes through here: invoices are read and entered, questions get a prepared reply. */
-export async function receive(ctx: Ctx, m: Incoming): Promise<Outcome> {
-  const sys = asSystem(ctx);
+export async function receive(ctx: Ctx, given: Incoming): Promise<Outcome> {
+  const sys = asSystem(ctx), m = { ...given, subject: whole(given.subject), body: whole(given.body) };
   const from = addressOf(m.from);
   if (!from) throw new UserError('The message has no sender address.');
   if (m.attachments.length > 20) throw new UserError('That message has too many attachments.');
+  const before = m.ref ? await maybe<{ id: string }>(ctx, 'select id from messages where org_id = $1 and external_id = $2', [ctx.org.id, m.ref]) : null;
+  if (before) return { messageId: before.id, outcome: 'This message had already arrived.', invoices: [], replyId: null, files: [] };
   const files = await readAhead(sys, m.attachments);
   return inTx(sys, async (c) => {
-    const s = await sender(c, 'suppliers', from), k = s ? null : await sender(c, 'customers', from);
-    const [row] = await c.db.q("insert into messages (org_id, direction, kind, from_addr, to_addr, subject, body, status, supplier_id, customer_id, prepared_by, on_date) values ($1,'in',$2,$3,$4,$5,$6,'received',$7,$8,'sender',$9) returning id",
-      [c.org.id, m.attachments.length ? 'documents' : s ? 'enquiry' : k ? 'customer' : 'other', from, m.to ? addressOf(m.to) : null, m.subject.slice(0, 300) || 'No subject', m.body.slice(0, 50_000), s?.id ?? null, k?.id ?? null, c.today]);
+    const s = m.supplierId ? await one<{ id: string; name: string }>(c, 'select id, name from suppliers where org_id = $1 and id = $2', [c.org.id, m.supplierId]) : await sender(c, 'suppliers', from), k = s ? null : await sender(c, 'customers', from);
+    const [row] = await c.db.q("insert into messages (org_id, direction, kind, from_addr, to_addr, subject, body, status, supplier_id, customer_id, prepared_by, on_date, external_id) values ($1,'in',$2,$3,$4,$5,$6,'received',$7,$8,'sender',$9,$10) returning id",
+      [c.org.id, m.attachments.length ? 'documents' : s ? 'enquiry' : k ? 'customer' : 'other', from, m.to ? addressOf(m.to) : null, m.subject.slice(0, 300) || 'No subject', m.body.slice(0, 50_000), s?.id ?? null, k?.id ?? null, c.today, m.ref ?? null]);
     await audit(c, 'message', row.id, 'received', `Message from ${s?.name ?? k?.name ?? from}: ${m.subject}`);
-    const said: string[] = [], invoices: string[] = [];
+    const said: string[] = [], invoices: string[] = [], done: Outcome['files'] = [];
     for (const a of files) {
       try {
         // Each attachment stands alone, so one that can't be read never loses the others.
         await c.db.tx(async (d) => {
           const res = await enterFile({ ...c, db: d }, a, 'email', [{ type: 'message', id: row.id }], s?.id ?? null);
           if (res.invoiceId) invoices.push(res.invoiceId);
-          said.push(`${a.name}: ${res.said}`);
+          said.push(`${a.name}: ${res.said}`); done.push({ name: a.name, invoiceId: res.invoiceId, problem: null });
         });
       } catch (e) {
         if (!(e instanceof UserError)) throw e;
-        said.push(`${a.name}: ${e.message}`);
+        said.push(`${a.name}: ${e.message}`); done.push({ name: a.name, invoiceId: null, problem: e.message });
         await raiseTask(c, { kind: 'read_message', title: `Look at ${a.name} from ${s?.name ?? from}`, detail: e.message, entity: 'message', entityId: row.id, role: 'finance_assistant', due: addDays(c.today, 1) });
       }
     }
@@ -111,7 +115,7 @@ export async function receive(ctx: Ctx, m: Incoming): Promise<Outcome> {
       await raiseTask(c, { kind: 'read_message', title: `Reply to ${k?.name ?? from}`, detail: m.subject, entity: 'message', entityId: row.id, role: 'finance_assistant', due: addDays(c.today, 2) });
       said.push(k ? 'Passed to accounts receivable.' : 'The sender is not a known supplier or customer, so it needs a person to look at it.');
     }
-    return { messageId: row.id, outcome: said.join(' '), invoices, replyId };
+    return { messageId: row.id, outcome: said.join(' '), invoices, replyId, files: done };
   });
 }
 
@@ -175,26 +179,46 @@ export async function discardDraft(ctx: Ctx, id: string): Promise<void> {
 
 /** Organisations whose email never leaves NewBooks. */
 export const keepsMail = (org: Ctx['org']): boolean => !!(org.settings.demo || org.settings.trial);
-type Transport = { sendMail(m: { from: string; to: string; subject: string; text: string; attachments?: { filename: string; content: Buffer }[] }): Promise<unknown> };
+/** Where bills and questions for one organisation can be sent, on a server that receives email. The first part is its own and hard to guess. */
+export const inboxOf = (org: Ctx['org']): string | null => (process.env.INBOUND_SECRET && process.env.INBOUND_DOMAIN ? `${boxOf(org.id)}@${process.env.INBOUND_DOMAIN}` : null);
+export const boxOf = (orgId: string): string => orgId.replaceAll('-', '').slice(0, 12);
+
+interface Outgoing { from: string | { name: string; address: string }; to: string; replyTo?: string; subject: string; text: string; attachments?: { filename: string; content: Buffer }[] }
+type Transport = { sendMail(m: Outgoing): Promise<unknown> };
+/** A mail server that doesn't answer is given up on, so a person isn't left waiting. */
+async function server(): Promise<Transport> {
+  const url = new URL(process.env.SMTP_URL!);
+  for (const [k, v] of [['connectionTimeout', '15000'], ['greetingTimeout', '15000'], ['socketTimeout', '30000']]) if (!url.searchParams.has(k)) url.searchParams.set(k, v);
+  return (await import('nodemailer')).default.createTransport(url.toString()) as unknown as Transport;
+}
+/** One message from NewBooks itself, such as a link to choose a new password. */
+export async function sendDirect(m: { to: string; subject: string; text: string }): Promise<void> { await (await server()).sendMail({ from: process.env.MAIL_FROM!, ...m }); }
+
+/** Faults in reaching the mail server or signing in to it, from the list in nodemailer. */
+const AWAY = new Set(['ECONNECTION', 'ETIMEDOUT', 'ESOCKET', 'EDNS', 'ETLS', 'EREQUIRETLS', 'EPROTOCOL', 'EAUTH', 'ENOAUTH', 'EOAUTH2', 'EPROXY', 'ECONFIG']);
 /** Sends whatever is queued. Without SMTP settings nothing is sent and messages stay queued. */
 export async function deliver(ctx: Ctx, only?: string[], transport?: Transport): Promise<number> {
   // Messages from the demonstration, or from a trial copy that holds real customers' addresses, are only ever marked as sent, even with a mail server connected.
   const pretend: Transport | null = keepsMail(ctx.org) ? { sendMail: async () => undefined } : null;
   if (!transport && !pretend && !mailReady()) return 0;
-  const t = pretend ?? transport ?? ((await import('nodemailer')).default.createTransport(process.env.SMTP_URL!) as unknown as Transport);
-  // Claimed one at a time under a lock, so two runs at once can't send the same message twice.
-  let sent = 0;
-  for (;;) {
-    const more = await ctx.db.tx(async (d) => {
-      const [m] = await d.q("select * from messages where org_id = $1 and direction = 'out' and status = 'queued' and to_addr is not null and ($2::uuid[] is null or id = any($2::uuid[])) order by created_at limit 1 for update skip locked", [ctx.org.id, only ?? null]);
-      if (!m) return false;
-      try {
-        const f = await attachmentFor({ ...ctx, db: d }, m);
-        await t.sendMail({ from: process.env.MAIL_FROM ?? 'accounts@localhost', to: m.to_addr, subject: m.subject, text: m.body, ...(f ? { attachments: [{ filename: f.name, content: f.data }] } : {}) });
-        await d.q("update messages set status = 'sent', sent_at = nb_now() where id = $1", [m.id]); sent++;
-      } catch (e) { await d.q("update messages set status = 'failed', error = $2 where id = $1", [m.id, String((e as Error).message).slice(0, 500)]); }
-      return true;
-    });
-    if (!more) return sent;
+  const t = pretend ?? transport ?? (await server()), from = { name: ctx.org.name, address: addressOf(process.env.MAIL_FROM ?? '') || 'accounts@localhost' }, replyTo = ctx.org.email ?? inboxOf(ctx.org) ?? undefined;
+  for (let sent = 0; ;) {
+    // Claimed first and sent afterwards, so a slow mail server never holds up anyone else, and two runs at once can't send the same message twice.
+    const [m] = await ctx.db.q("update messages set claimed_at = now() where id = (select id from messages where org_id = $1 and direction = 'out' and status = 'queued' and to_addr is not null and (claimed_at is null or claimed_at < now() - interval '10 minutes') and ($2::uuid[] is null or id = any($2::uuid[])) order by created_at limit 1 for update skip locked) returning *", [ctx.org.id, only ?? null]);
+    if (!m) return sent;
+    let error: string | null = null;
+    try {
+      const f = await attachmentFor(ctx, m);
+      await t.sendMail({ from, to: m.to_addr, replyTo, subject: m.subject, text: m.body, ...(f ? { attachments: [{ filename: f.name, content: f.data }] } : {}) });
+      sent++;
+    } catch (e) {
+      const x = e as { code?: string; responseCode?: number; message?: string };
+      error = String(x.message ?? '').slice(0, 500) || 'The mail server refused it.';
+      // The mail server is at fault, not the message, and nothing else would get through either. Everything waits for the next try.
+      if (AWAY.has(x.code ?? '') || x.responseCode === 421) { console.error('The mail server could not be used', x.code, error); await ctx.db.q('update messages set claimed_at = null, error = $2 where id = $1', [m.id, error]); return sent; }
+      // "Try again later" is how many servers answer a sender they don't know yet. The claim holds this one back for ten minutes.
+      if (x.responseCode && x.responseCode >= 400 && x.responseCode < 500 && Date.now() - new Date(m.created_at).getTime() < 3 * 86_400_000) { await ctx.db.q('update messages set error = $2 where id = $1', [m.id, error]); continue; }
+    }
+    await ctx.db.q("update messages set status = case when $2::text is null then 'sent' else 'failed' end, error = $2::text, sent_at = case when $2::text is null then nb_now() end, claimed_at = null where id = $1 and status = 'queued'", [m.id, error]);
   }
 }

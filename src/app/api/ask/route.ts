@@ -7,6 +7,7 @@ import { signedIn } from '@/server/session';
 export async function POST(req: NextRequest) {
   const c = await signedIn();
   if (!c) return Response.json({ error: 'You have been signed out. Sign in again to ask this.' }, { status: 401 });
+  if (c.temporary) return Response.json({ error: 'Choose your own password first. Open your account page to do that.' }, { status: 403 });
   if (!allowed(c, 'assistant.use')) return Response.json({ error: 'Your role doesn\'t include the assistant.' }, { status: 403 });
   const body: unknown = await req.json().catch(() => null), question = body && typeof body === 'object' && 'question' in body ? String(body.question) : '', text = new TextEncoder();
   const lines = new ReadableStream<Uint8Array>({

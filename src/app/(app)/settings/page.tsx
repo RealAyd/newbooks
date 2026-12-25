@@ -1,0 +1,56 @@
+import Link from 'next/link';
+import { assistant, bank, limits, modules, organisation, worth } from './do';
+import { Field, Form, Open, Send } from '@/components/form';
+import { SettingsTabs } from '@/components/settings-tabs';
+import { when } from '@/components/trail';
+import { Note, Page, Sect, Tell } from '@/components/ui';
+import { aiAvailable, aiOn } from '@/server/ai';
+import { MODULES, Module, hasModule } from '@/server/context';
+import { EFFORT } from '@/server/core';
+import { bankAccounts } from '@/server/domain/banking';
+import { inboxOf, keepsMail, mailReady } from '@/server/domain/mail';
+import { screen } from '@/server/session';
+import { MONTHS } from '@/lib/dates';
+
+const plain = (p: number): string => (p / 100).toFixed(2);
+const sort = (s: string | null): string => (s ? s.replace(/(\d\d)(?=\d)/g, '$1-') : '');
+
+function BankForm({ b }: { b?: { id: string; name: string; sort_code: string | null; account_number: string | null } }) {
+  return <Form act={bank} keep={!!b} label={b ? b.name : 'New bank account'}>{b && <input type="hidden" name="id" value={b.id} />}
+    <div className="row"><Field label="Name"><input name="name" required maxLength={80} defaultValue={b?.name} /></Field><Field label="Sort code"><input name="sort" inputMode="numeric" maxLength={8} defaultValue={sort(b?.sort_code ?? null)} /></Field><Field label="Account number"><input name="account" inputMode="numeric" maxLength={8} defaultValue={b?.account_number ?? ''} /></Field></div>
+    <div className="buttons"><Send kind={b ? 'plain' : 'main'}>{b ? 'Save this account' : 'Add the account'}</Send></div></Form>;
+}
+export default async function Settings() {
+  const c = await screen('settings.manage'), o = c.org, s = o.settings, [banks, [{ swept }]] = await Promise.all([bankAccounts(c), c.db.q<{ swept: string | null }>('select swept_at as swept from organisations where id = $1', [o.id])]);
+  const paid = banks.find((b) => b.sort_code && b.account_number), kept = keepsMail(o), inbox = inboxOf(o), effort = (k: string) => Math.round(((s.effort?.[k] ?? EFFORT[k]!.seconds) / 60) * 100) / 100, key = aiAvailable();
+  return <Page title="Settings" lead={`How NewBooks works for ${o.name}. Every change here is kept in the audit trail.`}>
+    <SettingsTabs on="organisation" />
+    <Sect title="Organisation" lead="Printed on your orders, invoices and remittance advices."><Form act={organisation} keep>
+      <div className="row"><Field label="Name"><input name="name" required maxLength={120} defaultValue={o.name} /></Field><Field label="Email" hint="Replies to anything NewBooks sends come here."><input type="email" name="email" maxLength={200} defaultValue={o.email ?? ''} /></Field></div>
+      <div className="row"><Field label="Address"><textarea name="address" rows={4} maxLength={500} defaultValue={o.address ?? ''} /></Field><div className="stack"><Field label="Company number"><input name="company" maxLength={20} defaultValue={o.company_number ?? ''} /></Field><Field label="VAT number" hint="Leave empty if not registered."><input name="vat" maxLength={20} defaultValue={o.vat_number ?? ''} /></Field></div></div>
+      <p className="more">{`The financial year starts in ${MONTHS[o.year_start_month - 1]}. That was fixed when the organisation was set up, because every period and budget depends on it.`}</p>
+      <div className="buttons"><Send>Save details</Send></div></Form></Sect>
+    <Sect title="Bank accounts" lead={paid ? `Customers are asked to pay into ${paid.name}, the first account here with a sort code and number.` : 'Customers are asked to pay into the first account here that has a sort code and number. None does yet.'}><div className="stack">{banks.map((b) => <BankForm key={b.id} b={b} />)}<Open label="Add a bank account"><BankForm /></Open></div></Sect>
+    <Sect title="Parts in use" lead="Turning a part off takes it out of the menu. Its records are kept, and come back when it is turned on again."><Form act={modules} keep>
+      <fieldset className="ticks"><legend className="unseen">Parts in use</legend>{(Object.keys(MODULES) as Module[]).map((m) => <label key={m} className="tick"><input type="checkbox" name="module" value={m} defaultChecked={hasModule(o, m)} /><span>{MODULES[m].name}<small>{MODULES[m].what}</small></span></label>)}</fieldset>
+      <div className="buttons"><Send>Save parts in use</Send></div></Form></Sect>
+    <Sect title="Limits" lead="What NewBooks lets through by itself, and what it passes to a person."><Form act={limits} keep>
+      <div className="row"><Field label="A finance director also approves requests above" hint="Before VAT, whoever has approved it already."><input name="director" className="n" inputMode="decimal" required defaultValue={plain(Number(s.directorLimit ?? 2_500_000))} /></Field></div>
+      <div className="row"><Field label="Accept a price this much higher (%)" hint="Compared with the price on the order. No more than 25."><input name="percent" className="n" inputMode="decimal" required defaultValue={Number(s.priceTolerancePercent ?? 1)} /></Field><Field label="And this much in total on a line" hint="An increase has to be within both. Set either to 0 to question every one."><input name="pence" className="n" inputMode="decimal" required defaultValue={plain(Number(s.priceTolerancePence ?? 1000))} /></Field></div>
+      <div className="buttons"><Send>Save limits</Send></div></Form></Sect>
+    <Sect id="assistant" title="Claude" lead="NewBooks answers common questions and reads PDF invoices with its own fixed rules. Claude adds questions in any wording, and invoices that were photographed or scanned.">
+      {!key && <Note>This server has no Claude API key, so turning this on changes nothing until whoever runs it adds one.</Note>}
+      <Form act={assistant} keep><label className="tick"><input type="checkbox" name="ai" defaultChecked={s.ai === true} /><span>Use Claude<small>The question, the records looked up to answer it and the invoices to be read are sent to Anthropic, which keeps them for 30 days. Each person's questions only reach records they may see. NewBooks still calculates every figure, and Claude can't change anything.</small></span></label><div className="buttons"><Send>Save</Send></div></Form></Sect>
+    <Sect title="What the work is worth" lead="NewBooks counts the work it does by the minutes a person would have taken. Those are assumptions, so make them yours."><Form act={worth} keep>
+      <div className="row"><Field label="Cost of an hour of finance time" hint="Pay, pension and National Insurance."><input name="hourly" className="n" inputMode="decimal" defaultValue={s.hourlyCost ? plain(Number(s.hourlyCost)) : ''} /></Field></div>
+      <details><summary>Minutes for each task</summary><div className="minutes">{Object.entries(EFFORT).map(([k, e]) => <label key={k}><span>{e.label}</span><input name={`effort.${k}`} className="n" inputMode="decimal" defaultValue={effort(k)} /></label>)}</div></details>
+      <div className="buttons"><Send>Save</Send><Link href="/reports/work-removed">See what has been done</Link></div></Form></Sect>
+    <Sect title="Connections" lead="Set by whoever runs this server."><ul className="checks close">
+      <li><Tell tone={kept ? 'quiet' : mailReady() ? 'good' : 'hold'}>{kept ? 'No email leaves' : mailReady() ? 'Sending email' : 'Not sending email'}</Tell><span><small>{kept ? `${s.trial ? 'This is a trial copy with real addresses in it' : 'This is a demonstration'}, so messages are only marked as sent.` : mailReady() ? 'Orders, invoices, remittances and reminders go out as soon as they are ready.' : 'Messages wait in NewBooks until a mail server is connected. You can still copy or print them.'}</small></span></li>
+      <li><Tell tone={inbox ? 'good' : 'hold'}>{inbox ? 'Receiving email' : 'Not receiving email'}</Tell><span><small>{inbox ? <>Have suppliers send bills and questions to <b>{inbox}</b>, or forward them there.</> : 'Upload invoices under Paying, or have a mail service connected so suppliers can email them in.'}</small></span></li>
+      <li><Tell tone={swept ? 'good' : 'hold'}>{swept ? 'Daily round running' : 'Daily round not run yet'}</Tell><span><small>{swept ? `Last done ${when(swept)}. It sends reminders, chases customers and watches contract dates each working day.` : 'It sends reminders, chases customers and watches contract dates each working day.'}</small></span></li>
+      <li><Tell tone={aiOn(o) ? 'good' : 'quiet'}>{aiOn(o) ? 'Claude connected' : 'Claude not in use'}</Tell><span><small>{key ? 'This server has a key. Each organisation decides whether to use it.' : 'This server has no key.'}</small></span></li>
+      <li><Tell tone="quiet">Paying suppliers</Tell><span><small>NewBooks prepares and approves each run. You make the payment at your bank, from the list it gives you.</small></span></li>
+    </ul></Sect>
+  </Page>;
+}

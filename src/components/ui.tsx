@@ -63,7 +63,7 @@ export function Facts({ items }: { items: ([string, ReactNode] | null | false | 
 }
 export const Go = ({ href, children, plain }: { href: string; children: ReactNode; plain?: boolean }) => <Link className={plain ? 'btn' : 'btn main'} href={href}>{children}</Link>;
 /** A plain download. It must not be fetched ahead of time, so it isn't a Link. */
-export const Get = ({ href, children }: { href: string; children: ReactNode }) => <a className="btn" href={href} download>{children}</a>;
+export const Get = ({ href, plain, children }: { href: string; /** A link rather than a button, for use inside a table. */ plain?: boolean; children: ReactNode }) => <a className={plain ? undefined : 'btn'} href={href} download>{children}</a>;
 export const Empty = ({ children }: { children: ReactNode }) => <p className="empty">{children}</p>;
 export const Note = ({ children, tone = 'plain' }: { children: ReactNode; tone?: 'plain' | 'hold' | 'bad' | 'good' }) => <div className={`note ${tone}`}>{children}</div>;
 /** Views of one list. They are links, so each view can be bookmarked. */

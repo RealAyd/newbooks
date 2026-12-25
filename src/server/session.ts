@@ -20,7 +20,12 @@ export const signedIn = cache(async (): Promise<Ctx | null> => {
   const d = await db(), s = await readSession(d, t);
   return s ? ctxFor(d, s.orgId, s.userId) : null;
 });
-export async function me(): Promise<Ctx> { return (await signedIn()) ?? redirect('/login'); }
+/** Somebody whose password was set for them goes to choose their own before anything else. Only the pages that let them do it pass `first`. */
+export async function me(o: { first?: boolean } = {}): Promise<Ctx> {
+  const c = (await signedIn()) ?? redirect('/login');
+  if (c.temporary && !o.first) redirect('/account');
+  return c;
+}
 
 /** Opens a screen: the person must be signed in and allowed to see it, and the organisation must use that part of NewBooks. */
 export async function screen(p?: Permission | Permission[], m?: Module): Promise<Ctx> {

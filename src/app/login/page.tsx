@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { signIn, signInAs } from '../do';
-import { Field, Form, Send } from '@/components/form';
+import { Field, Form, Secret, Send } from '@/components/form';
 import { demoPeople } from '@/server/auth';
 import { ROLES, Role } from '@/server/context';
 import { db } from '@/server/db/client';
@@ -50,8 +50,8 @@ export default async function Login({ searchParams }: { searchParams: Query }) {
         <h2>{people.length ? 'Sign in to your own books' : 'Sign in'}</h2>
         <Form act={signIn} label="Sign in"><input type="hidden" name="next" value={q.next ?? ''} />
           <Field label="Email"><input name="email" type="email" autoComplete="username" required /></Field>
-          <Field label="Password"><input name="password" type="password" autoComplete="current-password" required /></Field>
-          <div className="buttons"><Send>Sign in</Send>{signUpOpen() && <Link href="/signup">Set up a new organisation</Link>}</div>
+          <Secret label="Password" />
+          <div className="buttons"><Send>Sign in</Send><Link href="/forgotten">I've forgotten my password</Link>{signUpOpen() && <Link href="/signup">Set up a new organisation</Link>}</div>
         </Form>
       </div>
     </section>

@@ -17,5 +17,7 @@ export async function seed(db: Db, today: Day = now()): Promise<void> {
     // Nothing was really emailed, so nothing may be left waiting for a mail server that is connected later.
     await d.q("update messages set status = 'sent', sent_at = created_at + interval '1 minute' where direction = 'out' and status = 'queued'");
     await d.q("select set_config('newbooks.now', '', true)");
+    // The story has already been brought up to today, so the daily round starts tomorrow.
+    await d.q('update organisations set swept_at = now()');
   });
 }

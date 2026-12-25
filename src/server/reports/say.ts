@@ -1,6 +1,6 @@
 import type { Ctx } from '../context';
 import type { Params, Report, Result, Value } from './types';
-import { showDate } from '@/lib/dates';
+import { MONTHS, showDate } from '@/lib/dates';
 import { money, sum } from '@/lib/money';
 
 const n = (v: Value | undefined) => Number(v ?? 0), m = (v: Value | undefined) => money(n(v));
@@ -52,8 +52,9 @@ export function sentence(ctx: Ctx, r: Report, p: Params, x: Result): string | un
     case 'audit-trail': return none ? 'Nothing was recorded in these dates' : `${count(k, 'action')} were recorded${k >= 1000 ? ', the most this report shows' : ''}`;
     case 'vat-transactions': return none ? 'No VAT was recorded in these dates' : `${count(k, 'entry', 'entries')} make up the return`;
     case 'profit-by-month': {
+      const full = (m: string) => MONTHS.find((x) => x.startsWith(m)) ?? m;
       const last = x.rows.filter((w) => w.style === 'total').at(-1)?.cells, months = x.cols.filter((c) => c.key !== 'name' && c.key !== 'total').map((c) => ({ month: c.label, v: n(last?.[c.key]) })).sort((c, d) => d.v - c.v);
-      return !last || months.length < 2 ? undefined : `${months[0].month} was the best month, at ${money(months[0].v)}, and ${months.at(-1)!.month} the weakest, at ${money(months.at(-1)!.v)}`;
+      return !last || months.length < 2 ? undefined : `${full(months[0].month)} was the best month, at ${money(months[0].v)}, and ${full(months.at(-1)!.month)} the weakest, at ${money(months.at(-1)!.v)}`;
     }
     default: return none ? 'There is nothing to show for these dates' : undefined;
   }

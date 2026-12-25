@@ -215,7 +215,8 @@ export async function inspect(ctx: Ctx, m: Project, from?: Files): Promise<{ dat
     for (const a of d.assets) if (a.dep > a.cost || !(a.life > 0) || !(a.cost > 0)) bad.push(`${a.name}: check its cost, depreciation and life`);
     say('assets', 'The asset register agrees', bad, `${d.assets.length} assets agree to the ledger.`);
   } else if (mapped(capital)) out.push({ key: 'assets', title: 'The asset register agrees', state: 'note', detail: `The ledger has ${money(mapped(capital))} of fixed assets and no asset file, so NewBooks can't work out future depreciation.` });
-  say('uncleared', 'Uncleared bank items use a bank account', d.uncleared.filter((u) => !['1200', '1210'].includes(m.mapping[u.account] ?? u.account)).map((u) => `${u.ref} is on ${u.account}`), 'They do.');
+  const banks = (await ctx.db.q<{ code: string }>('select a.code from bank_accounts b join accounts a on a.id = b.account_id where b.org_id = $1', [ctx.org.id])).map((a) => a.code);
+  say('uncleared', 'Uncleared bank items use a bank account', d.uncleared.filter((u) => !banks.includes(m.mapping[u.account] ?? u.account)).map((u) => `${u.ref} is on ${u.account}`), 'They do.');
   say('contracts', 'Contract dates make sense', d.contracts.filter((c) => c.end <= c.start).map((c) => c.title), 'They do.');
   if (d.suppliers.some((s) => s.bank)) out.push({ key: 'bank', title: 'Supplier bank details', state: 'note', detail: 'Bank details come across unverified. Nothing is paid until someone has checked each one.' });
   return { data: d, checks: out };
@@ -391,10 +392,10 @@ export async function attachEvidence(ctx: Ctx, id: string, upload: { name: strin
   return out;
 }
 /** Kept with its original reference, and never mixed into the live ledger. */
-export async function searchArchive(ctx: Ctx, text: string, limit = 200) {
+export async function searchArchive(ctx: Ctx, text: string, limit = 200, on: { from?: Day; to?: Day } = {}) {
   need(ctx, 'documents.view');
   const words = text.trim().split(/\s+/).filter(Boolean).slice(0, 6).map((w) => `%${w.replace(/[\\%_]/g, (m) => `\\${m}`)}%`);
-  return ctx.db.q<{ id: number; date: Day; reference: string; account: string; party: string | null; description: string; amount: number }>("select * from archive_lines where org_id = $1 and ($2::text[] = '{}' or (reference || ' ' || account || ' ' || coalesce(party,'') || ' ' || description) ilike all($2::text[])) order by date desc, id limit $3", [ctx.org.id, words, limit]);
+  return ctx.db.q<{ id: number; date: Day; reference: string; account: string; party: string | null; description: string; amount: number }>("select * from archive_lines where org_id = $1 and ($2::text[] = '{}' or (reference || ' ' || account || ' ' || coalesce(party,'') || ' ' || description) ilike all($2::text[])) and ($4::date is null or date >= $4) and ($5::date is null or date <= $5) order by date desc, id limit $3", [ctx.org.id, words, limit, on.from ?? null, on.to ?? null]);
 }
 export const projects = (ctx: Ctx): Promise<Project[]> => ctx.db.q<Project>('select * from migrations_in where org_id = $1 order by cutover desc', [ctx.org.id]);
 export const getProject = (ctx: Ctx, id: string): Promise<Project> => project(ctx, id);

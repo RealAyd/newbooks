@@ -7,4 +7,4 @@ export function proxy(q: NextRequest): NextResponse {
   to.pathname = '/login'; to.search = from === '/' ? '' : `?next=${encodeURIComponent(from)}`;
   return NextResponse.redirect(to);
 }
-export const config = { matcher: ['/((?!_next/|api/|login|signup|icon|favicon|robots).*)'] };
+export const config = { matcher: ['/((?!_next/|api/|login|signup|forgotten|icon|favicon|robots).*)'] };

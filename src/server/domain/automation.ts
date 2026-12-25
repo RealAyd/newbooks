@@ -1,10 +1,12 @@
-import { Ctx, asSystem, inTx } from '../context';
-import { audit, automated, maybe, raiseTask, sendMessage } from '../core';
+import { Ctx, Org, asSystem, inTx } from '../context';
+import type { Db } from '../db/client';
+import { systemCtx } from '../org';
+import { maybe, raiseTask, remind } from '../core';
 import { chaseOverdue } from './receivables';
 import { raiseNotices } from './contracts';
 import { bankAccounts, autoMatch } from './banking';
-import { deliver } from './mail';
-import { daysBetween, showDate } from '@/lib/dates';
+import { deliver, mailReady } from './mail';
+import { daysBetween, today, weekday } from '@/lib/dates';
 
 export interface Sweep { reminders: number; escalations: number; chased: number; notices: number; matched: number; sent: number }
 const REPEAT = 3, ESCALATE_AFTER = 3;
@@ -19,10 +21,7 @@ export async function sweep(ctx: Ctx): Promise<Sweep> {
        where t.org_id = $1 and t.status = 'open' and t.kind in ('confirm_receipt','approve_requisition','approve_invoice') and (t.due_on < $2 or (t.priority = 'high' and t.created_on < $2)) for update of t`, [c.org.id, c.today]);
     for (const t of late) {
       if (t.last_reminded && daysBetween(t.last_reminded, c.today) < REPEAT) continue;
-      await c.db.q('update tasks set reminders = reminders + 1, last_reminded = $2 where id = $1', [t.id, c.today]);
-      await sendMessage(c, { kind: 'reminder', to: t.email, status: 'queued', entity: t.entity_type, entityId: t.entity_id, subject: t.title, body: `${t.name},\n\n${t.detail ?? t.title}\n\n${t.due_on && t.due_on < c.today ? `This was due on ${showDate(t.due_on)}. ` : ''}Please open NewBooks to complete it.\n\n${c.org.name}` });
-      await audit(c, t.entity_type, t.entity_id, 'reminded', `${t.name} reminded: ${t.title}`);
-      await automated(c, 'reminder', t.entity_type, t.entity_id);
+      await remind(c, t.id);
       r.reminders++;
       if (t.reminders + 1 >= ESCALATE_AFTER && !t.escalated) {
         const boss = await maybe(c, 'select d.manager_user_id as id, d.name from memberships m join departments d on d.id = m.department_id where m.org_id = $1 and m.user_id = $2 and d.manager_user_id is distinct from $2', [c.org.id, t.assignee_id]);
@@ -38,5 +37,44 @@ export async function sweep(ctx: Ctx): Promise<Sweep> {
     for (const b of await bankAccounts(c)) r.matched += await autoMatch(c, b.id);
     return r;
   });
-  return { ...out, sent: await deliver(sys) };
+  const sent = await deliver(sys);
+  await ctx.db.q('update organisations set swept_at = now() where id = $1', [ctx.org.id]);
+  return { ...out, sent };
+}
+
+const london = (at: Date, o: Intl.DateTimeFormatOptions): string => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London', ...o }).format(at);
+/** The daily round for every organisation. One that fails is logged and tried again later, and never stops the others. */
+export async function rounds(d: Db, only: 'all' | 'due' = 'all'): Promise<{ done: number; failed: number; totals: Sweep }> {
+  const totals: Sweep = { reminders: 0, escalations: 0, chased: 0, notices: 0, matched: 0, sent: 0 }, now = today();
+  let done = 0, failed = 0;
+  for (const o of await d.q<Org & { swept_at: string | null }>('select * from organisations order by created_at')) {
+    // Whoever changes the time first does the work, so two copies of NewBooks can't both do it.
+    if (only === 'due' && !(await d.q("update organisations set swept_at = now() where id = $1 and (swept_at is null or (swept_at at time zone 'Europe/London')::date < $2::date) returning id", [o.id, now])).length) continue;
+    try { const s = await sweep(systemCtx(d, o, now)); done++; for (const k of Object.keys(totals) as (keyof Sweep)[]) totals[k] += s[k]; } catch (e) {
+      failed++; console.error(`The daily round failed for organisation ${o.id}`, e);
+      if (only === 'due') await d.q('update organisations set swept_at = $2::timestamptz where id = $1', [o.id, o.swept_at]);
+    }
+  }
+  return { done, failed, totals };
+}
+/** Another try for anything the mail server couldn't take the first time. */
+export async function resend(d: Db): Promise<number> {
+  let sent = 0;
+  if (mailReady()) for (const o of await d.q<Org>("select * from organisations o where exists (select 1 from messages m where m.org_id = o.id and m.direction = 'out' and m.status = 'queued' and m.to_addr is not null)")) sent += await deliver(systemCtx(d, o));
+  return sent;
+}
+/** Runs the round by itself on working days, once the morning has started. A server that sleeps between visits needs a timer calling /api/cron instead. */
+export function startRounds(open: () => Promise<Db>): void {
+  let busy = false;
+  const tick = async () => {
+    const at = new Date(), day = weekday(today()), working = day !== 0 && day !== 6 && Number(london(at, { hour: '2-digit', hourCycle: 'h23' })) >= 7;
+    if (busy) return;
+    busy = true;
+    try {
+      const d = await open(), r = working ? await rounds(d, 'due') : { done: 0, failed: 0 };
+      if (r.done || r.failed) console.log(`Daily round: ${r.done} done, ${r.failed} failed.`);
+      await resend(d);
+    } catch (e) { console.error('The daily round could not start', e); } finally { busy = false; }
+  };
+  setTimeout(() => { void tick(); setInterval(() => void tick(), 600_000).unref(); }, 60_000).unref();
 }

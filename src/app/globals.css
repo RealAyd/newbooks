@@ -163,9 +163,10 @@ td .btn.link { white-space: nowrap; }
 .field { display: grid; gap: 4px; align-content: start; }
 .field > span { font-weight: 560; }
 .field.wide { grid-column: 1 / -1; }
+.secret > label { font-weight: 560; } .secret > span { display: flex; gap: 8px; font-weight: 400; } .secret .btn { flex: none; }
 input:not([type=checkbox], [type=radio], [type=file], [type=hidden]), select, textarea { width: 100%; min-height: 38px; padding: 7px 10px; border: 1px solid #8592A6; border-radius: 4px; background: var(--paper); }
 textarea { min-height: 84px; resize: vertical; line-height: 1.45; }
-input.n { text-align: right; }
+input.n { text-align: right; } .field > input.n { max-width: 200px; }
 input[type=checkbox], input[type=radio] { width: 17px; height: 17px; accent-color: var(--pen); margin: 3px 0 0; flex: none; }
 .tick { display: flex; gap: 9px; align-items: flex-start; }
 .tick small { display: block; }
@@ -328,3 +329,10 @@ td .meter { margin-top: 5px; } td.code { white-space: nowrap; }
 .accruals { border-bottom: 1px solid var(--line); margin-bottom: 16px; } .accruals li { display: flex; gap: 12px 24px; justify-content: space-between; align-items: center; padding: 11px 0; border-top: 1px solid var(--line); } .accruals .tick { flex: 1; } .accruals .field { width: 130px; margin: 0; }
 .months { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px 16px; }
 tr.over td:first-child { box-shadow: inset 3px 0 0 var(--red); padding-left: 10px; } tr.chosen { background: var(--wash); } tr.chosen td:first-child { font-weight: 640; }
+.ticks { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px 26px; } .tick small { color: var(--ink-2); max-width: 74ch; }
+.roles { max-width: 900px; border-bottom: 1px solid var(--line); } .roles div { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 2px 22px; padding: 9px 0; border-top: 1px solid var(--line); } .roles dt { font-weight: 560; } .roles dd { color: var(--ink-2); max-width: 74ch; }
+.minutes { max-width: 620px; border-bottom: 1px solid var(--line); margin-top: 8px; } .minutes label { display: flex; justify-content: space-between; align-items: center; gap: 18px; padding: 5px 0; border-top: 1px solid var(--line); } .minutes input.n { width: 86px; flex: none; }
+.talk { display: grid; gap: 20px; max-width: 78ch; } .talk h3 { display: flex; justify-content: space-between; gap: 16px; } .talk h3 small { font-weight: 400; color: var(--ink-2); } .talk p { margin: 4px 0 8px; white-space: pre-line; } .talk blockquote { margin: 0; padding: 12px 16px; background: var(--wash); white-space: pre-line; }
+.checks.close li > .status { flex: 0 0 230px; }
+.whoami a { color: inherit; text-decoration: none; } .whoami a:hover { text-decoration: underline; }
+@media (max-width: 820px) { .roles div { grid-template-columns: 1fr; } .checks.close li { flex-wrap: wrap; } .checks.close li > .status { flex-basis: 100%; } }

@@ -31,6 +31,8 @@ export interface Ctx {
   db: Db; org: Org; today: Day;
   userId: string | null; userName: string; role: Role;
   departmentId: string | null; supplierId: string | null; approvalLimit: number;
+  /** Their password was set by someone else. They choose their own before anything else. */
+  temporary?: boolean;
   /** Set when NewBooks acts by itself. The audit log then names NewBooks, not the person whose click set it off. */
   system?: boolean;
 }

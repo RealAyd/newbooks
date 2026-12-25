@@ -1,4 +1,4 @@
-import { Ctx, UserError, asSystem, inTx, need, allowed } from '../context';
+import { Ctx, UserError, asSystem, can, inTx, need, allowed } from '../context';
 import { audit, automated, finishTasks, maybe, nextNumber, one, raiseTask, sendMessage } from '../core';
 import { control, post, postingDate } from './ledger';
 import { position } from './budgets';
@@ -65,7 +65,7 @@ export async function createRequisition(ctx: Ctx, r: NewRequisition): Promise<{ 
 /** Who needs to approve, and why. Written down as steps so the reason is visible to everyone. */
 async function route(ctx: Ctx, id: string, number: string, total: number, over: boolean, dept: any, requester: string): Promise<void> {
   const steps: { approver?: string; role?: string; reason: string }[] = [];
-  const mgr = dept.manager_user_id ? await maybe(ctx, 'select user_id, approval_limit from memberships where org_id = $1 and user_id = $2 and active', [ctx.org.id, dept.manager_user_id]) : null;
+  const holder = dept.manager_user_id ? await maybe(ctx, 'select user_id, role, approval_limit from memberships where org_id = $1 and user_id = $2 and active', [ctx.org.id, dept.manager_user_id]) : null, mgr = holder && can(holder.role, 'req.approve') ? holder : null;
   const ownRequest = mgr?.user_id === requester;
   if (mgr && !ownRequest) steps.push({ approver: mgr.user_id, reason: `${dept.name} budget holder` });
   if (!mgr || ownRequest) steps.push({ role: 'finance_manager', reason: ownRequest ? 'Requested by the budget holder, so finance approves' : `${dept.name} has no budget holder` });

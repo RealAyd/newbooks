@@ -1,6 +1,6 @@
 import type { Ctx, Role } from './context';
 import { UserError } from './context';
-import type { Day } from '@/lib/dates';
+import { type Day, showDate } from '@/lib/dates';
 
 /** Exactly one row, or a clear message. Always scoped by the caller's SQL to ctx.org.id. */
 export async function one<T = any>(ctx: Ctx, sql: string, params: unknown[], missing = 'That record was not found.'): Promise<T> {
@@ -55,17 +55,30 @@ export async function automated(ctx: Ctx, kind: keyof typeof EFFORT, entity: str
 export interface NewTask { kind: string; title: string; detail?: string; entity: string; entityId: string; assignee?: string | null; role?: Role | null; due?: Day | null; high?: boolean }
 /** One open task per kind and record. Raising it again refreshes the wording instead of duplicating it. */
 export async function raiseTask(ctx: Ctx, t: NewTask): Promise<void> {
+  // Work given to somebody who has left would never be seen, so it goes to whoever has the role.
+  const who = t.assignee && (await maybe(ctx, 'select 1 from memberships where org_id = $1 and user_id = $2 and active', [ctx.org.id, t.assignee])) ? t.assignee : null;
   await ctx.db.q(
     `insert into tasks (org_id, kind, title, detail, entity_type, entity_id, assignee_id, assignee_role, due_on, priority, created_on)
      values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
      on conflict (org_id, kind, entity_id) where status = 'open'
      do update set title = excluded.title, detail = excluded.detail, assignee_id = excluded.assignee_id, assignee_role = excluded.assignee_role, priority = excluded.priority`,
-    [ctx.org.id, t.kind, t.title, t.detail ?? null, t.entity, t.entityId, t.assignee ?? null, t.assignee ? null : t.role ?? 'finance_manager', t.due ?? null, t.high ? 'high' : 'normal', ctx.today]);
+    [ctx.org.id, t.kind, t.title, t.detail ?? null, t.entity, t.entityId, who, who ? null : t.role ?? 'finance_manager', t.due ?? null, t.high ? 'high' : 'normal', ctx.today]);
 }
 export async function finishTasks(ctx: Ctx, kind: string | string[], entityId: string, how: 'done' | 'cancelled' = 'done'): Promise<number> {
   const r = await ctx.db.q('update tasks set status = $4, done_at = nb_now(), done_by = $5 where org_id = $1 and kind = any($2::text[]) and entity_id = $3 and status = \'open\' returning id',
     [ctx.org.id, Array.isArray(kind) ? kind : [kind], entityId, how, ctx.system ? null : ctx.userId]);
   return r.length;
+}
+
+/** Reminds the person who has the work, by email as well as on their list, and records that it was done. */
+export async function remind(ctx: Ctx, taskId: string, why?: string): Promise<{ reminders: number; name: string } | null> {
+  const [t] = await ctx.db.q("select t.*, u.name, u.email from tasks t join users u on u.id = t.assignee_id where t.org_id = $1 and t.id = $2 and t.status = 'open'", [ctx.org.id, taskId]);
+  if (!t) return null;
+  await ctx.db.q('update tasks set reminders = reminders + 1, last_reminded = $2 where id = $1', [t.id, ctx.today]);
+  await sendMessage(ctx, { kind: 'reminder', to: t.email, status: 'queued', entity: t.entity_type, entityId: t.entity_id, subject: t.title, body: `${t.name},\n\n${t.detail ?? t.title}\n\n${why ? `${why} ` : ''}${t.due_on && t.due_on < ctx.today ? `This was due on ${showDate(t.due_on)}. ` : ''}Please open NewBooks to complete it.\n\n${ctx.org.name}` });
+  await audit(ctx, t.entity_type, t.entity_id, 'reminded', `${t.name} reminded: ${t.title}${why ? ` ${why}` : ''}`);
+  await automated(ctx, 'reminder', t.entity_type, t.entity_id);
+  return { reminders: t.reminders + 1, name: t.name };
 }
 
 export interface NewMessage { kind: string; to: string | null; subject: string; body: string; status: 'draft' | 'queued'; entity?: string; entityId?: string; supplierId?: string; customerId?: string; replyTo?: string }

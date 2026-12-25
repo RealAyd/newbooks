@@ -1,7 +1,9 @@
 import { refresh } from 'next/cache';
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
+import { after } from 'next/server';
 import { Ctx, UserError } from './context';
+import { deliver, keepsMail, mailReady } from './domain/mail';
 import { SAID, isId, me } from './session';
 import { Day, isDay, parseDate } from '@/lib/dates';
 import { Pence, parseMoney } from '@/lib/money';
@@ -37,12 +39,19 @@ export async function act(f: FormData, fn: (ctx: Ctx, v: Fields) => Promise<Outc
   const ctx = await me();
   let out: Outcome;
   try { out = await fn(ctx, new Fields(f)); } catch (e) { return { error: inWords(e) }; }
+  await send(ctx);
   if (out && typeof out === 'object') {
     if (out.said) (await cookies()).set(SAID, encodeURIComponent(out.said), { path: '/', maxAge: 30, sameSite: 'lax' });
     redirect(out.go);
   }
   refresh();
   return { done: out || 'Saved.' };
+}
+
+/** Orders, remittances and reminders go as soon as the change that caused them is saved. A mail server can be slow, so the person doesn't wait for it. */
+export async function send(ctx: Ctx): Promise<void> {
+  const go = () => deliver(ctx).catch((e) => console.error('Messages could not be sent', e));
+  if (keepsMail(ctx.org)) await go(); else if (mailReady()) after(go);
 }
 
 export function inWords(e: unknown): string {
