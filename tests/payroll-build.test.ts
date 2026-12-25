@@ -155,6 +155,8 @@ describe('hours and part periods', () => {
   it('knows the least the law allows, and says so', () => {
     expect([leastWage(Y, nobody, '2026-04-01'), leastWage(Y, { born: '2007-05-05', apprenticeFrom: null }, '2026-06-01'), leastWage(Y, { born: '2009-05-05', apprenticeFrom: null }, '2026-06-01'), leastWage(Y, { born: '2000-01-01', apprenticeFrom: '2026-05-01' }, '2026-06-01')]).toEqual([1_271, 1_085, 800, 800]);
     expect(said(new Payroll({ ...nobody, pay: [{ ...nobody.pay[0], amount: 2_400_000, hours: 40 }] }).see('2026-06-10'))).toContain('look: They are paid £11.53 an hour. The least the law allows for them is £12.71.');
+    // An office isn't a job, so for a director it depends on what NewBooks can't know.
+    expect(said(new Payroll({ ...nobody, directorFrom: '2019-01-01', pay: [{ ...nobody.pay[0], amount: 1_260_000, hours: 37.5 }] }).see('2026-06-10'))).toContain('note: They are paid £6.46 an hour. The minimum wage, £12.71 for their age, covers a director only if they have a contract of employment.');
   });
 });
 

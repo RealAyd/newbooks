@@ -7,6 +7,7 @@ import { box } from '@/components/pay';
 import { Table } from '@/components/table';
 import { Go, Note, Page, Sect, Tell } from '@/components/ui';
 import { bankList } from '@/server/choices';
+import { missing } from '@/server/connect/services';
 import { EmployerRow, ScheduleRow, employer, schedules } from '@/server/domain/pay-records';
 import { FREQUENCIES, periodOn, taxYearName } from '@/server/payroll/calendar';
 import { PENSION_ON, RELIEF } from '@/server/payroll/deductions';
@@ -48,7 +49,7 @@ function EmployerFields({ e, banks, y }: { e: EmployerRow | null; banks: { id: s
 }
 export default async function PayrollSettings() {
   const c = await screen('payroll.run', 'payroll'), [e, days, banks, [{ n }]] = await Promise.all([employer(c), schedules(c), bankList(c), c.db.q<{ n: number }>('select count(*) as n from employees where org_id = $1', [c.org.id])]), y = Object.values(YEARS).at(-1)!, live = days.filter((d) => d.active), past = days.filter((d) => !d.active);
-  if (!e) return <Page narrow title="Set up payroll" lead="HMRC sent you a letter with both references when you registered as an employer." back={{ href: '/payroll', label: 'Payroll' }}><Note tone="hold"><p>NewBooks works out pay, but it can&apos;t report it to HMRC yet. Every payment has to be reported on or before the day people are paid, so you need other software for that.</p></Note><Form act={employerForm}><EmployerFields e={null} banks={banks} y={y} /><div className="buttons"><Send>Set up payroll</Send></div></Form></Page>;
+  if (!e) return <Page narrow title="Set up payroll" lead="HMRC sent you a letter with both references when you registered as an employer." back={{ href: '/payroll', label: 'Payroll' }}>{missing('hmrc_online', c.org) ? <Note tone="hold"><p>Every payment has to be reported to HMRC on or before the day people are paid. NewBooks works out each report, but this server isn&apos;t set up to send them yet, so you need other software for that. <Link href="/settings/connections">What it needs</Link></p></Note> : <Note><p>Every payment has to be reported to HMRC on or before the day people are paid. NewBooks has each report ready to send once the pay is approved.</p></Note>}<Form act={employerForm}><EmployerFields e={null} banks={banks} y={y} /><div className="buttons"><Send>Set up payroll</Send></div></Form></Page>;
   const [a, b, d] = y.pension.period.month;
   return <Page title="Payroll settings" lead="How people are paid, and what HMRC and the pension need to know about you." actions={live.length > 0 && !n && <><Go href="/payroll/people/import">Bring people in from a file</Go><Go plain href="/payroll/people/new">Add one person</Go></>}>
     <Sect title="When people are paid" lead="If a pay day isn't a working day, the money goes on the last working day before it.">

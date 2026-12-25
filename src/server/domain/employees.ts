@@ -13,7 +13,7 @@ import { LAST, Plan, YEARS } from '../payroll/years';
 import { Item, Person, familyUntil, zero } from '../payroll/build';
 import { Day, addDays, addMonths, daysBetween, isDay, showDate } from '@/lib/dates';
 import { money } from '@/lib/money';
-import { listed } from '@/lib/words';
+import { few, listed } from '@/lib/words';
 
 const clean = (v?: string | null): string | null => v?.replace(/\s+/g, ' ').trim() || null;
 const day = (d: Day | null | undefined, what: string): Day => { if (!d || !isDay(d)) throw new UserError(`${what} needs a date.`); return d; };
@@ -108,7 +108,7 @@ export async function useSchedule(ctx: Ctx, id: string, on: boolean): Promise<vo
     if (s.active === on) return;
     if (!on) {
       const who = await c.db.q<EmployeeRow>('select * from employees where org_id = $1 and schedule_id = $2 and (left_on is null or left_on >= $3) order by last_name, first_names, number', [c.org.id, id, c.today]);
-      if (who.length) throw new UserError(`${listed([...who.slice(0, 3).map(fullName), ...(who.length > 3 ? [`${who.length - 3} more`] : [])])} ${who.length === 1 ? 'is' : 'are'} still paid on it.`);
+      if (who.length) throw new UserError(`${few(who.map(fullName), 3)} ${who.length === 1 ? 'is' : 'are'} still paid on it.`);
       const open = await maybe<{ number: string }>(c, "select number from pay_runs where org_id = $1 and schedule_id = $2 and status in ('draft','submitted','approved') order by pay_day, number limit 1", [c.org.id, id]);
       if (open) throw new UserError(`${open.number} isn't finished yet.`);
     }

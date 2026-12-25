@@ -34,6 +34,11 @@ function Next({ a, now, run, many }: { a: Ahead; now: string; run: boolean; many
   return <li><Mark tone="quiet" /><span><b>{name}</b><small>{a.draft ? `It comes after ${a.draft}, which is still being checked.` : `${count(a.people, 'person', 'people')} to be paid on ${showDate(p.bank)}. ${a.works <= now ? 'NewBooks works it out in tonight\'s round.' : `NewBooks works it out on ${showDate(a.works)}.`}`}</small></span>
     {run && !a.draft && !far && <Form act={prepare} className="plain-form"><input type="hidden" name="schedule" value={a.schedule.id} /><Send kind="plain" small>Work it out now</Send></Form>}</li>;
 }
+/** What HMRC still has to be told. */
+function Tell({ list, now }: { list: { title: string; due: Day }[]; now: Day }) {
+  const [t] = list, many = list.length > 1;
+  return <li><Mark tone={t.due < now ? 'hold' : 'wait'} /><span><b>{many ? `Send HMRC ${list.length} reports` : t.title}</b><small>{t.due < now ? `${many ? 'The first' : 'It'} was due by ${showDate(t.due)}.` : `HMRC has to have ${many ? 'the first' : 'it'} by ${showDate(t.due)}.`}</small></span><Link href="/payroll/hmrc">{many ? 'See them' : 'See it'}</Link></li>;
+}
 /** What is still missing before anybody can be paid. */
 function SetUp({ done, next }: { done: [string, string, boolean, string, string][]; next: string }) {
   return <Sect title="Setting up payroll" lead={next}><ul className="checks close">{done.map(([title, detail, ok, href, go]) => <li key={title}><Mark tone={ok ? 'good' : 'hold'} /><span><b>{title}</b><small>{detail}</small><span className="unseen">{ok ? ' Done.' : ' Not done yet.'}</span></span><Link href={href}>{go}</Link></li>)}</ul></Sect>;
@@ -55,8 +60,9 @@ export default async function Payroll({ searchParams }: { searchParams: Query })
   if (!e) return <Page title="Payroll" lead="NewBooks works out everybody's pay, tax, National Insurance and pension from HMRC's rules, makes their payslips, and puts the cost in the ledger." actions={run && <Go href="/payroll/settings">Set up payroll</Go>}>
     {run ? <Sect title="What you need"><ul className="prose"><li>Your employer PAYE reference and Accounts Office reference, from the letter HMRC sent when you registered as an employer.</li><li>For each person: their P45 or starter checklist, National Insurance number, address, date of birth, pay and bank details. A file from your old payroll can bring them all in at once.</li><li>If anybody has been paid somewhere else since 6 April, what they were paid and the tax taken so far.</li></ul></Sect> : <p>It hasn&apos;t been set up here yet. A management accountant, finance manager or finance director can do it.</p>}
   </Page>;
-  const [days, staff, next, runs, ...owed] = await Promise.all([
-    schedules(c), people(c), ahead(c),
+  const [days, staff, next, tell, runs, ...owed] = await Promise.all([
+    // Everything HMRC still has to be told is on somebody's list already.
+    schedules(c), people(c), ahead(c), c.db.q<{ title: string; due: Day }>("select title, due_on as due from tasks where org_id = $1 and status = 'open' and kind in ('tell_hmrc','tell_hmrc_month') order by due_on, title", [c.org.id]),
     c.db.q<Row>(`select r.id, r.number, r.kind, r.starts_on, r.ends_on, r.pay_day, r.bank_day, r.status, k.frequency, k.name as schedule, u.name as sent, t.*, (select count(*) from jsonb_array_elements(r.flags) f where f->>'level' = 'stop') + (select count(*) from payslips s, jsonb_array_elements(s.flags) f where s.run_id = r.id and f->>'level' = 'stop') as stops
       from pay_runs r join pay_schedules k on k.id = r.schedule_id left join users u on u.id = r.submitted_by cross join lateral (select count(*) as people, coalesce(sum(s.gross),0) as gross, coalesce(sum(s.net),0) as net, coalesce(sum(s.net - coalesce((select sum(p.amount) from pay_payments p where p.run_id = s.run_id and p.employee_id = s.employee_id and p.cancelled_on is null), 0)),0) as left from payslips s where s.run_id = r.id) t
       where r.org_id = $1 order by r.pay_day desc, r.number desc limit $2`, [c.org.id, n + 1]),
@@ -75,7 +81,7 @@ export default async function Payroll({ searchParams }: { searchParams: Query })
       ['The people you pay', staff.length ? `${count(staff.length, 'person', 'people')} added.` : 'Add them one at a time, or bring them in from your old payroll.', staff.length > 0, staff.length ? '/payroll/people' : '/payroll/people/import', staff.length ? 'See them' : 'Bring them in'],
     ]} />}
     {wait.length > 0 && <Note tone="hold"><p>{`${wait.length === 1 ? `${wait[0].name} has` : `${wait.length} people have`} something missing from ${wait.length === 1 ? 'their' : 'their'} record. `}<Link href="/payroll/people?view=missing">See what is missing</Link></p></Note>}
-    {(open.length > 0 || (staff.length > 0 && next.length > 0)) && <Sect title="What comes next"><ul className="checks close">{open.map((r) => <Step key={r.id} r={r} />)}{staff.length > 0 && next.map((a) => <Next key={a.schedule.id} a={a} now={c.today} run={run} many={many} />)}</ul>{run && <div className="below"><ExtraPay c={c} live={live} /></div>}</Sect>}
+    {(open.length > 0 || tell.length > 0 || (staff.length > 0 && next.length > 0)) && <Sect title="What comes next"><ul className="checks close">{open.map((r) => <Step key={r.id} r={r} />)}{tell.length > 0 && <Tell list={tell} now={c.today} />}{staff.length > 0 && next.map((a) => <Next key={a.schedule.id} a={a} now={c.today} run={run} many={many} />)}</ul>{run && <div className="below"><ExtraPay c={c} live={live} /></div>}</Sect>}
     {due.length > 0 && <Sect title="Owed on what has been paid" lead={late.length ? `${count(late.length, 'payment')} should have been made by now.` : undefined} aside={<Link href="/payroll/owed">See how to pay them</Link>}>
       <Table caption="Owed on what has been paid" rows={due.slice(0, 8)} keyOf={(x: Owed) => `${x.kind} ${x.whose} ${x.upto}`} cols={[{ key: 'to', label: 'To' }, { key: 'label', label: 'For' }, { key: 'due', label: 'Has to arrive by', cell: (x) => <>{showDate(x.due)}{x.due < c.today && <span className="sub">Late</span>}</> }, { key: 'left', label: 'Amount', kind: 'money' }]} />
       {due.length > 8 && <p className="more"><Link href="/payroll/owed">{`${due.length - 8} more`}</Link></p>}</Sect>}

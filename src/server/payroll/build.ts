@@ -245,7 +245,9 @@ export function build(p: Person, r: RunIn, e: Employer, typed: Typed[]): Built {
   const hours = lines.some((l) => l.kind === 'hours') ? sum(lines, (l) => (l.kind === 'hours' || l.kind === 'overtime' ? l.quantity ?? 0 : 0)) : null, cut = sum(lines, (l) => (l.kind === 'sacrifice' ? -l.amount : 0)) + given;
   if (least && pay && !after && regular && niable) {
     const share = week ? mulDiv(cut * times, 1, Math.max(1, Math.round(52 * week))) : 0, now = (rate ?? Infinity) - share;
-    if (now < least) flag('look', `They are paid ${money(now)} an hour${share ? ' after what they give up' : ''}. The least the law allows for them is ${money(least)}.`);
+    // Somebody who is only a director isn't covered by it, and nothing here says whether they have a contract as well.
+    const only = !!p.directorFrom && p.directorFrom <= per.end && (!p.directorTo || p.directorTo >= per.start), says = `They are paid ${money(now)} an hour${share ? ' after what they give up' : ''}.`;
+    if (now < least) flag(only ? 'note' : 'look', only ? `${says} The minimum wage, ${money(least)} for their age, covers a director only if they have a contract of employment.` : `${says} The least the law allows for them is ${money(least)}.`);
   }
   for (const l of lines) if (l.by && l.was !== undefined && l.was !== null && l.kind !== 'hours' && l.was !== l.amount) flag('look', `${l.name} was changed by ${l.by} from ${money(l.was)} to ${money(l.amount)}${l.note ? `: ${l.note}` : ''}.`);
   if (p.niBasis !== 'standard' && p.niUntil && p.niUntil >= per.start && p.niUntil <= addMonths(per.end, 1)) flag('note', `${NI_BASIS[p.niBasis]} ends on ${showDate(p.niUntil)}.`);

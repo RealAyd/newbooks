@@ -15,7 +15,7 @@ import { listed } from '@/lib/words';
 
 const KINDS = Object.keys(LEAVE) as Leave[], PAID = KINDS.filter((k) => LEAVE[k].pay), FAMILY = KINDS.filter(isFamily);
 /** What the date asked for with each kind of leave is, in a list. */
-const ABOUT: Partial<Record<Leave, string>> = { maternity: 'Baby due', paternity: 'Baby due', shared: 'Baby due', adoption: 'Matched', bereavement: 'Child died', neonatal: 'In neonatal care from' };
+const ABOUT: Partial<Record<Leave, string>> = { maternity: 'Baby due', paternity: 'Baby due', shared: 'Baby due', adoption: 'Matched', bereavement: 'Bereavement on', neonatal: 'In neonatal care from' };
 const FORM = 'https://www.gov.uk/government/publications/statutory-sick-pay-employee-not-entitled-form-for-employers';
 const dates = (from: Day, to: Day | null): string => (to ? (to === from ? showDate(from) : `${showDate(from)} to ${showDate(to)}`) : `From ${showDate(from)}`);
 

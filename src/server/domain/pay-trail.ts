@@ -2,10 +2,12 @@ import { Ctx, UserError, allowed } from '../context';
 import { one } from '../core';
 import { docsFor } from './documents';
 import { Owes, owedOf } from './pay-owed';
+import { placesOf, runTold } from './paye-filing';
 import { payslipPaper, payslipsPaper } from './pay-papers';
 import { ScheduleRow, fullName } from './pay-records';
 import { Run, Workings, runName, sameAsPayslips } from './payroll';
 import { Evidence, Slip, Trail, bankSlip, finish, journalOf } from './trail';
+import { readReport, reportCsv } from '../payroll/rti-read';
 import { toCsv } from '@/lib/csv';
 import { Day, showDate } from '@/lib/dates';
 import { money, sum } from '@/lib/money';
@@ -60,6 +62,8 @@ export async function payTrail(ctx: Ctx, runId: string, slipId: string | null = 
     if (!paid.length) slips.push({ stage: 'bank', state: 'waiting', title: 'Bank', number: null, date: null, amount: null, who: null, href: null, entity: null, docs: [], journal: null, lines: ['Not on a bank statement yet'] });
   }
   if (stands) evidence.push({ what: who ? 'Paid' : 'Everybody has been paid', ok: left <= 0, detail: left > 0 ? `${money(left)} is still to pay` : who ? `${money(who.net)} in all` : `${people(all.n)}, ${money(all.net)}` });
+  const told = await runTold(ctx, r);
+  if (told) evidence.push({ what: off ? 'HMRC told that it was cancelled' : 'Reported to HMRC', ok: told.ok, detail: told.says.replace(/\.$/, '') });
   // What was kept back is sent on by the month, so the checks look at the month this pay fell in.
   if (stands && !who) for (const kind of ['paye', 'pensions', 'pay_other'] as const) {
     const mine = (await owedOf(ctx, kind)).rows.filter((x) => x.upto >= r.pay_day && x.total > 0), end = mine[0]?.upto, xs = mine.filter((x) => x.upto === end), due = sum(xs, (x) => Math.max(0, x.left));
@@ -72,13 +76,20 @@ export async function payTrail(ctx: Ctx, runId: string, slipId: string | null = 
 export async function payFiles(ctx: Ctx, type: string, id: string, t: Trail): Promise<{ name: string; data: string | Uint8Array }[]> {
   const run = t.related.find((x) => x.type === 'pay_run')?.id, slip = t.related.find((x) => x.type === 'payslip')?.id;
   if (!run) return [];
+  // The reports as HMRC has them, and only the person asked about when it is one payslip.
+  const told = await runTold(ctx, await one<Run>(ctx, 'select * from pay_runs where org_id = $1 and id = $2', [ctx.org.id, run])), who = t.related.find((x) => x.type === 'employee')?.id, reports: { name: string; data: string }[] = [];
+  for (const f of told?.sent ?? []) {
+    if (f.status === 'refused' || !f.body) continue;
+    const r = readReport(f.body), places = slip ? (await placesOf(ctx, f.id)).filter((p) => p.employee_id === who).map((p) => p.place) : null, people = places ? r.people.filter((p) => places.includes(p.place)) : r.people;
+    if (people.length) reports.push({ name: `HMRC ${f.title}.csv`, data: reportCsv({ ...r, people }) });
+  }
   if (slip) {
     const p = await payslipPaper(ctx, slip), { workings: w } = await one<{ workings: Workings }>(ctx, 'select workings from payslips where org_id = $1 and id = $2', [ctx.org.id, slip]);
-    return [{ name: 'Payslip.pdf', data: p.data }, { name: 'How it was worked out.csv', data: toCsv([['Part', 'Step', 'Amount', 'Detail'], ...(w.steps ?? []).flatMap((x) => x.steps.flatMap((s) => [[x.title, s.label, s.amount === undefined ? null : s.amount / 100, s.note ?? ''], ...(s.items ?? []).map((i) => [x.title, `${s.label}: ${i.text}`, i.amount / 100, ''])]))]) }];
+    return [{ name: 'Payslip.pdf', data: p.data }, { name: 'How it was worked out.csv', data: toCsv([['Part', 'Step', 'Amount', 'Detail'], ...(w.steps ?? []).flatMap((x) => x.steps.flatMap((s) => [[x.title, s.label, s.amount === undefined ? null : s.amount / 100, s.note ?? ''], ...(s.items ?? []).map((i) => [x.title, `${s.label}: ${i.text}`, i.amount / 100, ''])]))]) }, ...reports];
   }
   const rows = await ctx.db.q<Record<string, any>>("select e.number, e.first_names || ' ' || e.last_name as name, d.name as department, s.* from payslips s join employees e on e.id = s.employee_id left join departments d on d.id = s.department_id where s.org_id = $1 and s.run_id = $2 order by e.number", [ctx.org.id, run]);
   const cols: [string, string][] = [['Pay before deductions', 'gross'], ['Taxable pay', 'taxable'], ['Tax', 'tax'], ['National Insurance', 'ni_employee'], ['Student loan', 'student'], ['Postgraduate loan', 'postgrad'], ['Pension', 'pension_employee'], ['Orders', 'taken'], ['Other deductions', 'deducted'], ['Paid to them', 'net'], ['Employer National Insurance', 'ni_employer'], ['Employer pension', 'pension_employer']];
   const line = (first: unknown[], of: (k: string) => number) => [...first, ...cols.map(([, k]) => of(k) / 100)] as (string | number | null)[];
   return [{ name: 'Pay by person.csv', data: toCsv([['Number', 'Name', 'Department', 'Tax code', 'National Insurance letter', ...cols.map(([x]) => x)], ...rows.map((x) => line([x.number, x.name, x.department, `${x.tax_code}${x.tax_week1 ? ' X' : ''}`, x.ni_letter], (k) => x[k])), line(['Total', '', '', '', ''], (k) => sum(rows, (x) => x[k]))]) },
-    ...(rows.length ? [{ name: 'Payslips.pdf', data: (await payslipsPaper(ctx, run)).data }] : [])];
+    ...(rows.length ? [{ name: 'Payslips.pdf', data: (await payslipsPaper(ctx, run)).data }] : []), ...reports];
 }

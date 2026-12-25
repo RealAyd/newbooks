@@ -17,7 +17,7 @@ import type { Scheme } from '../payroll/deductions';
 import { Day, addDays, addMonths, isDay, showDate } from '@/lib/dates';
 import { parseCsv } from '@/lib/csv';
 import { bp, lineTotal, money, parseHours, sum } from '@/lib/money';
-import { linesOf, listed, plain, upper } from '@/lib/words';
+import { few, linesOf, listed, plain, upper } from '@/lib/words';
 
 export interface Run {
   id: string; number: string; schedule_id: string; kind: 'regular' | 'extra'; starts_on: Day; ends_on: Day; pay_day: Day; bank_day: Day; tax_year: number; tax_month: number;
@@ -415,7 +415,7 @@ export async function approvePay(ctx: Ctx, runId: string): Promise<{ net: number
     const now = await workOut(c, r), kept = await c.db.q<any>('select s.*, coalesce((select jsonb_agg(jsonb_build_array(l.key, l.amount) order by l.key) from payslip_lines l where l.payslip_id = s.id), \'[]\') as ls from payslips s where s.org_id = $1 and s.run_id = $2', [c.org.id, r.id]);
     const print = (f: Record<string, unknown>, ls: [string, number][]) => JSON.stringify([...['tax_code', 'tax_week1', 'ni_letter', 'gross', 'taxable', 'niable', 'tax', 'ni_employee', 'ni_employer', 'student', 'postgrad', 'pension_employee', 'pension_employer', 'taken', 'deducted', 'net', 'department_id', 'fund_id', 'enrolled_on'].map((k) => f[k] ?? null), [...ls].sort((x, y) => (x[0] < y[0] ? -1 : 1))]);
     const was = new Map(kept.map((k) => [k.employee_id as string, print(k, k.ls)])), changed = [...now.made.filter(({ p, b }) => was.get(p.id) !== print(figures({ p, b }), b.lines.map((l) => [l.key, l.amount]))).map(({ p }) => p.name), ...(await Promise.all(kept.filter((k) => !now.made.some(({ p }) => p.id === k.employee_id)).map((k) => nameOf(c, k.employee_id))))];
-    if (changed.length) throw new UserError(`The record of ${listed(changed.slice(0, 4))}${changed.length > 4 ? ` and ${changed.length - 4} more` : ''} has changed since this was checked. Send it back so that it is worked out again.`);
+    if (changed.length) throw new UserError(`The record of ${few(changed, 4)} has changed since this was checked. Send it back so that it is worked out again.`);
     const side = await employerSide(c, e, r), j = await post(asSystem(c), await entries(c, r, side));
     await c.db.q("update pay_runs set status = 'approved', approved_by = $2, approved_at = nb_now(), one_person = $3, allowance = $4, recovered = $5, compensation = $6, levy = $7, journal_id = $8 where id = $1", [r.id, c.userId, !!alone, side.allowance, side.recovered, side.compensation, side.levy, j.id]);
     await finishTasks(c, 'approve_pay', r.id);

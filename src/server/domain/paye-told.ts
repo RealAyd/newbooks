@@ -5,7 +5,7 @@ import { EmployeeRow, EmployerRow, STANDS, ScheduleRow, schedules } from './pay-
 import { type Run, expected, nextUnpaid } from './payroll';
 import type { NiYear, PayYear } from './pay-year';
 import { Paid, NiPaid, NiSoFar, Final, Inactive, Stat, levyDue } from '../payroll/rti';
-import { Frequency, taxMonth, taxMonthDates, taxYear, taxYearEnd } from '../payroll/calendar';
+import { Frequency, taxMonth, taxMonthDates, taxYear, taxYearEnd, taxYearName } from '../payroll/calendar';
 import { STATUTORY } from '../payroll/slip';
 import { type Plan, YEARS } from '../payroll/years';
 import { Day, addDays, showDate } from '@/lib/dates';
@@ -188,7 +188,8 @@ export async function monthsDue(c: Ctx, e: EmployerRow, { filings, jobs: reports
   let wait: string | null = null;
   for (let n = first; n <= now; n++) {
     const { year, month, start, end } = monthAt(n), y = YEARS[year], over = c.today > end, mine = runs.filter((r) => r.tax_year === year && r.tax_month === month);
-    if (!y || (ended && start > ended)) break;
+    if (ended && start > ended) break;
+    if (!y) { wait = `NewBooks doesn't have HMRC's rates for ${taxYearName(year)}, so it can't say anything about that tax year. Install the version that has them.`; break; }
     const paid = mine.some((r) => STAND.includes(r.status) && r.some), open = mine.find((r) => OPEN.includes(r.status)), coming = missed && missed <= end;
     if (open || coming || (!over && !paid)) {
       if (over) wait = `${open ? `${open.number} is still open` : `Nobody has been paid for ${showDate(missed)} yet`}, so the summary for ${showDate(start)} to ${showDate(end)} has to wait.`;

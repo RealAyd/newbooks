@@ -19,6 +19,9 @@ export interface Online {
 export const ONLINE = 'select f.*, u.name as by from filings f left join users u on u.id = f.sent_by';
 const KINDS = "('fps','eps','ct')";
 export const online = (ctx: Ctx, id: string): Promise<Online> => one<Online>(ctx, `${ONLINE} where f.org_id = $1 and f.id = $2 and f.kind in ${KINDS}`, [ctx.org.id, id], 'That was not found.');
+/** Whether something that was refused was refused by HMRC, and not by its front door or before it left. */
+export const reached = (f: string): string => `(${f}.answer->'faults' is not null and ${f}.answer->'signIn' is null)`;
+export const wasRefused = (f: Pick<Online, 'status' | 'answer'>): boolean => f.status === 'refused' && !!f.answer.faults?.length && !f.answer.signIn;
 /** Its outcome isn't known: no answer came back, or not one that settles it. */
 export const isLost = (f: Pick<Online, 'status' | 'sent_at'>): boolean => f.status === 'unknown' || (f.status === 'sending' && Date.now() - Date.parse(f.sent_at) > 180_000);
 

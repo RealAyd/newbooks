@@ -10,7 +10,7 @@ export const LEAVE = {
   adoption: { name: 'Adoption', pay: 'Statutory adoption pay', weeks: 39, line: 'sap', asks: 'Date they were matched with the child' },
   paternity: { name: 'Paternity', pay: 'Statutory paternity pay', weeks: 2, line: 'spp', asks: 'Date the baby is due' },
   shared: { name: 'Shared parental', pay: 'Statutory shared parental pay', weeks: 37, line: 'shpp', asks: 'Date the baby is due' },
-  bereavement: { name: 'Parental bereavement', pay: 'Statutory parental bereavement pay', weeks: 2, line: 'spbp', asks: 'Date the child died' },
+  bereavement: { name: 'Parental bereavement', pay: 'Statutory parental bereavement pay', weeks: 2, line: 'spbp', asks: 'Date of the bereavement' },
   neonatal: { name: 'Neonatal care', pay: 'Statutory neonatal care pay', weeks: 12, line: 'sncp', asks: 'Date the baby went into neonatal care' },
   unpaid: { name: 'Unpaid leave', pay: null, weeks: 0, line: null, asks: null },
   strike: { name: 'Strike', pay: null, weeks: 0, line: null, asks: null },

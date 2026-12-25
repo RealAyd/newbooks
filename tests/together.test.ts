@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { World, invariants, world } from './world';
-import { Ctx, UserError, still } from '@/server/context';
+import { Ctx, UserError, inTx, still } from '@/server/context';
 import { sweep } from '@/server/domain/automation';
 import { importStatement, reconcile } from '@/server/domain/banking';
 import { submitJournal } from '@/server/domain/ledger';
@@ -36,6 +36,12 @@ describe('people working at the same moment', () => {
     await Promise.allSettled(['assistant', 'accountant', 'manager', 'director'].map((p) => proposeRun(w.as(p), '2026-10-14', w.bank)));
     expect(await w.db.q('select invoice_id from payment_run_items where org_id = $1 group by invoice_id having count(*) > 1', [w.org.id])).toEqual([]);
     expect((await w.db.q('select 1 from payment_run_items where org_id = $1', [w.org.id])).length).toBe(8);
+  });
+  it('answers questions asked at once inside one change in turn, and undoes all of it when one fails', async () => {
+    const c = w.as('manager'), name = async () => (await w.db.q('select name from organisations where id = $1', [w.org.id]))[0].name, was = await name();
+    expect(await inTx(c, async (d) => (await Promise.all([3, 1, 2].map((n) => d.db.q<{ n: number }>('select $1::int as n, pg_sleep($2::float8)', [n, n / 100])))).map(([r]) => r.n))).toEqual([3, 1, 2]);
+    await expect(inTx(c, async (d) => { await Promise.all([d.db.q("update organisations set name = 'Half done' where id = $1", [w.org.id]), d.db.q('select 1/0'), d.db.q('select 1')]); })).rejects.toThrow('division by zero');
+    expect(await name()).toBe(was); expect(await inTx(c, (d) => d.db.q('select 1 as n'))).toEqual([{ n: 1 }]);
   });
   it('reads a report from one moment, however much is posted meanwhile, and changes nothing', async () => {
     const entries = async (c: Ctx) => (await c.db.q<{ n: number }>('select count(*) as n from journals where org_id = $1', [c.org.id]))[0].n;

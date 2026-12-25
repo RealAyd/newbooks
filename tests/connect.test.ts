@@ -94,6 +94,14 @@ describe('calling another service', () => {
     const got = occasions([c('09:00:09', 'VAT paid'), c('09:00:08', 'VAT owed'), c('09:00:06', 'keys for this connection'), c('09:00:05', 'VAT owed', { status: 401, problem: 'No' }), c('08:00:00', 'VAT owed', { by: null, status: 503, problem: 'Away' }), c('07:59:59', 'keys for this connection', { by: 'Tom' })]);
     expect(got.map((o) => [o.at.slice(11, 19), o.by, o.what, o.problem, o.calls.length])).toEqual([['09:00:05', 'Grace', 'VAT owed and VAT paid', null, 4], ['08:00:00', null, 'VAT owed', 'Away', 1], ['07:59:59', 'Tom', 'Keys for this connection', null, 1]]);
   });
+  it('leaves out what only followed something up', () => {
+    const c = (at: string, what: string) => ({ at: `2026-10-14T${at}Z`, service: 'hmrc_online' as const, what, method: 'POST', address: 'x', status: 200, ms: 5, problem: null, reference: null, by: 'Tom' }), said = (...xs: string[]) => occasions(xs.map((x, i) => c(`09:00:0${i}`, x)).reverse()).map((o) => [o.what, o.calls.length]);
+    expect(said('the report of pay on 28 Nov 2026', 'the answer to the report of pay on 28 Nov 2026', 'clearing away an answer')).toEqual([['The report of pay on 28 Nov 2026', 3]]);
+    // Followed up by itself later, that is all there was.
+    expect(said('the answer to the report of pay on 28 Nov 2026')).toEqual([['The answer to the report of pay on 28 Nov 2026', 1]]);
+    expect(said('the answer to the report of pay on 28 Nov 2026', 'clearing away an answer')).toEqual([['The answer to the report of pay on 28 Nov 2026', 2]]);
+    expect(said('clearing away an answer')).toEqual([['Clearing away an answer', 1]]);
+  });
   it('is never done inside a change', async () => { await expect(inTx(w.as('manager'), async (c) => { await call(c, (await linkTo(c, 'hmrc_vat'))!.id, { what: 'x', path: '/' }); })).rejects.toThrow('inside a change'); });
   it('tells what surely didn\'t arrive from what might have', async () => {
     const slow = createServer((q) => { q.on('data', () => undefined).on('end', () => q.socket.destroy()); }); await new Promise<void>((d) => slow.listen(0, '127.0.0.1', d));

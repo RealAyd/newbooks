@@ -3,23 +3,23 @@ import { audit, automated, finishTasks, insertAll, maybe, raiseTask } from '../c
 import { type SignIn, newTransaction } from '../connect/engine';
 import { missing } from '../connect/services';
 import { type Marked } from '../connect/xml';
-import { ONLINE, type Online, chase, findLost, isLost, sendOnline, signInFor } from './online';
+import { ONLINE, type Online, chase, findLost, isLost, reached, sendOnline, signInFor } from './online';
 import { AbsenceRow, EmployeeRow, EmployerRow, employer, fullName, schedules, theEmployer } from './pay-records';
 import { type PayYear, noPay, payExtras, payYears } from './pay-year';
 import { Figures, Filed, Job, Jobs, MonthJob, MonthSaid, SlipRow, State, TheRun, Told, figuresOf, isLast, isNothing, lastSlips, monthId, monthsDue, niSoFar, nothing, paidIn, placeNow, plus, runsDue, slipsOf, states } from './paye-told';
-import { expected } from './payroll';
+import { type Run, expected } from './payroll';
 import { taxMonth, taxMonthDates, taxPeriod, taxWeek, taxYear, taxYearEnd, taxYearName, taxYearStart } from '../payroll/calendar';
 import type { Letter } from '../payroll/ni';
 import { EPS, EpsIn, FPS, Final, Lack, Late, REPORT_YEARS, Reported, eps, fps, keysOf, lacks, lacksRefs, statementFor, totalsTold } from '../payroll/rti';
-import { Day, addDays, addMonths, showDate } from '@/lib/dates';
+import { Day, addDays, addMonths, dayOf, showDate } from '@/lib/dates';
 import { sum } from '@/lib/money';
-import { linesOf, listed } from '@/lib/words';
+import { few, linesOf, listed } from '@/lib/words';
 
 // Reports to HMRC about pay: one for each pay day and one for each tax month that needs it. They are made from payslips that people have
 // been given, sent by whoever runs payroll with their own HMRC sign-in, and followed until HMRC answers.
 
 const NIL = '00000000-0000-0000-0000-000000000000';
-const refsOf = (e: EmployerRow) => ({ office: e.paye_office, reference: e.paye_reference, accounts: e.accounts_reference });
+const refsOf = (c: Ctx, e: EmployerRow) => ({ office: e.paye_office, reference: e.paye_reference, accounts: e.accounts_reference, agent: c.role === 'practice_accountant' });
 export const jobKey = (j: Job): string => `${j.way}.${j.run.id}.${j.year}`;
 
 // One report of pay --------------------------------------------------------------------------------
@@ -53,7 +53,8 @@ async function compose(c: Ctx, e: EmployerRow, d: Jobs, j: Job, late: Late | nul
     const again = !!after && !corrects && [...s.runs.values()].some((x) => x.after && x.year === year), now: Figures = again || (corrects && over) ? nothing() : change;
     const y: PayYear = years.get(p.id) ?? noPay(), x = extras.get(p.id), sofar = s.years[year] ?? { known: [], letters: [] }, letters = [...new Set([...y.ni.map((n) => n.letter), ...Object.keys(now.ni), ...sofar.letters])], rate = pay.filter((r) => r.employee_id === p.id && r.from_date <= (from?.ends_on ?? c.today)).at(-1) ?? pay.find((r) => r.employee_id === p.id) ?? null;
     const pays = j.way !== 0 ? run.pay_day : recent?.tax_year === year ? recent.pay_day : [taxYearStart(year), c.today, end].sort()[1], frequency = p.once ? 'week' as const : from?.frequency ?? run.schedule.frequency, came = p.started_on < p.paid_from, elsewhere = before.some((b) => b.employee_id === p.id && (b.taxable || b.tax || b.ni.some((n) => n.earned)));
-    const starts = !p.once && !s.started && (!came || (taxYear(p.started_on) === taxYear(p.paid_from) && !elsewhere)), code = from?.tax_code ?? p.tax_code, director = slip?.workings.director as { way: string } | null | undefined, week = p.director_from && taxYear(p.director_from) === year && !s.weeks.includes(year) && !(came && p.director_from < p.paid_from) ? taxWeek(p.director_from) : 1;
+    // Whoever paid them before has told HMRC that they started. Nobody has when they came this tax year without any pay so far.
+    const starts = !p.once && !s.started && (!came || (taxYear(p.started_on) === year && !elsewhere)), code = from?.tax_code ?? p.tax_code, director = slip?.workings.director as { way: string } | null | undefined, week = p.director_from && taxYear(p.director_from) === year && !s.weeks.includes(year) && !(came && p.director_from < p.paid_from) ? taxWeek(p.director_from) : 1;
     const share = away.filter((a) => a.employee_id === p.id && a.kind === 'shared' && a.entitled).at(-1), partner = share ? `${share.partner_first ?? ''} ${share.partner_last ?? ''}`.trim() : '', asks = y.statutory.shpp > 0 && !!share && (!partner || partner !== s.partner), long = (a: AbsenceRow) => a.employee_id === p.id && a.starts_on <= pays && (!a.ends_on || (a.ends_on >= pays && a.ends_on >= addMonths(a.starts_on, 3)));
     // HMRC says not to change more than one of these in the same report.
     const is = { title: p.title, first: p.first_names, last: p.last_name, born: p.born, gender: p.gender }, was = s.last, moved = was ? ([['name', is.first !== was.first || is.last !== was.last], ['date of birth', is.born !== was.born], ['sex', is.gender !== was.gender]] as const).filter(([, m]) => m).map(([k]) => k) : [];
@@ -76,7 +77,7 @@ async function compose(c: Ctx, e: EmployerRow, d: Jobs, j: Job, late: Late | nul
     });
   }
   const final: Final | null = j.way === 1 && (await isLast(c, e, run)) && !(corrects && d.filings.some((f) => f.tax_year === year && f.said.final)) ? { year: true } : null;
-  return { key: jobKey(j), job: j, title: titleOf(j), people, said, final, notes, cannot: early(c, year), lacks: lacks({ ...refsOf(e), people }, c.today) };
+  return { key: jobKey(j), job: j, title: titleOf(j), people, said, final, notes, cannot: early(c, year), lacks: lacks({ ...refsOf(c, e), people }, c.today) };
 }
 export interface Totals { people: number; taxable: number; tax: number; employee: number; employer: number }
 export const totalsOf = (r: Pick<Report, 'people'>): Totals => ({ people: r.people.length, taxable: sum(r.people, (p) => p.now.taxable), tax: sum(r.people, (p) => p.now.tax), employee: sum(r.people, (p) => sum(p.insurance, (i) => i.now.employee)), employer: sum(r.people, (p) => sum(p.insurance, (i) => i.now.employer)) });
@@ -85,10 +86,10 @@ export const totalsOf = (r: Pick<Report, 'people'>): Totals => ({ people: r.peop
 
 export interface Summary { job: MonthJob; title: string; lacks: Lack[]; cannot: string | null }
 export const monthTitle = (j: Pick<MonthJob, 'start' | 'end'>): string => `summary for ${showDate(j.start)} to ${showDate(j.end)}`;
-const summaryOf = (c: Ctx, e: EmployerRow, j: MonthJob): Summary => ({ job: j, title: monthTitle(j), lacks: lacksRefs(refsOf(e)), cannot: early(c, j.year) });
+const summaryOf = (c: Ctx, e: EmployerRow, j: MonthJob): Summary => ({ job: j, title: monthTitle(j), lacks: lacksRefs(refsOf(c, e)), cannot: early(c, j.year) });
 /** The figures as HMRC takes them. It ties money reclaimed to a tax month only near that month, and otherwise takes it for the year so far. */
 const epsOf = (c: Ctx, e: EmployerRow, j: MonthJob): EpsIn => ({
-  ...refsOf(e), year: j.year, nobody: j.nobody ? { from: j.start, to: j.end } : null, inactive: j.inactive, allowance: j.allowance, final: j.final,
+  ...refsOf(c, e), year: j.year, nobody: j.nobody ? { from: j.start, to: j.end } : null, inactive: j.inactive, allowance: j.allowance, final: j.final,
   recovered: j.recovered && { month: c.today >= addMonths(j.start, -1) && c.today <= j.due ? j.month : null, pay: j.recovered.pay, extra: j.recovered.extra, ni: j.recovered.ni ?? undefined }, levy: j.levy && { ...j.levy, month: j.month },
 });
 const saysOf = (j: MonthJob): MonthSaid => ({ nobody: j.nobody, allowance: j.allowance, recovered: j.recovered, levy: j.levy, final: j.final, inactive: j.inactive });
@@ -107,8 +108,8 @@ async function record(c: Ctx, f: Filing): Promise<string> {
   await finishTasks(c, f.kind === 'fps' ? 'tell_hmrc' : 'tell_hmrc_month', f.entity);
   return id;
 }
-const filingOf = (e: EmployerRow, r: Report, sends: boolean): Filing => ({
-  kind: 'fps', entity: r.job.run.id, title: r.title, year: r.job.year, month: r.job.run.tax_year === r.job.year ? r.job.run.tax_month : 1, marked: sends ? fps({ ...refsOf(e), year: r.job.year, people: r.people, final: r.final }) : null,
+const filingOf = (c: Ctx, e: EmployerRow, r: Report, sends: boolean): Filing => ({
+  kind: 'fps', entity: r.job.run.id, title: r.title, year: r.job.year, month: r.job.run.tax_year === r.job.year ? r.job.run.tax_month : 1, marked: sends ? fps({ ...refsOf(c, e), year: r.job.year, people: r.people, final: r.final }) : null,
   said: { final: r.final, late: r.people.find((p) => p.late && p.late !== 'H')?.late ?? null, corrects: r.job.way !== 1 || r.job.back.length > 0, ...totalsOf(r) }, people: r.people.map((p) => ({ id: p.id, said: r.said.get(p.id)! })),
   runs: [...(r.job.way === 1 ? [{ id: r.job.run.id, way: 1 as const }] : []), ...(r.job.way === -1 ? [r.job.run] : r.job.back).map((b) => ({ id: b.id, way: -1 as const }))],
 });
@@ -117,14 +118,14 @@ const monthFiling = (c: Ctx, e: EmployerRow, j: MonthJob, sends: boolean): Filin
 /** Records the next report that is due and can go. Whatever is missing something is left for somebody to put right. */
 async function next(c: Ctx, tried: Set<string>, late: Record<string, Late | null>): Promise<string | null> {
   const e = await theEmployer(c), d = await runsDue(c, e), fresh = (k: string) => { const is = !tried.has(k); tried.add(k); return is; };
-  for (const j of d.jobs) if (fresh(jobKey(j))) { const r = await compose(c, e, d, j, late[jobKey(j)] ?? null); if ((r.people.length || r.final) && !r.cannot && !r.lacks.length) return record(c, filingOf(e, r, true)); }
+  for (const j of d.jobs) if (fresh(jobKey(j))) { const r = await compose(c, e, d, j, late[jobKey(j)] ?? null); if ((r.people.length || r.final) && !r.cannot && !r.lacks.length) return record(c, filingOf(c, e, r, true)); }
   for (const j of (await monthsDue(c, e, d)).jobs) if (fresh(j.id)) { const s = summaryOf(c, e, j); if (!s.cannot && !s.lacks.length) return record(c, monthFiling(c, e, j, true)); }
   return null;
 }
 const CLOSED = (ctx: Ctx): void => { need(ctx, 'payroll.run'); const no = missing('hmrc_online', ctx.org); if (no) throw new UserError(`Reports can't go to HMRC from here yet. ${no}`); };
 /** Sends one thing and says whether to go on. Anything that isn't about the report itself would stop the next one too. */
 async function out(ctx: Ctx, id: string, e: EmployerRow, signIn: SignIn): Promise<{ f: Online; stop: string | null }> {
-  const f = await sendOnline(ctx, id, keysOf(refsOf(e)), signIn);
+  const f = await sendOnline(ctx, id, keysOf(refsOf(ctx, e)), signIn);
   return { f, stop: f.answer.signIn || f.status === 'unknown' || (f.status === 'refused' && !f.answer.faults?.length) ? f.problem : null };
 }
 export interface Sent { filings: Online[]; /** Why the rest didn't go. */ stopped: string | null }
@@ -145,12 +146,20 @@ export async function sendReports(ctx: Ctx, o: { user: string; password: string;
   return { filings: ids.length ? await payeFilings(ctx, ids) : [], stopped };
 }
 
+/** Finds out what became of anything that HMRC never answered about. */
+export async function findOut(ctx: Ctx, o: { user: string; password: string }): Promise<Online[]> {
+  CLOSED(ctx);
+  const lost = (await unsettled(ctx)).filter(isLost).map((f) => f.id);
+  await findLost(ctx, signInFor(ctx, o)); await chase(ctx, null, WAIT);
+  return lost.length ? payeFilings(ctx, lost) : [];
+}
+
 /** Records that HMRC has some reports already, because they went from other software. */
 export async function toldElsewhere(ctx: Ctx, keys: string[]): Promise<number> {
   need(ctx, 'payroll.run');
   return inTx(ctx, async (c) => {
     const e = await theEmployer(c); let n = 0;
-    for (const j of (await runsDue(c, e)).jobs.filter((x) => keys.includes(jobKey(x)))) { const d = await runsDue(c, e), at = d.jobs.find((x) => jobKey(x) === jobKey(j)); if (at) { await record(c, filingOf(e, await compose(c, e, d, at, null), false)); n++; } }
+    for (const j of (await runsDue(c, e)).jobs.filter((x) => keys.includes(jobKey(x)))) { const d = await runsDue(c, e), at = d.jobs.find((x) => jobKey(x) === jobKey(j)); if (at) { await record(c, filingOf(c, e, await compose(c, e, d, at, null), false)); n++; } }
     for (const j of (await monthsDue(c, e, await runsDue(c, e))).jobs.filter((x) => keys.includes(x.id))) { await record(c, monthFiling(c, e, j, false)); n++; }
     if (!n) throw new UserError('Choose which reports HMRC has.');
     await remindHmrc(c);
@@ -172,7 +181,7 @@ export async function sendNotice(ctx: Ctx, o: { user: string; password: string }
     } else {
       if (o.ceased > c.today) throw new UserError('Enter the day you stopped, which can\'t be in the future.');
       const here = await c.db.q<EmployeeRow>('select * from employees where org_id = $1 and not once and (left_on is null or left_on > $2) order by lower(last_name), lower(first_names), number', [c.org.id, o.ceased]), due = (await runsDue(c, e)).jobs;
-      if (here.length) throw new UserError(`${listed(here.slice(0, 3).map(fullName))}${here.length > 3 ? ` and ${here.length - 3} more` : ''} still ${here.length === 1 ? 'works' : 'work'} here. Enter ${here.length === 1 ? 'their last day' : 'everybody\'s last day'} first.`);
+      if (here.length) throw new UserError(`${few(here.map(fullName), 3)} still ${here.length === 1 ? 'works' : 'work'} here. Enter ${here.length === 1 ? 'their last day' : 'everybody\'s last day'} first.`);
       if (due.length) throw new UserError('Send the reports that are due first. HMRC has to know when everybody left.');
       none.final = { ceased: o.ceased };
     }
@@ -187,16 +196,49 @@ export async function sendNotice(ctx: Ctx, o: { user: string; password: string }
 
 // What there is to see -----------------------------------------------------------------------------
 
-export const payeFilings = (ctx: Ctx, ids: string[] | null = null, limit = 200): Promise<Online[]> => ctx.db.q<Online>(`${ONLINE} left join pay_runs p on p.id = f.entity_id where f.org_id = $1 and f.kind in ('fps','eps') and ($2::uuid[] is null or f.id = any($2::uuid[])) order by f.sent_at desc, p.pay_day desc nulls last, p.number desc, f.tax_year desc, f.tax_month desc, f.id limit $3`, [ctx.org.id, ids, limit]);
-export interface ToTell { employer: EmployerRow; reports: Report[]; months: Summary[]; waits: { run: TheRun; text: string }[]; wait: string | null; same: Map<string, TheRun>; /** Nobody knows yet whether these arrived. */ lost: Online[]; waiting: Online[]; /** Why nothing can be sent from this server. */ closed: string | null }
+/** Reports that have gone, the newest first. A try that never got as far as HMRC is left out unless it is asked for by name. */
+export const payeFilings = (ctx: Ctx, ids: string[] | null = null, limit = 200): Promise<Online[]> => ctx.db.q<Online>(`${ONLINE} left join pay_runs p on p.id = f.entity_id where f.org_id = $1 and f.kind in ('fps','eps') and case when $2::uuid[] is null then f.status <> 'refused' or ${reached('f')} else f.id = any($2::uuid[]) end order by f.sent_at desc, p.pay_day desc nulls last, p.number desc, f.tax_year desc, f.tax_month desc, f.id limit $3`, [ctx.org.id, ids, limit]);
+/** Whatever HMRC hasn't settled yet. */
+const unsettled = (c: Ctx): Promise<Online[]> => c.db.q<Online>(`${ONLINE} where f.org_id = $1 and f.kind in ('fps','eps') and f.status in ('sending','unknown','waiting') order by f.sent_at, f.id`, [c.org.id]);
+export interface RunTold { ok: boolean; says: string; /** Reports that say something about it, in the order they went. */ sent: Online[] }
+/** Whether HMRC has been told of a pay run, or that it was cancelled. Nothing when there is nothing to tell. */
+export async function runTold(ctx: Ctx, r: Pick<Run, 'id' | 'status' | 'pay_day'>): Promise<RunTold | null> {
+  const at = placeNow(ctx), all = await ctx.db.q<Online & { way: number }>(`select f.*, u.name as by, w.way from filings f join filing_runs w on w.filing_id = f.id left join users u on u.id = f.sent_by where f.org_id = $1 and w.run_id = $2 and f.practice = $3 and f.test = $4 and (f.status <> 'refused' or ${reached('f')}) order by f.sent_at, f.id`, [ctx.org.id, r.id, at.practice, at.test]);
+  const last = (way: number) => all.findLast((f) => f.way === way && f.status !== 'refused'), of = (ok: boolean, says: string): RunTold => ({ ok, says, sent: all }), on = (f: Online) => showDate(dayOf(f.sent_at));
+  const state = (f: Online, had: string): RunTold => (f.elsewhere ? of(true, `${had} It went from other software.`) : f.status === 'accepted' ? of(true, `${had} The report was accepted on ${showDate(dayOf(f.answered_at!))}.`) : of(false, isLost(f) ? `A report was sent on ${on(f)}, and HMRC never answered.` : `A report was sent on ${on(f)}. HMRC hasn't answered yet.`));
+  const told = last(1), back = last(-1), due = async () => { const e = await employer(ctx); return e && (await runsDue(ctx, e)); };
+  if (r.status === 'cancelled') {
+    if (!told) return null;
+    if (back) return state(back, 'HMRC knows that it was cancelled.');
+    const now = [...((await due())?.same ?? [])].find(([, x]) => x.id === r.id);
+    return now ? of(true, 'The run that replaced it has the same figures, so HMRC has nothing to change.') : of(false, 'HMRC was told about it before it was cancelled, and still has to be told that it was.');
+  }
+  if (!['approved', 'paid'].includes(r.status)) return null;
+  if (told) return state(told, 'HMRC has been told.');
+  const d = await due(), same = d?.same.get(r.id);
+  if (same) return of(true, `HMRC had the same figures from ${same.number}, which was cancelled.`);
+  if (!d?.jobs.some((j) => j.way === 1 && j.run.id === r.id)) return null;
+  return of(false, `${all.length ? 'HMRC refused the last report. ' : ''}HMRC ${r.pay_day < ctx.today ? 'should have been told' : 'has to be told'} about it by ${showDate(r.pay_day)}.`);
+}
+/** Who is at each place in a report that went, and the payslip that their figures came from. */
+export const placesOf = (ctx: Ctx, id: string): Promise<{ place: number; employee_id: string; slip_id: string | null }[]> => ctx.db.q("select p.place, p.employee_id, (select s.id from filing_runs r join payslips s on s.run_id = r.run_id and s.employee_id = p.employee_id where r.filing_id = p.filing_id and r.way = 1) as slip_id from filing_people p where p.org_id = $1 and p.filing_id = $2 order by p.place", [ctx.org.id, id]);
+/** The message a report would be if it went now. There is none for a tax year whose layout isn't known. */
+export const asSent = (c: Ctx, e: EmployerRow, r: Report): string | null => (REPORT_YEARS[r.job.year] ? fps({ ...refsOf(c, e), year: r.job.year, people: r.people, final: r.final }).xml : null);
+export const monthAsSent = (c: Ctx, e: EmployerRow, s: Summary): string | null => (REPORT_YEARS[s.job.year] ? eps(epsOf(c, e, s.job)).xml : null);
+/** The last try for each thing, when it didn't work. */
+async function failed(c: Ctx): Promise<Map<string, Online>> {
+  const at = placeNow(c), last = await c.db.q<Online>("select distinct on (entity_id) * from filings where org_id = $1 and kind in ('fps','eps') and practice = $2 and test = $3 order by entity_id, sent_at desc, id", [c.org.id, at.practice, at.test]);
+  return new Map(last.filter((f) => f.status === 'refused' && f.problem).map((f) => [f.entity_id, f]));
+}
+export interface ToTell { employer: EmployerRow; reports: Report[]; months: Summary[]; waits: { run: TheRun; text: string }[]; wait: string | null; same: Map<string, TheRun>; /** Nobody knows yet whether these arrived. */ lost: Online[]; waiting: Online[]; /** The last try, by the pay run or month it was about, when it didn't work. */ failed: Map<string, Online>; /** Why nothing can be sent from this server. */ closed: string | null }
 /** Everything HMRC is owed a report of, worked out from one moment. */
 export const toTell = (ctx: Ctx): Promise<ToTell | null> => still(ctx, async (c) => {
   need(c, 'payroll.view');
   const e = await employer(c);
   if (!e) return null;
-  const d = await runsDue(c, e), m = await monthsDue(c, e, d), reports: Report[] = [], open = (await payeFilings(c)).filter((f) => !['accepted', 'refused'].includes(f.status));
+  const d = await runsDue(c, e), m = await monthsDue(c, e, d), reports: Report[] = [], open = await unsettled(c);
   for (const j of d.jobs) { const r = await compose(c, e, d, j, null); if (r.people.length || r.final) reports.push(r); }
-  return { employer: e, reports, months: m.jobs.map((j) => summaryOf(c, e, j)), waits: d.waits, wait: m.wait, same: d.same, lost: open.filter(isLost), waiting: open.filter((f) => !isLost(f)), closed: missing('hmrc_online', c.org) };
+  return { employer: e, reports, months: m.jobs.map((j) => summaryOf(c, e, j)), waits: d.waits, wait: m.wait, same: d.same, lost: open.filter(isLost), waiting: open.filter((f) => !isLost(f)), failed: await failed(c), closed: missing('hmrc_online', c.org) };
 });
 
 // Keeping up ---------------------------------------------------------------------------------------
@@ -205,15 +247,14 @@ export const toTell = (ctx: Ctx): Promise<ToTell | null> => still(ctx, async (c)
 export async function remindHmrc(c: Ctx): Promise<void> {
   const e = await employer(c), sys = asSystem(c);
   if (!e) return;
-  const d = await runsDue(c, e), m = await monthsDue(c, e, d), at = placeNow(c), want = new Set<string>(), closed = missing('hmrc_online', c.org), how = closed ? 'It has to go from other software, because this server isn\'t set up to send it.' : 'NewBooks has it ready to check and send.';
-  const no = new Map((await c.db.q<Online>("select distinct on (entity_id) * from filings where org_id = $1 and kind in ('fps','eps') and practice = $2 and test = $3 order by entity_id, sent_at desc, id", [c.org.id, at.practice, at.test])).filter((f) => f.status === 'refused' && f.problem).map((f) => [f.entity_id, f.problem!]));
-  const ask = async (kind: string, entity: string, id: string, title: string, detail: string, due: Day) => { want.add(`${kind} ${id}`); await raiseTask(sys, { kind, title, detail: `${no.has(id) ? `The last try didn't work. ${no.get(id)} ` : ''}${detail}`, entity, entityId: id, role: 'management_accountant', due, high: due <= c.today }); };
+  const d = await runsDue(c, e), m = await monthsDue(c, e, d), no = await failed(c), want = new Set<string>(), closed = missing('hmrc_online', c.org), how = closed ? 'It has to go from other software, because this server isn\'t set up to send it.' : 'NewBooks has it ready to check and send.';
+  const ask = async (kind: string, entity: string, id: string, title: string, detail: string, due: Day) => { want.add(`${kind} ${id}`); await raiseTask(sys, { kind, title, detail: `${no.has(id) ? `The last try didn't work. ${no.get(id)!.problem} ` : ''}${detail}`, entity, entityId: id, role: 'management_accountant', due, high: due <= c.today }); };
   for (const j of d.jobs) {
     if (j.way === 0) await ask('tell_hmrc', 'pay_run', j.run.id, `Tell HMRC that ${j.leavers.length === 1 ? 'somebody has' : `${j.leavers.length} people have`} left`, `No pay day is coming that would say so. ${how}`, addDays(c.today, 7));
     else await ask('tell_hmrc', 'pay_run', j.run.id, j.way === 1 ? `${j.back.length ? 'Correct what HMRC has for' : 'Tell HMRC about'} pay on ${showDate(j.run.pay_day)}` : `Tell HMRC that nobody was paid from ${j.run.number}`, j.way === 1 && !j.back.length ? `HMRC has to know on or before pay day. ${how}` : `HMRC was told about ${listed((j.way === 1 ? j.back : [j.run]).map((r) => r.number))}, which was cancelled since. ${how}`, j.run.pay_day > c.today ? j.run.pay_day : j.way === 1 && !j.back.length ? j.run.pay_day : c.today);
   }
   for (const j of m.jobs) await ask('tell_hmrc_month', 'pay_month', j.id, `Send HMRC the ${monthTitle(j)}`, `${saysWhy(j)} HMRC wants it by ${showDate(j.due)}. ${how}`, j.due);
-  for (const f of (await payeFilings(c)).filter(isLost)) await ask(f.kind === 'fps' ? 'tell_hmrc' : 'tell_hmrc_month', f.kind === 'fps' ? 'pay_run' : 'pay_month', f.entity_id, `Find out whether HMRC has the ${f.title}`, 'HMRC\'s answer never came back. Signing in to HMRC from NewBooks finds out what happened.', c.today);
+  for (const f of (await unsettled(c)).filter(isLost)) await ask(f.kind === 'fps' ? 'tell_hmrc' : 'tell_hmrc_month', f.kind === 'fps' ? 'pay_run' : 'pay_month', f.entity_id, `Find out whether HMRC has the ${f.title}`, 'HMRC\'s answer never came back. Signing in to HMRC from NewBooks finds out what happened.', c.today);
   for (const t of await c.db.q<{ kind: string; entity_id: string }>("select kind, entity_id from tasks where org_id = $1 and status = 'open' and kind in ('tell_hmrc','tell_hmrc_month')", [c.org.id])) if (!want.has(`${t.kind} ${t.entity_id}`)) await finishTasks(sys, t.kind, t.entity_id);
 }
 /** What a summary has to say, in a sentence or two. */

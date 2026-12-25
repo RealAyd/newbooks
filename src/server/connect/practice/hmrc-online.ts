@@ -4,7 +4,7 @@ import type { StandIn } from './index';
 import { ENVELOPE, type Kid, type Node, at, base32, el, every, inner, markOf, opt, readXml, words, wordsAt } from '../xml';
 
 interface Fault { number: number; type: 'fatal' | 'business'; text: string; where?: string }
-interface Taken { correlation: string; transaction: string; cls: string; at: string; mark: string; /** How many more times it says that it isn't ready. */ wait: number; faults: Fault[] }
+interface Taken { correlation: string; transaction: string; cls: string; at: string; mark: string; /** The employer's PAYE reference. */ ref?: string; /** How many more times it says that it isn't ready. */ wait: number; faults: Fault[] }
 /** `next` is set by a test: what happens to the next submission instead. */
 interface Online extends State { taken: Taken[]; next?: 'lost' | 'away' | 'never' | 'slow' | 'refused' | 'odd' }
 
@@ -33,7 +33,7 @@ export const hmrcOnline: StandIn = {
       if (t.wait > 0) { t.wait--; return reply('acknowledgement', 'submit', of, null); }
       if (t.faults.length) return reply('error', 'submit', of, el('GovTalkErrors', el('Error', el('RaisedBy', 'Department'), el('Number', 3001), el('Type', 'business'), el('Text', 'The submission of this document has failed due to departmental specific business logic in the Body tag.'), el('Location'))),
         el('ErrorResponse', { xmlns: 'http://www.govtalk.gov.uk/CM/errorresponse', SchemaVersion: '2.0' }, el('Application', el('MessageCount', t.faults.length)), t.faults.map((f) => el('Error', el('RaisedBy', 'ChRIS'), el('Number', f.number), el('Type', f.type), el('Text', f.text), opt('Location', f.where)))));
-      return reply('response', 'submit', of, null, el('SuccessResponse', { xmlns: 'http://www.inlandrevenue.gov.uk/SuccessResponse' }, el('IRmarkReceipt', el('dsig:Signature', { 'xmlns:dsig': 'http://www.w3.org/2000/09/xmldsig#' }, el('dsig:SignedInfo', el('dsig:Reference', el('dsig:DigestValue', t.mark)))), el('Message', { code: '0000' }, `HMRC has received the ${cls} document ref: ${wordsAt(at(m, 'GovTalkDetails'), 'Keys/Key') ?? ''} at ${stamp.slice(11, 16)} on ${stamp.slice(8, 10)}/${stamp.slice(5, 7)}/${stamp.slice(0, 4)}. The associated IRmark was: ${base32(Buffer.from(t.mark, 'base64'))}. We strongly recommend that you keep this receipt electronically, and we advise that you also keep your submission electronically for your records. They are evidence of the information that you submitted to HMRC.`)), el('AcceptedTime', stamp)));
+      return reply('response', 'submit', of, null, el('SuccessResponse', { xmlns: 'http://www.inlandrevenue.gov.uk/SuccessResponse' }, el('IRmarkReceipt', el('dsig:Signature', { 'xmlns:dsig': 'http://www.w3.org/2000/09/xmldsig#' }, el('dsig:SignedInfo', el('dsig:Reference', el('dsig:DigestValue', t.mark)))), el('Message', { code: '0000' }, `HMRC has received the ${cls} document ref: ${t.ref ?? ''} at ${stamp.slice(11, 16)} on ${stamp.slice(8, 10)}/${stamp.slice(5, 7)}/${stamp.slice(0, 4)}. The associated IRmark was: ${base32(Buffer.from(t.mark, 'base64'))}. We strongly recommend that you keep this receipt electronically, and we advise that you also keep your submission electronically for your records. They are evidence of the information that you submitted to HMRC.`)), el('AcceptedTime', stamp)));
     }
     if (qualifier !== 'request' || !['submit', 'list'].includes(fn ?? '')) return no(1001, 'The submitted XML document failed to validate.', about);
     if (!known) return no(1046, 'Authentication Failure. The supplied user credentials failed validation for the requested service.', about);
@@ -63,7 +63,7 @@ export const hmrcOnline: StandIn = {
         if (next === 'refused' && !i) bad(7848, 'The National Insurance number does not match the name and date of birth.', `${where}/fps:EmployeeDetails[1]/fps:NINO[1]`);
       });
     } else if (next === 'refused') bad(7900, 'The Employer Payment Summary was refused for a test.');
-    const t: Taken = { correlation: randomBytes(16).toString('hex').toUpperCase(), transaction: transaction ?? '', cls, at: stamp, mark: mark ?? '', wait: next === 'slow' ? 40 : 0, faults };
+    const t: Taken = { correlation: randomBytes(16).toString('hex').toUpperCase(), transaction: transaction ?? '', cls, at: stamp, mark: mark ?? '', ref: [...mine.values()].join('/'), wait: next === 'slow' ? 40 : 0, faults };
     s.taken = [...s.taken, t].slice(-200);
     // Taken, but the answer never gets back.
     if (next === 'lost') throw new Error('lost');

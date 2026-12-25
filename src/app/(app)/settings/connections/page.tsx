@@ -15,7 +15,7 @@ import { showDate } from '@/lib/dates';
 
 const START: Partial<Record<ServiceKey, (f: FormData) => Promise<import('@/server/act').Said>>> = { hmrc_vat: connect };
 /** Services that somebody signs in to each time, and the page where they do. */
-const TYPED: Partial<Record<ServiceKey, { href: string; label: string }>> = {};
+const TYPED: Partial<Record<ServiceKey, { href: string; label: string }>> = { hmrc_online: { href: '/payroll/hmrc', label: 'Reports to HMRC' } };
 function State({ l }: { l: Link }) {
   return <><Tell tone={l.status === 'on' ? (l.problem ? 'hold' : 'good') : 'bad'}>{l.status === 'on' ? (l.practice ? 'Connected to the practice copy' : isTest(l.service) ? 'Connected for testing' : 'Connected') : 'Has to be connected again'}</Tell>
     <Facts items={[['For', l.name], ['Since', `${when(l.started_at)}${l.by ? `, by ${l.by}` : ''}`], ['Last used', l.used_at ? when(l.used_at) : 'Not yet'], !!l.ends_on && l.status === 'on' && ['Lasts until', showDate(l.ends_on)]]} />

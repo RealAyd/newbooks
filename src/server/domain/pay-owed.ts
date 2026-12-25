@@ -8,7 +8,7 @@ import { YEARS } from '../payroll/years';
 import { ORDERS, OrderKind } from '../payroll/deductions';
 import { Day, addDays, addMonths, endOfMonth, isDay, showDate, showMonth } from '@/lib/dates';
 import { money, sum } from '@/lib/money';
-import { namingPerson } from '@/lib/words';
+import { few, namingPerson } from '@/lib/words';
 
 /** What was kept back from pay, or is owed on top of it, and has to be sent on. */
 export type Owes = 'paye' | 'pensions' | 'pay_other';
@@ -198,8 +198,7 @@ export async function payChecks(ctx: Ctx, p: { start_date: Day; end_date: Day; n
     const ok = await maybe(ctx, `select 1 from pay_runs where org_id = $1 and schedule_id = $2 and starts_on = $3 and kind = 'regular' and status in ${STANDS}`, [ctx.org.id, s.id, k.start]);
     (ok ? had : missing).push(runName({ kind: 'regular', starts_on: k.start, ends_on: k.end, pay_day: k.pays }, s));
   }
-  const some = (xs: string[]) => (xs.length > 3 ? `${xs.slice(0, 3).join(', ')} and ${xs.length - 3} more` : xs.join(', '));
-  if (missing.length || had.length) out.push({ key: 'pay', title: 'Payroll approved', state: missing.length ? 'todo' : 'done', detail: missing.length ? `Pay for ${some(missing)} hasn't been approved, so its cost isn't in ${p.name}.` : `Pay for ${some(had)} is in the ledger.`, href: '/payroll' });
+  if (missing.length || had.length) out.push({ key: 'pay', title: 'Payroll approved', state: missing.length ? 'todo' : 'done', detail: missing.length ? `Pay for ${few(missing, 3)} hasn't been approved, so its cost isn't in ${p.name}.` : `Pay for ${few(had, 3)} is in the ledger.`, href: '/payroll' });
   const off: string[] = [], late: string[] = [], hand: string[] = [];
   for (const k of ['paye', 'pensions', 'pay_other'] as const) {
     const s = await owedOf(ctx, k, p.end_date);
@@ -211,7 +210,7 @@ export async function payChecks(ctx: Ctx, p: { start_date: Day; end_date: Day; n
   const w = await wagesOwed(ctx, p.end_date);
   if (w.ours !== w.detail) off.push(`net pay by ${money(Math.abs(w.ours - w.detail))}`);
   out.push({ key: 'pay_ledger', title: 'Payroll agreed to the ledger', state: off.length ? 'todo' : hand.length ? 'note' : 'done', detail: off.length ? `The payslips and the ledger differ for ${off.join(', ')}.` : hand.length ? `The payslips agree. Journals were also entered by hand to the accounts payroll uses: ${hand.join(', ')}.` : 'Net pay, PAYE, pensions and other deductions agree with the payslips.', href: '/payroll/owed' });
-  if (late.length) out.push({ key: 'pay_late', title: 'Money taken from pay sent on', state: 'note', detail: `Overdue at the end of ${p.name}: ${some(late)}.`, href: '/payroll/owed' });
+  if (late.length) out.push({ key: 'pay_late', title: 'Money taken from pay sent on', state: 'note', detail: `Overdue at the end of ${p.name}: ${few(late, 3)}.`, href: '/payroll/owed' });
   return out;
 }
 /** Net pay that has been approved and not yet paid, by the payslips and by the ledger. */

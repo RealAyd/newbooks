@@ -19,7 +19,11 @@ export function Form({ act, children, className, keep, sure, label }: { act: Act
       let r: Said | undefined;
       try { r = await act(data); } catch (x) { if (String((x as { digest?: string })?.digest ?? '').startsWith('NEXT_')) throw x; r = { error: 'NewBooks couldn\'t be reached, so nothing was saved. Check your connection and try again.' }; }
       if (r?.leave) { window.location.assign(r.leave); return new Promise<void>(() => undefined); }
-      if (r?.error) setError(r.error);
+      if (r?.error) {
+        const why = r.error; setError(why);
+        // What went wrong can change the page so that this form is no longer on it.
+        setTimeout(() => { if (!form.isConnected) tell(why); }, 400);
+      }
       else if (r) { if (r.done) tell(r.done); if (!keep) form.reset(); form.dispatchEvent(new Event('sent', { bubbles: true })); }
     });
   };
@@ -77,8 +81,8 @@ export function Filters({ children, action }: { children: ReactNode; action: str
 const CLEAR = 'abcdefghjkmnpqrstuvwxyz23456789';
 const suggestion = (): string => { const b = crypto.getRandomValues(new Uint32Array(15)); return Array.from(b, (n, i) => (i && i % 5 === 0 ? '-' : '') + CLEAR[n % CLEAR.length]).join(''); };
 /** A password that can be shown, so a typing mistake is found before it is saved. */
-export function Secret({ label, name = 'password', hint, fresh, suggest, autoFocus }: { label: string; name?: string; hint?: ReactNode; /** They are choosing it now, not remembering it. */ fresh?: boolean; /** Offers one, for a password chosen on someone else's behalf. */ suggest?: boolean; autoFocus?: boolean }) {
+export function Secret({ label, name = 'password', hint, fresh, suggest, autoFocus, apart }: { label: string; name?: string; hint?: ReactNode; /** It belongs to another service, so a browser isn't asked to fill in the one for NewBooks. */ apart?: boolean; /** They are choosing it now, not remembering it. */ fresh?: boolean; /** Offers one, for a password chosen on someone else's behalf. */ suggest?: boolean; autoFocus?: boolean }) {
   const [on, set] = useState(false), id = useId(), box = useRef<HTMLInputElement>(null);
   const offer = () => { set(true); if (box.current) box.current.value = suggestion(); };
-  return <div className="field secret"><label htmlFor={id}>{label}</label><span><input ref={box} id={id} name={name} type={on ? 'text' : 'password'} autoComplete={fresh ? 'new-password' : 'current-password'} minLength={fresh ? 10 : undefined} maxLength={200} required autoFocus={autoFocus} spellCheck={false} autoCapitalize="none" /><button type="button" className="btn small" aria-pressed={on} onClick={() => set(!on)}>{on ? 'Hide' : 'Show'}</button>{suggest && <button type="button" className="btn small" onClick={offer}>Suggest one</button>}</span>{hint && <small>{hint}</small>}</div>;
+  return <div className="field secret"><label htmlFor={id}>{label}</label><span><input ref={box} id={id} name={name} type={on ? 'text' : 'password'} autoComplete={apart ? 'off' : fresh ? 'new-password' : 'current-password'} minLength={fresh ? 10 : undefined} maxLength={200} required autoFocus={autoFocus} spellCheck={false} autoCapitalize="none" /><button type="button" className="btn small" aria-pressed={on} onClick={() => set(!on)}>{on ? 'Hide' : 'Show'}</button>{suggest && <button type="button" className="btn small" onClick={offer}>Suggest one</button>}</span>{hint && <small>{hint}</small>}</div>;
 }

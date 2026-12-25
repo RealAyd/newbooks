@@ -20,6 +20,8 @@ export const linkOf = (ctx: Ctx, id: string): Promise<Link | null> => maybe<Link
 
 /** What a call was for when it only got or renewed the keys. */
 const KEYS = 'keys for this connection';
+/** Calls that only follow up what was sent with them, so they aren't said beside it. */
+const ANSWER = 'the answer to the ', follows = (w: string, all: Map<string, Call>): boolean => w === 'clearing away an answer' || (w.startsWith(ANSWER) && all.has(`the ${w.slice(ANSWER.length)}`));
 export interface Call { at: string; service: ServiceKey; what: string; method: string; address: string; status: number | null; ms: number; problem: string | null; reference: string | null; by: string | null }
 export const calls = (ctx: Ctx, limit: number): Promise<Call[]> => ctx.db.q<Call>('select o.at, o.service, o.what, o.method, o.address, o.status, o.ms, o.problem, o.reference, u.name as by from outside_calls o left join users u on u.id = o.user_id where o.org_id = $1 order by o.id desc limit $2', [ctx.org.id, limit]);
 
@@ -34,8 +36,8 @@ export function occasions(all: Call[]): Occasion[] {
   }
   for (const o of out) {
     o.calls.reverse(); o.at = o.calls[0].at;
-    const last = new Map(o.calls.map((c) => [c.what, c])), what = [...last.keys()].filter((w) => w !== KEYS);
-    o.what = upper(listed(what.length ? what : [KEYS])); o.problem = [...last.values()].find((c) => c.problem)?.problem ?? null;
+    const last = new Map(o.calls.map((c) => [c.what, c])), asked = [...last.keys()].filter((w) => w !== KEYS), main = asked.filter((w) => !follows(w, last));
+    o.what = upper(listed(main.length ? main : asked.length ? asked : [KEYS])); o.problem = [...last.values()].find((c) => c.problem)?.problem ?? null;
   }
   return out;
 }

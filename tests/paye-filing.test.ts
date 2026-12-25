@@ -7,9 +7,9 @@ import { settings, standIns } from './stand-in';
 import { at, every, inner, readXml, words, wordsAt } from '@/server/connect/xml';
 import { dropAbsence, person, recordAbsence, saveDetails, saveEmployer, setLeaving } from '@/server/domain/employees';
 import { chase, isLost, online, sayHad } from '@/server/domain/online';
-import { payeFilings, sendNotice, sendReports, toTell, toldElsewhere } from '@/server/domain/paye-filing';
+import { asSent, findOut, monthAsSent, payeFilings, placesOf, runTold, sendNotice, sendReports, toTell, toldElsewhere } from '@/server/domain/paye-filing';
 import { cancelPay, payOnce, prepareExtra, prepareRun, typeHours, typeLine } from '@/server/domain/payroll';
-import type { Day } from '@/lib/dates';
+import { type Day, dayOf, showDate } from '@/lib/dates';
 
 const SIGN = { user: '1234 5678 9012', password: 'a & b <c>', wait: 5 };
 let near: Awaited<ReturnType<typeof standIns>>, back: () => void;
@@ -28,10 +28,12 @@ async function keeping<T>(w: World, going: () => Promise<T>): Promise<T> {
 const send = (w: World, late = {}) => keeping(w, () => sendReports(w.as('accountant'), { ...SIGN, late })), notice = (w: World, o: { months: number } | { ceased: Day }) => keeping(w, () => sendNotice(w.as('accountant'), { ...SIGN, ...o }));
 const people = (body: string) => every(readXml(body), 'Employee').map((e) => ({ xml: e, name: `${every(at(e, 'EmployeeDetails/Name'), 'Fore').map(words).join(' ')} ${wordsAt(e, 'EmployeeDetails/Name/Sur')}`, get: (p: string) => wordsAt(at(e, 'Employment'), p), ni: inner(at(e, 'Employment'), 'NIlettersAndValues').map((n) => Object.fromEntries(inner(n, '*').map((k) => [k.name, words(k)]))) }));
 const last = async (w: World, kind: 'fps' | 'eps' = 'fps') => (await payeFilings(w.as('accountant'))).filter((f) => f.kind === kind)[0];
+/** What a pay run's page says about HMRC. Reports go and are answered on the day the tests run. */
+const told = async (w: World, id: string) => { const r = await runTold(w.as('accountant'), (await w.db.q('select id, status, pay_day from pay_runs where id = $1', [id]))[0]); return r && [r.ok, r.says.replace(showDate(dayOf(new Date().toISOString())), 'the day it was sent'), r.sent.map((f) => f.status)]; };
 const titles = async (w: World) => { const t = (await toTell(w.as('accountant')))!; return [...t.reports.map((r) => r.title), ...t.months.map((m) => m.title)]; };
 
 describe('one pay day', () => {
-  let w: World, monthly: string, run: string, amira: string;
+  let w: World, monthly: string, run: string, amira: string, ahead: Record<string, string>;
   beforeAll(async () => {
     w = await world({ today: '2026-11-20' }); monthly = await startPayroll(w, '2026-11-01');
     amira = await addStaff(w, monthly, 'Amira', { details: { startedOn: '2026-11-02', nino: 'AB123456C' }, tax: { from: 'p45', code: '1257L', earlier: { year: 2027, pay: 1_000_000, tax: 100_000 } } as any });
@@ -42,6 +44,12 @@ describe('one pay day', () => {
     run = await payMonth(w, monthly, '2026-11-20');
     expect(await openTasks(w, 'tell_hmrc')).toMatchObject([{ title: 'Tell HMRC about pay on 28 Nov 2026', entity_id: run, due_on: '2026-11-28' }]);
     expect((await toTell(w.as('accountant')))!.reports).toMatchObject([{ title: 'report of pay on 28 Nov 2026', lacks: [], cannot: null, notes: [], final: null }]);
+    expect(await told(w, run)).toEqual([false, 'HMRC has to be told about it by 28 Nov 2026.', []]);
+  });
+  it('shows a report before it goes exactly as it then goes', async () => {
+    const t = (await toTell(w.as('accountant')))!, before = [...t.reports.map((r) => asSent(w.as('accountant'), t.employer, r)!), ...t.months.map((m) => monthAsSent(w.as('accountant'), t.employer, m)!)];
+    ahead = Object.fromEntries(before.map((x) => [x.includes('FullPaymentSubmission') ? 'fps' : 'eps', x]));
+    expect(Object.keys(ahead)).toEqual(['fps', 'eps']);
   });
   it('sends what the payslips say', async () => {
     const r = await send(w), [f] = r.filings.filter((x) => x.kind === 'fps');
@@ -58,6 +66,9 @@ describe('one pay day', () => {
     expect(a.get('Starter/StartDate')).toBe('2026-11-02'); expect(a.get('Starter/StartDec')).toBe('B'); expect(b.get('Starter/StartDate')).toBeNull();
     expect(at(b.xml, 'Employment/Payment/TaxCode')!.attrs).toEqual({ TaxRegime: 'S' }); expect(at(b.xml, 'Employment/Payment/StudentLoanRecovered')!.attrs).toEqual({ PlanType: '02' });
     expect(await openTasks(w, 'tell_hmrc')).toEqual([]);
+    for (const x of r.filings) expect(x.body).toBe(ahead[x.kind]);
+    expect(await told(w, run)).toEqual([true, 'HMRC has been told. The report was accepted on the day it was sent.', ['accepted']]);
+    expect(await placesOf(w.as('accountant'), f.id)).toEqual(slips.map((s, i) => ({ place: i + 1, employee_id: s.employee_id, slip_id: s.id })));
   });
   it('keeps the sign-in nowhere', async () => {
     const all = JSON.stringify([await w.db.q('select * from filings'), await w.db.q('select * from outside_calls'), await w.db.q('select * from audit_log')]);
@@ -93,6 +104,7 @@ describe('what goes wrong on the way', () => {
     const r = await sendReports(w.as('accountant'), { ...SIGN, password: 'wrong' });
     expect(r.stopped).toContain('didn\'t accept that user ID and password'); expect(r.filings).toMatchObject([{ status: 'refused' }]);
     expect((await openTasks(w, 'tell_hmrc'))[0].detail).toContain('The last try didn\'t work.');
+    expect((await toTell(w.as('accountant')))!.failed.get(run)).toMatchObject({ status: 'refused', problem: expect.stringContaining('didn\'t accept that user ID') });
     await expect(sendReports(w.as('accountant'), { user: '', password: '' })).rejects.toThrow('Enter the user ID and password');
   });
   it('says who HMRC refused it for', async () => {
@@ -102,6 +114,7 @@ describe('what goes wrong on the way', () => {
     expect(f).toMatchObject({ status: 'refused', problem: 'HMRC refused it. Amira Tester: The National Insurance number does not match the name and date of birth.' });
     expect(f.answer.faults).toMatchObject([{ number: 7848, who: 'Amira Tester' }]);
     expect(await openTasks(w, 'tell_hmrc')).toMatchObject([{ entity_id: run, detail: expect.stringContaining('Amira Tester') }]);
+    expect(await told(w, run)).toEqual([false, 'HMRC refused the last report. HMRC has to be told about it by 28 Nov 2026.', ['refused']]);
   });
   it('never sends twice when the answer is lost', async () => {
     state().next = 'lost';
@@ -109,6 +122,7 @@ describe('what goes wrong on the way', () => {
     expect(f).toMatchObject({ status: 'unknown', receipt: null }); expect(r.stopped).toBe(f.problem);
     expect(await titles(w)).toEqual([]); expect((await toTell(w.as('accountant')))!.lost).toHaveLength(1);
     expect(await openTasks(w, 'tell_hmrc')).toMatchObject([{ title: 'Find out whether HMRC has the report of pay on 28 Nov 2026' }]);
+    expect(await told(w, run)).toEqual([false, 'A report was sent on the day it was sent, and HMRC never answered.', ['refused', 'unknown']]);
     // Signing in again finds it in HMRC's list, with its answer.
     const before = near.seen.length, again = await send(w);
     expect(again.filings).toEqual([]);
@@ -121,7 +135,10 @@ describe('what goes wrong on the way', () => {
     expect((await send(w)).filings).toMatchObject([{ status: 'unknown' }]);
     const r = await send(w);
     expect(r.filings).toMatchObject([{ status: 'accepted', entity_id: december }]);
-    expect((await payeFilings(w.as('accountant'))).filter((f) => f.entity_id === december).map((f) => [f.status, f.problem])).toEqual([['accepted', null], ['refused', 'It never reached HMRC, so it can be sent again.']]);
+    // The try that got nowhere stays on file, but isn't in the list of what HMRC has had.
+    const all = await payeFilings(w.as('accountant')), tries = await w.db.q('select id, status, problem from filings where entity_id = $1 order by sent_at, id', [december]);
+    expect(all.filter((f) => f.entity_id === december).map((f) => f.status)).toEqual(['accepted']); expect(tries.map((f) => [f.status, f.problem])).toEqual([['refused', 'It never reached HMRC, so it can be sent again.'], ['accepted', null]]);
+    expect(await payeFilings(w.as('accountant'), [tries[0].id])).toMatchObject([{ status: 'refused' }]); expect(await told(w, december)).toEqual([true, 'HMRC has been told. The report was accepted on the day it was sent.', ['accepted']]);
   });
   it('goes on asking when HMRC is slow, without anybody signed in', async () => {
     const january = await payMonth(w, monthly, '2027-01-20');
@@ -129,6 +146,7 @@ describe('what goes wrong on the way', () => {
     const [f] = (await sendReports(w.as('accountant'), { ...SIGN, wait: 0 })).filings;
     expect(f).toMatchObject({ status: 'waiting', entity_id: january }); expect(isLost(f)).toBe(false);
     expect(await titles(w)).toEqual([]); expect((await toTell(w.as('accountant')))!.waiting).toHaveLength(1);
+    expect(await told(w, january)).toEqual([false, 'A report was sent on the day it was sent. HMRC hasn\'t answered yet.', ['waiting']]);
     state().taken[0].wait = 0;
     await chase(w.as('system'));
     expect(await online(w.as('accountant'), f.id)).toMatchObject({ status: 'accepted' });
@@ -140,6 +158,11 @@ describe('what goes wrong on the way', () => {
   });
   it('lets somebody say what HMRC told them, when NewBooks can\'t find out', async () => {
     const march = await payMonth(w, monthly, '2027-03-18');
+    // Asking HMRC what it has needs the sign-in, but sends nothing.
+    state().next = 'never'; await send(w);
+    const before = near.seen.length;
+    expect(await findOut(w.as('accountant'), SIGN)).toMatchObject([{ status: 'refused', entity_id: march, problem: 'It never reached HMRC, so it can be sent again.' }]);
+    expect(near.seen.slice(before).map((s) => /<Function>(\w+)<\/Function>/.exec(s.body)?.[1])).toEqual(['list']);
     state().next = 'odd';
     const [f] = (await send(w)).filings;
     expect(f.status).toBe('unknown');
@@ -170,12 +193,14 @@ describe('putting right what HMRC has', () => {
   it('tells HMRC nothing when a cancelled run is done again with the same pay', async () => {
     await cancelPay(w.as('manager'), first, 'A test');
     expect((await toTell(w.as('accountant')))!.reports).toMatchObject([{ title: 'report taking back pay on 28 Nov 2026' }]);
+    expect(await told(w, first)).toEqual([false, 'HMRC was told about it before it was cancelled, and still has to be told that it was.', ['accepted']]);
     const { id } = await prepareRun(w.as('accountant'), monthly);
     // The new run is for the same day, so its report puts both right.
     expect(await toTell(w.as('accountant'))).toMatchObject({ reports: [], waits: [{ text: expect.stringContaining('its report will put both right') }] });
     await passPay(w, id);
     const t = (await toTell(w.as('accountant')))!;
     expect(t.reports).toEqual([]); expect([...t.same].map(([k, r]) => [k, r.id])).toEqual([[id, first]]);
+    expect(await told(w, id)).toEqual([true, 'HMRC had the same figures from PYR-00001, which was cancelled.', []]); expect(await told(w, first)).toEqual([true, 'The run that replaced it has the same figures, so HMRC has nothing to change.', ['accepted']]);
     await cancelPay(w.as('manager'), id, 'A test');
   });
   it('sends only the difference, for only the people it touches', async () => {
@@ -192,13 +217,15 @@ describe('putting right what HMRC has', () => {
   it('takes back a run that is cancelled for good, with everybody as HMRC had them', async () => {
     await cancelPay(w.as('manager'), first, 'Nobody is being paid after all');
     const [f] = (await send(w)).filings, all = people(f.body);
+    expect(await told(w, first)).toEqual([true, 'HMRC knows that it was cancelled. The report was accepted on the day it was sent.', ['accepted', 'accepted']]);
     expect(f).toMatchObject({ status: 'accepted', title: 'report taking back pay on 28 Nov 2026' }); expect(all.map((p) => [p.name, p.get('Payment/TaxablePay'), p.get('FiguresToDate/TaxablePay')])).toEqual([['Amira Tester', '-3000.00', '0.00'], ['Ben Tester', '-3500.00', '0.00'], ['Cara Tester', '-3000.00', '0.00']]);
     expect(all[0].ni).toMatchObject([{ NIletter: 'A', GrossEarningsForNICsInPd: '-3000.00', GrossEarningsForNICsYTD: '0.00', AtLELYTD: '0.00' }]);
     expect(await titles(w)).toEqual([]);
   });
-  it('starts again from nothing afterwards', async () => {
+  it('starts again from nothing afterwards, and says when an accountant sends it for them', async () => {
     first = await payMonth(w, monthly, '2026-11-20');
-    const [f] = (await send(w)).filings;
+    const [f] = (await keeping(w, () => sendReports(w.as('practice'), SIGN))).filings, sender = (x: string) => words(every(readXml(x), 'Sender')[0]);
+    expect([sender(f.body), sender((await payeFilings(w.as('accountant'))).at(-1)!.body)]).toEqual(['Agent', 'Employer']);
     expect(f.title).toBe('report of pay on 28 Nov 2026'); expect(people(f.body).map((p) => [p.get('Payment/TaxablePay'), p.get('Payment/LateReason')])).toEqual([['3000.00', null], ['3000.00', null], ['3000.00', null]]);
   });
   it('changes one of somebody\'s details at a time', async () => {
@@ -314,6 +341,13 @@ describe('a tax month', () => {
     expect((await toTell(w.as('accountant')))!.wait).toMatch(/^PYR-\d+ is still open, so the summary/);
     await passPay(w, id); expect((await toTell(w.as('accountant')))!.wait).toBeNull();
   });
+  it('stops at a tax year whose rates aren\'t here, and says so', async () => {
+    const w = await world({ today: '2027-03-01' }); await startPayroll(w, '2027-03-01', { allowance: false });
+    w.at('2027-06-10');
+    expect(await titles(w)).toEqual(['summary for 6 Mar 2027 to 5 Apr 2027']); expect((await toTell(w.as('accountant')))!.wait).toBe('NewBooks doesn\'t have HMRC\'s rates for 2027 to 2028, so it can\'t say anything about that tax year. Install the version that has them.');
+    expect(await openTasks(w, 'tell_hmrc_month')).toEqual([]);
+    await send(w); expect((await eps(w)).f).toMatchObject({ status: 'accepted', said: { nobody: true, final: { year: true } } }); expect(await titles(w)).toEqual([]);
+  });
   it('gives the levy every month from the first that it is owed', async () => {
     // 0.5% of £1,900,000 and eight months of £3,000 a month is less than the allowance, so there is nothing to say.
     const under = await world({ today: '2026-11-20' }), one = await startPayroll(under, '2026-11-01', { allowance: false, levy: true, before: { paybill: 190_000_000 } });
@@ -379,6 +413,16 @@ describe('a tax month', () => {
 });
 
 describe('reports that went from other software', () => {
+  it('leaves out that people started when the software before NewBooks will have said so', async () => {
+    // With the first pay day of a tax year there is no earlier pay to show who had been paid before, so their first day settles it.
+    const w = await world({ today: '2026-04-20' }), monthly = await startPayroll(w, '2026-04-28', { allowance: false });
+    await addStaff(w, monthly, 'Amira', { details: { startedOn: '2026-03-02' } }); await addStaff(w, monthly, 'Ben', { details: { startedOn: '2025-07-01', gender: 'M' } });
+    await addStaff(w, monthly, 'Cara', { details: { startedOn: '2026-04-03' }, tax: { from: 'checklist', statement: 'A' } }); await addStaff(w, monthly, 'Dan', { details: { startedOn: '2026-04-13', gender: 'M' }, tax: { from: 'checklist', statement: 'B' } });
+    await payMonth(w, monthly, '2026-04-20');
+    expect((await toTell(w.as('accountant')))!.reports.flatMap((r) => r.lacks)).toEqual([]);
+    const [f] = (await send(w)).filings;
+    expect(people(f.body).map((p) => [p.name, p.get('Starter/StartDate')])).toEqual([['Amira Tester', null], ['Ben Tester', null], ['Cara Tester', '2026-04-03'], ['Dan Tester', '2026-04-13']]);
+  });
   it('records several at once, and carries on from them', async () => {
     const w = await world({ today: '2026-11-20' }), monthly = await startPayroll(w, '2026-11-01'); await addStaff(w, monthly, 'Amira', { details: { startedOn: '2026-11-02' } });
     await payMonth(w, monthly, '2026-11-20'); const december = await payMonth(w, monthly, '2026-12-18');

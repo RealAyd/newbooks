@@ -18,7 +18,7 @@ import { isId, me } from '@/server/session';
 import { textOf } from '@/lib/csv';
 import { showDate } from '@/lib/dates';
 import { money, parseHours } from '@/lib/money';
-import { listed } from '@/lib/words';
+import { few } from '@/lib/words';
 
 const hours = (v: Fields, k: string, label: string): number | null => { const t = v.text(k); if (!t) return null; const n = parseHours(t); if (n === null) throw new UserError(`${label} needs a number of hours, such as 37.5 or 37:30.`); return n; };
 const percent = (v: Fields, k: string, label: string): number => { const n = Number(v.text(k).replace(/[%\s]/g, '')); if (!v.text(k) || !Number.isFinite(n)) throw new UserError(`${label} needs a percentage, such as 5.`); return n; };
@@ -201,7 +201,7 @@ export async function hoursFile(f: FormData): Promise<Said> {
     const [file] = await v.files('file');
     if (!file) throw new UserError('Choose a file.');
     await openFile(file);
-    const r = await bringHours(c, v.id('run'), textOf(file.bytes), Number(v.text('times')) || 1.5), names = (xs: string[]) => (xs.length > 5 ? `${xs.slice(0, 5).join(', ')} and ${xs.length - 5} more` : listed(xs));
+    const r = await bringHours(c, v.id('run'), textOf(file.bytes), Number(v.text('times')) || 1.5), names = (xs: string[]) => few(xs, 5);
     // The file is what the hours came from, so it stays with the pay run.
     await attach(c, 'pay_run', v.id('run'), [file]);
     return [`Hours read for ${count(r.people, 'person', 'people')}, and their pay worked out again.`, r.missing.length && `${names(r.missing)} ${r.missing.length === 1 ? 'isn\'t' : 'aren\'t'} in the file, so their hours still have to be entered.`, r.split.length && `${names(r.split)} had more than one rate in this time, so enter those hours on the payslip.`, r.salaried.length && `${names(r.salaried)} ${r.salaried.length === 1 ? 'is' : 'are'} paid a salary, so those hours weren't used.`].filter(Boolean).join(' ');

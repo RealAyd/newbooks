@@ -2,6 +2,8 @@
 export const full = (s: string): string => { const t = s.trim(); return !t || /[.!?]["')]?$/.test(t) ? t : `${t}.`; };
 /** "a, b and c" */
 export const listed = (xs: string[], word: 'and' | 'or' = 'and'): string => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} ${word} ${xs.at(-1)}`);
+/** The same, naming only the first few of a long list and counting the rest. */
+export const few = (xs: string[], most: number): string => listed(xs.length > most ? [...xs.slice(0, most), `${xs.length - most} more`] : xs);
 /** Capitalises the first letter and leaves the rest alone. */
 export const upper = (s: string): string => (s ? s[0].toUpperCase() + s.slice(1) : s);
 /** What there is to print of an address or anything else that may be missing, a line at a time. */

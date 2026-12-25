@@ -24,7 +24,7 @@ export async function FormsView({ c, p, us, run }: { c: Ctx; p: Whole; us: Emplo
         {!live.given_on && run && <Given id={live.id} now={c.today} />}</>
         : facts && 'why' in facts ? <p>{facts.why}</p>
         : run ? <><p>Their final pay has been approved, so their P45 can be made. It can only be given once, so check their name, address and last day first.</p><Form act={p45} className="form below"><input type="hidden" name="id" value={p.id} /><div className="buttons"><Send>Make their P45</Send></div></Form></> : <p>It hasn&apos;t been made yet.</p>}
-      {!logo && !p.died && <Note><p>HMRC wants its logo on all three parts of a P45, and gives it out on request. It hasn&apos;t been added here, so the P45 leaves its place empty. The README says how to add it.</p></Note>}
+      {!logo && !p.died && !p.once && <Note><p>HMRC wants its logo on all three parts of a P45, and gives it out on request. It hasn&apos;t been added here, so the P45 leaves its place empty. The README says how to add it.</p></Note>}
     </Sect>}
     {letter && !left && <Sect title="Letter about the pension" lead="The law says that everybody has to be told in writing how the pension affects them, within six weeks.">
       {letter.why ? <p>{letter.why}</p> : <><p>{told ? `They were written to on ${showDate(told)}.` : p.paidFrom > p.started ? 'They were already working here when their pay came to NewBooks, so it hasn\'t written to them. Send this if you aren\'t sure that they were told before.' : 'They haven\'t been written to yet.'}</p>

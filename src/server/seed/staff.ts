@@ -2,6 +2,7 @@ import { choosePension, addItem, addOrder, addPerson, recordAbsence, saveEmploye
 import { importPeople } from '../domain/pay-import';
 import { gaveForms, toldPension } from '../domain/pay-papers';
 import { owedOf } from '../domain/pay-owed';
+import { sendReports } from '../domain/paye-filing';
 import { approvePay, prepareRun, recordPaid, submitPay, typeHours, typeLine } from '../domain/payroll';
 import { taxYear, taxYearStart, workingDay } from '../payroll/calendar';
 import type { Scheme } from '../payroll/deductions';
@@ -31,7 +32,7 @@ export const ratesKnown = (start: Day): boolean => Array.from({ length: 9 }, (_,
 export function staff(s: Story, o: { acc: Record<string, string>; dept: Record<string, string>; bank: string; line: (date: Day, description: string, amount: number) => void }): void {
   const S0 = s.start, ago = (years: number, months = 0): Day => addMonths(S0, -(years * 12 + months)), work_ = (n: string) => `${n}@calderfinch.example`;
   const HANDS: Hand[] = [
-    { first: 'Helen', last: 'Calder', sex: 'F', born: '1969-03-14', job: 'Managing director', dept: 'FIN', started: ago(17), pay: 12_600, hours: null, director: ago(17), pension: 'Not yet', mail: work_('helen'), home: '2 Weir House, Eastmere EM1 4HC' },
+    { first: 'Helen', last: 'Calder', sex: 'F', born: '1969-03-14', job: 'Managing director', dept: 'FIN', started: ago(17), pay: 12_600, hours: 37.5, director: ago(17), pension: 'Not yet', mail: work_('helen'), home: '2 Weir House, Eastmere EM1 4HC' },
     { first: 'Daniel', last: 'Reeve', sex: 'M', born: '1974-08-02', job: 'Finance director', dept: 'FIN', started: ago(6, 3), pay: 30_000, hours: 15, days: 'Mon, Tue', director: ago(4), mail: work_('daniel'), home: '18 Chapel Rise, Eastmere EM2 7DR' },
     { first: 'Grace', last: 'Okafor', sex: 'F', born: '1986-11-21', job: 'Finance manager', dept: 'FIN', started: ago(4, 7), pay: 34_800, hours: 30, days: 'Mon to Thu', mail: work_('grace'), home: '7 Lantern Court, Eastmere EM4 1GO' },
     { first: 'Tom', last: 'Ashworth', sex: 'M', born: '1991-02-09', job: 'Management accountant', dept: 'FIN', started: ago(2, 10), pay: 21_000, hours: 22.5, days: 'Mon, Tue, Thu', plan: '1', mail: work_('tom'), home: '33 Millrace Lane, Eastmere EM3 6TA' },
@@ -53,7 +54,7 @@ export function staff(s: Story, o: { acc: Record<string, string>; dept: Record<s
     { first: 'Kit', last: 'Rowntree', sex: 'M', born: ago(17, 8), job: 'Apprentice carpenter', dept: 'PRJ', started: ago(0, 1), pay: 15_600, hours: 37.5, letter: 'H', pension: 'Not yet', mail: 'kit.rowntree@postbox.example', home: '6 Weir Street, Eastmere EM1 2KR' },
     { first: 'Harvey', last: 'Blunt', sex: 'M', born: '1964-04-22', job: 'Van driver and fitter\'s mate', dept: 'PRJ', started: ago(12, 8), pay: 25_200, hours: 37.5, mail: 'harvey.blunt@postbox.example', home: '54 Toll Bar Road, Eastmere EM9 1HB' },
   ];
-  const hourly = (h: Hand) => h.hours === null && !h.director, tom = () => s.as('tom'), who = new Map<string, string>(), id = (first: string): string => who.get(first)!;
+  const hourly = (h: Hand) => h.hours === null, tom = () => s.as('tom'), who = new Map<string, string>(), id = (first: string): string => who.get(first)!;
   const month = (i: number, d: number): Day => s.month(i, d), setUp = plus(s.month(0, 1), 1), money = (h: Hand) => (hourly(h) ? Math.round(h.pay * 100) : h.pay * 100);
   /** Money leaves on the day it is due, or the last working day before. */
   const by = (d: Day): Day => plus(addDays(d, 1), -1);
@@ -113,7 +114,8 @@ export function staff(s: Story, o: { acc: Record<string, string>; dept: Record<s
   s.on(month(5, 24), '09:55', () => setPay(tom(), id('Leah'), { from: addMonths(S0, 6), basis: 'salary', amount: 30_000_00, hours: 37.5, departmentId: o.dept.PRJ }));
   s.on(month(6, 15), '09:30', async () => { await recordAbsence(tom(), id('Josie'), { kind: 'sick', from: month(6, 8), to: month(6, 13) }); });
 
-  // Each month: NewBooks works the pay out, one person checks it, another approves it, and it is paid ---------
+  // Each month: NewBooks works the pay out, one person checks it, another approves it, HMRC is told, and it is paid ---------
+  const tell = () => sendReports(tom(), { user: '', password: '', wait: 0 });
   for (let i = 0; i <= 8; i++) {
     const bank = payDay(S0, i);
     s.on(plus(bank, -4), '10:20', async () => {
@@ -121,7 +123,7 @@ export function staff(s: Story, o: { acc: Record<string, string>; dept: Record<s
       await typeHours(tom(), run, [{ employeeId: id('Maya'), hours: HOURS[i] }]);
       if (i === 7) for (const x of ['Owen', 'Łukasz', 'Callum']) await typeLine(tom(), { runId: run, employeeId: id(x), kind: 'bonus', name: 'Weekend working bonus', amount: 620_00, note: 'Three weekends to open Harbour Hotels on time, agreed with Imran' });
       await submitPay(tom(), run);
-      s.on(plus(s.day, 1), '09:40', async () => { await approvePay(s.as('grace'), run); });
+      s.on(plus(s.day, 1), '09:40', async () => { await approvePay(s.as('grace'), run); s.on(s.day, '09:55', tell); });
       s.on(bank, '09:15', async () => {
         const { net } = await recordPaid(tom(), run, { date: s.day });
         o.line(s.day, 'SALARIES BACS', -net);

@@ -40,7 +40,7 @@ export interface Reported {
   insurance: NiTold[];
 }
 export type Final = { year: true } | { ceased: Day };
-export interface Refs { office: string | null; reference: string | null; accounts: string | null }
+export interface Refs { office: string | null; reference: string | null; accounts: string | null; /** It goes from an accountant who acts for the employer. */ agent?: boolean }
 export interface FpsIn extends Refs { year: number; people: Reported[]; final: Final | null }
 
 // How things are written ---------------------------------------------------------------------------
@@ -79,7 +79,7 @@ export const keysOf = refs;
 function envelope(x: Refs & { year: number }, space: string, top: string, contents: Kid[]): Marked {
   const s = REPORT_YEARS[x.year];
   return marked((mark) => el('IRenvelope', { xmlns: space },
-    el('IRheader', el('Keys', refs(x).map(([type, v]) => el('Key', { Type: type }, v))), el('PeriodEnd', taxYearEnd(x.year)), el('DefaultCurrency', 'GBP'), el('Manifest', el('Contains', el('Reference', el('Namespace', space), el('SchemaVersion', s.version), el('TopElementName', top)))), mark, el('Sender', 'Employer')),
+    el('IRheader', el('Keys', refs(x).map(([type, v]) => el('Key', { Type: type }, v))), el('PeriodEnd', taxYearEnd(x.year)), el('DefaultCurrency', 'GBP'), el('Manifest', el('Contains', el('Reference', el('Namespace', space), el('SchemaVersion', s.version), el('TopElementName', top)))), mark, el('Sender', x.agent ? 'Agent' : 'Employer')),
     el(top, ...contents)));
 }
 const finalOf = (f: Final | null): Kid => f && el('FinalSubmission', 'year' in f ? el('ForYear', 'yes') : [el('BecauseSchemeCeased', 'yes'), el('DateSchemeCeased', f.ceased)]);

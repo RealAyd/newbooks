@@ -77,12 +77,12 @@ To see it with records of your own, choose **Set up a new organisation** on the 
 | Purchasing | Requisitions, suppliers' quotes side by side, approval limits, orders, deliveries and commitments |
 | Paying suppliers | Invoices read and matched line by line, payment runs, remittances and answers to suppliers' questions |
 | Getting paid | Invoices, reminders, disputes, credit notes and matching what customers pay |
-| Payroll | Pay, PAYE, National Insurance, workplace pensions, sick and family pay, student loans and court orders. Payslips, P45s and P60s go to people by themselves, and every figure shows how it was worked out. |
+| Payroll | Pay, PAYE, National Insurance, workplace pensions, sick and family pay, student loans and court orders. Payslips, P45s and P60s go to people by themselves, and every figure shows how it was worked out. Each report for HMRC is ready as soon as pay is approved. |
 | Bank | Statement import, matching, and a cash forecast from what is already known |
 | Planning | Budgets, transfers, commitments, forecasts and what-if scenarios |
 | Contracts | Notice dates, renewal decisions and licences nobody uses |
 | Assets | Register, depreciation, checks and disposals |
-| Tax | VAT return workings and a corporation tax estimate, with every step shown |
+| Tax | VAT returns that go to HMRC once somebody confirms them, and a corporation tax estimate with every step shown |
 | Education | Restricted funds, and 16 to 19 bursaries assessed one by one |
 | Audit | Evidence for any transaction, samples and requests |
 | Moving in | Opening balances and unfinished business from another system, rehearsed until they agree, with a trial copy to use first |
@@ -105,7 +105,7 @@ NewBooks answers common questions with its own rules. With Claude connected, peo
 
 ## What it doesn't do
 
-- **Filing, apart from VAT returns.** Every pay day still has to be reported to HMRC from payroll software that can, and nothing is sent to Companies House or the Department for Education. VAT returns need [NewBooks to be registered with HMRC](docs/connections.md) by whoever runs it, and HMRC tests software before it takes real returns from it.
+- **Filing, apart from VAT and payroll.** Corporation tax returns go from other software, and nothing is sent to Companies House or the Department for Education. VAT returns and payroll reports only reach HMRC once whoever runs NewBooks has [registered it there](docs/connections.md). HMRC hasn't tested or approved it. Until that is done, each pay day has to be reported from other software.
 - **Pensions for teachers and council staff.** Teachers' Pensions and the Local Government Pension Scheme go by bands of salary, which NewBooks doesn't hold. Schools can turn payroll off and keep posting a journal.
 - **Moving money.** You pay an approved run at your bank, using the list NewBooks gives you, then record it as paid.
 - **Live bank feeds.** Statements are imported as CSV files.
@@ -200,9 +200,10 @@ It is a [Next.js](https://nextjs.org) application in TypeScript. On your own com
 npm run typecheck
 npm test
 npm run build && npm run e2e
+npm run check:hmrc
 ```
 
-The browser stories need Chromium, which `npx playwright install chromium` fetches. They run on 25 December 2026 whatever the date is, on records of their own.
+`check:hmrc` puts payroll reports through HMRC's own layout and checks, and needs [Python with `lxml`](tests/hmrc/README.md). The browser stories need Chromium, which `npx playwright install chromium` fetches. They run on 25 December 2026 whatever the date is, on records of their own.
 
 `TEST_POSTGRES=postgres://user@localhost:5432/postgres npm test` runs the tests on a real server instead. Each file creates its own database there and removes it afterwards.
 

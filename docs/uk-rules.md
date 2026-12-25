@@ -2,7 +2,7 @@
 
 These are the tax and funding rules NewBooks works from, where each one comes from, and what it leaves to you.
 
-**Every page linked here was read on 25 December 2026.** Rules change. Check them again before you rely on a figure, and at least every April and after each Budget. NewBooks gives estimates and working papers, not tax advice. It can send a VAT return to HMRC, once whoever runs it has [registered it there](connections.md). It sends nothing else to HMRC, and nothing to the Department for Education or Companies House.
+**Every page linked here was read on 25 December 2026.** Rules change. Check them again before you rely on a figure, and at least every April and after each Budget. NewBooks gives estimates and working papers, not tax advice. It can send VAT returns and payroll reports to HMRC, once whoever runs it has [registered it there](connections.md). It sends nothing else to HMRC, and nothing to the Department for Education or Companies House.
 
 - [VAT](#vat)
 - [Corporation tax estimate](#corporation-tax-estimate)
@@ -65,10 +65,10 @@ NewBooks holds HMRC's figures for whole tax years. It has the one from 6 April 2
 | National Insurance is worked out on each pay period by itself, by category letter. | Chooses the letter from why they aren't on the usual rate and their age, and changes it when they reach 21, 25 or State Pension age. Half a penny or less is dropped. | [National Insurance specification](https://www.gov.uk/government/publications/payroll-technical-specifications-national-insurance), [State Pension age](https://www.gov.uk/government/publications/state-pension-age-timetable/state-pension-age-timetable) |
 | A director's National Insurance is worked out on the year so far. It can be worked out like other people's until the last payment of the year, if they agree. | Both ways. For a director appointed with one week of the year left, HMRC's leaflet CA44 and its software specification differ by £1 on one threshold. NewBooks follows the specification. | [CA44](https://www.gov.uk/government/publications/ca44-national-insurance-for-company-directors) |
 | Pay that falls due on a day the banks are closed counts as paid on the usual day. | Sends the money on the last working day before, and works out the tax for the usual day. One-off bank holidays aren't known. | [CWG2](https://www.gov.uk/government/publications/cwg2-further-guide-to-paye-and-national-insurance-contributions) |
-| Employment Allowance takes up to £10,500 a year off the employer's National Insurance. Some employers can't have it. | Uses it as the year goes on, once you say that you qualify. | [Employment Allowance](https://www.gov.uk/claim-employment-allowance) |
-| The Apprenticeship Levy is 0.5% of pay above £15,000 a month. | The same, once you say that you pay it. | [Rates and thresholds](https://www.gov.uk/guidance/rates-and-thresholds-for-employers-2026-to-2027) |
+| Employment Allowance takes up to £10,500 a year off the employer's National Insurance. It is claimed again each tax year, and some employers can't have it. An employer who stops the claim loses all of it since 6 April. | Uses it as the year goes on, once you say that you qualify, and claims it once in each tax year. If you stop, the next pay run adds back what the year has had. HMRC's layout for the claim no longer asks about state aid. | [Employment Allowance](https://www.gov.uk/claim-employment-allowance), [how to claim](https://www.gov.uk/claim-employment-allowance/how-to-claim) |
+| The Apprenticeship Levy is 0.5% of the pay bill so far in the tax year, less an allowance of £15,000 a year that builds up month by month. | Works it out the way HMRC tells software to: the 0.5% and the levy are cut to the pound, and each month's share of the allowance to the penny. You say that you pay it, and how much of the allowance is yours if you share it. | [Rates and thresholds](https://www.gov.uk/guidance/rates-and-thresholds-for-employers-2026-to-2027), [guidance for software](https://www.gov.uk/government/publications/payroll-technical-specifications-apprenticeship-levy/apprenticeship-levy-guidance-for-software-developers) |
 | PAYE has to reach HMRC by the 22nd after each tax month, or each quarter if HMRC agrees. | Says how much, when and which reference to use. | [Paying HMRC](https://www.gov.uk/running-payroll/paying-hmrc), [pay employers' PAYE](https://www.gov.uk/pay-paye-tax) |
-| There is a minimum wage for each age. | Points out anybody whose pay for the hours they work comes to less. It can't know about unpaid time. | [Rates and thresholds](https://www.gov.uk/guidance/rates-and-thresholds-for-employers-2026-to-2027) |
+| There is a minimum wage for each age. It covers a director only if they have a contract of employment. | Points out anybody whose pay for the hours they work comes to less, and says when that depends on a director's contract. It can't know about unpaid time. | [Rates and thresholds](https://www.gov.uk/guidance/rates-and-thresholds-for-employers-2026-to-2027), [HMRC's manual on directors](https://www.gov.uk/hmrc-internal-manuals/national-minimum-wage-manual/nmwm05140) |
 
 ### Starting, leaving and the year end
 
@@ -81,6 +81,21 @@ NewBooks holds HMRC's figures for whole tax years. It has the one from 6 April 2
 | A payslip shows pay before and after deductions, each deduction, and the hours when pay depends on them. It is given on or before pay day. | The same. Each figure also shows how it was worked out. | [Payslips](https://www.gov.uk/payslips) |
 
 The words on the P45 and P60 are Crown copyright.
+
+### Reporting pay to HMRC
+
+| Rule | What NewBooks does | Source |
+| --- | --- | --- |
+| Every payment is reported on or before pay day. A report that goes later says why. | Has the report ready once pay is approved, and puts sending it on somebody's list. After pay day it asks for the reason. | [Reporting to HMRC](https://www.gov.uk/running-payroll/reporting-to-hmrc), [what to report](https://www.gov.uk/guidance/what-payroll-information-to-report-to-hmrc) |
+| Reports that are late or missing can cost £100 to £400 a month, by how many people you employ. HMRC charges nothing the first time in a tax year, or when a new employer reports within 30 days. A report within three days of pay day costs nothing unless that happens often. | Says when each report is due. | [Not reporting on time](https://www.gov.uk/guidance/what-happens-if-you-dont-report-payroll-information-on-time) |
+| HMRC wants a summary by the 19th after a tax month in which nobody was paid. The summary also reclaims family pay, claims Employment Allowance and gives the Apprenticeship Levy. | Works out what each month needs, and puts all of it in one summary. | [Reporting to HMRC](https://www.gov.uk/running-payroll/reporting-to-hmrc) |
+| A mistake is put right with the difference, and with the right totals since 6 April. Once the tax year is over, only the totals change. | When a run HMRC knows about is cancelled, the next report gives the difference, and only for the people it touches. Nothing goes if the new run comes to the same. | [Payroll errors](https://www.gov.uk/payroll-errors) |
+| Only one thing about somebody, such as their name or date of birth, can change in each report. | Sends one change, and the next one with the next report. | [Payroll errors](https://www.gov.uk/payroll-errors) |
+| Somebody's first day and starter statement go in the first report that includes them. Their last day goes with their last pay. | The same. If no pay day is coming that would say somebody has left, it makes a report for that. Anybody who started in a tax year before your first pay day here is taken as reported already by the software you had then. | [New employees](https://www.gov.uk/new-employee), [when an employee leaves](https://www.gov.uk/employee-leaving) |
+| The first payment after somebody has left is marked as one. From the second, only the totals change. | The same. | [Preventing payroll errors, GfC22](https://www.gov.uk/government/publications/help-to-prevent-payroll-errors-and-paye-rti-disputed-charges-gfc22/help-to-prevent-payroll-errors-and-paye-rti-disputed-charges-gfc22) |
+| Somebody paid once for one piece of work is taxed on code 0T, and has no P45. | The same, under **Pay them** on a person marked as paid only once. | [CWG2, 1.7](https://www.gov.uk/government/publications/cwg2-further-guide-to-paye-and-national-insurance-contributions) |
+| The last report of a tax year says that it is. HMRC also wants to know when you stop employing people, or will pay nobody for whole months. | Says it by itself with the year's last pay. You choose the other two, once everybody's last day is entered and every report that is due has gone. | [Annual reporting](https://www.gov.uk/payroll-annual-reporting), [stopping being an employer](https://www.gov.uk/stop-employing-staff) |
+| Each report follows HMRC's layout and passes its checks, and carries a mark worked out from what is in it. | The tests put every kind of report through both, with `npm run check:hmrc`. The mark on HMRC's receipt is compared with the one that was sent, so you know that HMRC has exactly what NewBooks shows. | [Specifications for 2026 to 2027](https://www.gov.uk/government/publications/real-time-information-internet-submissions-2026-to-2027-technical-specifications), [IRmark](https://www.gov.uk/government/publications/hmrc-irmark-for-gateway-protocol-services) |
 
 ### Student loans and pensions
 
@@ -128,7 +143,6 @@ NewBooks doesn't work these out. Where it can tell that one might apply, it says
 
 **VAT**
 
-- Sending returns. [Nearly every registered business](https://www.gov.uk/guidance/how-to-fill-in-and-submit-your-vat-return-vat-notice-70012) has to do that from software that works with Making Tax Digital, so the figures have to go into something that can.
 - The Flat Rate Scheme, cash accounting, annual accounting and margin schemes. Returns go by invoice date.
 - Reverse charges, including the one for construction.
 - Imports, and goods moving between Northern Ireland and the EU.
@@ -146,10 +160,13 @@ NewBooks doesn't work these out. Where it can tell that one might apply, it says
 
 **Payroll**
 
-- Telling HMRC. A [Full Payment Submission](https://www.gov.uk/running-payroll/reporting-to-hmrc) has to reach HMRC on or before every pay day, and NewBooks doesn't send it yet. Until it does, you need other software for that.
+- Reports about people who work through a company of their own, people paid a pension, people sent here by an employer abroad, and several jobs whose pay has to be added together. The same goes for money kept back from you under the Construction Industry Scheme.
+- Company cars taxed through pay, because HMRC wants details of the car with each report.
+- Notices from HMRC. Enter new tax codes and student loan notices from its letters or your online account. NewBooks can't ask HMRC for somebody's National Insurance number either.
+- National Insurance reported under the wrong letter in an earlier tax year.
 - Tax on benefits such as cars and medical cover, unless you enter a value to be taxed through pay. Forms P11D and P11D(b), and the employer's National Insurance on benefits, aren't worked out. From 6 April 2027 most benefits [have to be taxed through pay](https://www.gov.uk/guidance/payrolling-tax-employees-benefits-and-expenses-through-your-payroll).
 - Teachers' Pensions and the Local Government Pension Scheme, whose contributions go by bands of salary.
-- Orders made in Scotland or Northern Ireland, and Northern Ireland's own parental bereavement pay.
+- Orders made in Scotland or Northern Ireland.
 - Holiday that has built up. Enter what somebody is owed when they leave.
 - People who work abroad, share schemes, and several jobs with one employer that have to be added together.
 

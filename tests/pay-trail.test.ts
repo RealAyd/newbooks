@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { World, world } from './world';
 import { addStaff, openTasks, passPay, payMonth, soundBooks, startPayroll } from './payroll-world';
+import { settings, standIns } from './stand-in';
 import { unzip } from './unzip';
 import { ask } from '@/server/assistant';
 import { auditEvidence, look, trace } from '@/server/assistant/tools';
@@ -9,8 +10,10 @@ import { importStatement, matchTo, payLine, payWays, unmatch } from '@/server/do
 import { attach, docsFor, search } from '@/server/domain/documents';
 import { addOrder, savePension } from '@/server/domain/employees';
 import { owedOf, payEach } from '@/server/domain/pay-owed';
+import { sendReports } from '@/server/domain/paye-filing';
 import { approvePay, prepareRun, recordPaid, submitPay, typeLine, wageList } from '@/server/domain/payroll';
 import { trail } from '@/server/domain/trail';
+import { parseCsv } from '@/lib/csv';
 import { sum } from '@/lib/money';
 import type { Day } from '@/lib/dates';
 
@@ -21,9 +24,10 @@ const file = (name: string, text: string) => ({ name, bytes: new TextEncoder().e
 const slipOf = async (run: string, id: string): Promise<string> => (await w.db.q('select id from payslips where run_id = $1 and employee_id = $2', [run, id]))[0].id;
 
 describe('following pay from the hours to the bank', () => {
-  let anna: string, ben: string, april: string, journal: string, tx: string;
+  let anna: string, ben: string, april: string, journal: string, tx: string, near: Awaited<ReturnType<typeof standIns>>, back: () => void;
   const steps = async (type: string, id: string) => (await trail(w.as('auditor'), type, id)).slips.map((s) => `${s.title}: ${s.state}`), checks = async (type: string, id: string) => Object.fromEntries((await trail(w.as('auditor'), type, id)).evidence.map((e) => [e.what, [e.ok, e.detail]]));
   beforeAll(async () => {
+    near = await standIns({ hmrc_online: { taken: [] } }, '2026-04-29'); back = settings({ NEWBOOKS_STAND_IN: near.url });
     w = await world({ today: '2026-04-20' });
     monthly = await startPayroll(w, '2026-04-28', { allowance: false });
     await savePension(w.as('accountant'), NEST);
@@ -31,7 +35,7 @@ describe('following pay from the hours to the bank', () => {
     april = (await prepareRun(w.as('accountant'), monthly)).id;
     await typeLine(w.as('accountant'), { runId: april, employeeId: ben, kind: 'bonus', name: 'Referral bonus', amount: 20_000, note: 'Brought in Harbour Hotels' });
   });
-  afterAll(() => w.db.close());
+  afterAll(async () => { back(); await near.close(); await w.db.close(); });
 
   it('says what has still to happen', async () => {
     expect(await steps('pay_run', april)).toEqual(['Pay run: waiting', 'In the ledger: waiting', 'Still to pay: waiting', 'Bank: waiting']);
@@ -83,6 +87,15 @@ describe('following pay from the hours to the bank', () => {
     await soundBooks(w);
   });
 
+  it('shows whether HMRC knows, and what it was told', async () => {
+    const says = async (type: string, id: string) => (await checks(type, id))['Reported to HMRC'];
+    expect(await says('pay_run', april)).toEqual([false, 'HMRC should have been told about it by 28 Apr 2026']);
+    expect(await sendReports(w.as('accountant'), { user: 'x', password: 'y', wait: 5, late: { [`1.${april}.2027`]: 'G' } })).toMatchObject({ stopped: null, filings: [{ kind: 'fps', status: 'accepted' }] });
+    for (const [type, id] of [['pay_run', april], ['payslip', await slipOf(april, ben)]] as const) expect(await says(type, id), type).toEqual([true, expect.stringMatching(/^HMRC has been told\. The report was accepted on \d+ \w+ \d{4}$/)]);
+    // One payslip's evidence has that person's part of the report, and nobody else's.
+    const report = async (type: string, id: string) => parseCsv(unzip((await evidencePack(w.as('auditor'), type, id)).data).get('HMRC report of pay on 28 Apr 2026.csv')!.toString('utf8')).map((r) => [r.name, r.taxable_pay]);
+    expect(await report('pay_run', april)).toEqual([['Anna Tester', '3000'], ['Ben Tester', '2700']]); expect(await report('payslip', await slipOf(april, ben))).toEqual([['Ben Tester', '2700']]);
+  });
   it('can be asked for by an auditor, by the number of a run or of one payslip', async () => {
     const [n] = await w.db.q("select number from employees where id = $1", [ben]);
     expect(await findRecord(w.as('auditor'), 'pyr 1', true)).toBeNull();
@@ -95,11 +108,11 @@ describe('following pay from the hours to the bank', () => {
   });
   it('puts the payslips and the working in the evidence', async () => {
     const run = unzip((await evidencePack(w.as('auditor'), 'pay_run', april)).data), csv = run.get('Pay by person.csv')!.toString('utf8').trim().split(/\r?\n/);
-    expect([...run.keys()]).toEqual(['Summary.txt', 'Records.csv', 'History.csv', 'Pay by person.csv', 'Payslips.pdf']);
+    expect([...run.keys()]).toEqual(['Summary.txt', 'Records.csv', 'History.csv', 'Pay by person.csv', 'Payslips.pdf', 'HMRC report of pay on 28 Apr 2026.csv']);
     expect(csv).toHaveLength(4); expect(csv[1]).toContain('Anna Tester'); expect(csv[3]).toMatch(/^Total,,,,,5700,5700,/);
     expect(run.get('Payslips.pdf')!.subarray(0, 5).toString()).toBe('%PDF-');
     const one = unzip((await evidencePack(w.as('auditor'), 'payslip', await slipOf(april, anna))).data), how = one.get('How it was worked out.csv')!.toString('utf8');
-    expect([...one.keys()]).toEqual(['Summary.txt', 'Records.csv', 'History.csv', 'Payslip.pdf', 'How it was worked out.csv']);
+    expect([...one.keys()]).toEqual(['Summary.txt', 'Records.csv', 'History.csv', 'Payslip.pdf', 'How it was worked out.csv', 'HMRC report of pay on 28 Apr 2026.csv']);
     expect(how).toContain('Income Tax,Taxable pay,3000,'); expect(how).toMatch(/National Insurance,National Insurance,156\.16,/);
     await expect(evidencePack(w.as('assistant'), 'pay_run', april)).rejects.toThrow();
   });

@@ -67,6 +67,16 @@ test('people can be paid a few at a time, and pay that comes back is paid again'
   await tom.getByRole('button', { name: 'Record as paid' }).click(); await expect(tom.locator('.doc-head')).toContainText('paid on 25 Dec 2026');
 });
 
+test('HMRC is told about December\'s pay, and what it was told can be read back', async () => {
+  await tom.goto('/work'); await tom.getByRole('link', { name: 'Tell HMRC about pay on 31 Dec 2026' }).click(); await expect(tom.getByRole('heading', { level: 1 })).toHaveText('Reports to HMRC');
+  await tom.getByRole('link', { name: 'Report of pay on 31 Dec 2026' }).click(); await expect(tom.locator('main .lead')).toContainText('This is what it says if it goes now.'); await expect(tom.locator('.told > li')).toHaveCount(22);
+  await sam.goto('/payroll/hmrc'); await expect(sam.getByRole('link', { name: 'Report of pay on 31 Dec 2026' })).toBeVisible(); await expect(sam.getByRole('button', { name: 'Send it' })).toHaveCount(0);
+  await tom.getByRole('link', { name: 'Send it' }).click(); await open(tom, 'Send it'); await said(tom, 'HMRC has accepted the report of pay on 31 Dec 2026.'); await expect(tom.locator('main .lead')).toHaveText('HMRC has everything it needs so far.');
+  await tom.getByRole('link', { name: 'Report of pay on 31 Dec 2026' }).click(); await tom.waitForURL(/hmrc\/[0-9a-f-]{36}$/); await expect(tom.locator('main')).toContainText('HMRC\'s receipt has the same mark'); const owen = tom.locator('.told > li', { hasText: 'Owen Pryce' }); await owen.locator('summary').click(); await expect(owen).toContainText('National Insurance number'); await expect(owen).toContainText('3,600.00');
+  const [got] = await Promise.all([tom.waitForEvent('download'), tom.getByRole('link', { name: 'Download it' }).click()]), rows = (await (await got.createReadStream()).toArray()).join('').trim().split(/\r?\n/); expect(rows).toHaveLength(23);
+  await tom.goto(run); await expect(tom.locator('main')).toContainText('HMRC has accepted'); await tom.goto('/work'); await expect(tom.getByRole('link', { name: /^Tell HMRC/ })).toHaveCount(0);
+});
+
 test('what December owes to HMRC and the pension is paid on, and can be taken back', async () => {
   await tom.goto('/payroll/owed'); await expect(tom.locator('main')).toContainText('£15,480.06'); await expect(tom.locator('main')).toContainText('900PC00441012');
   await tom.getByRole('button', { name: 'Record a payment' }).first().click(); await tom.getByRole('button', { name: 'Record it' }).click(); await said(tom, /15,480\.06/);
@@ -161,6 +171,16 @@ test('January can be worked out early, and thrown away', async () => {
   await open(tom, 'Cancel this run'); await tom.getByRole('button', { name: 'Cancel it' }).click(); await expect(tom.locator('.doc-head')).toContainText('Cancelled'); await tom.goto('/payroll/years/2027'); await expect(tom.getByRole('heading', { level: 1 })).toContainText('2026 to 2027');
 });
 
+test('a run that HMRC knows about is taken back with it when it is cancelled', async () => {
+  await tom.goto('/payroll'); await open(tom, 'Pay somebody outside the usual days'); await tom.getByLabel(/^Find/).last().fill('Imran'); await tom.getByLabel(/^Imran Sadiq/).check(); await tom.getByRole('button', { name: 'Start this pay run' }).click(); await tom.waitForURL(/payroll\/runs\/[0-9a-f-]{36}/); const extra = new URL(tom.url()).pathname;
+  await tom.getByRole('row', { name: /^Imran Sadiq/ }).last().getByRole('link').click(); await open(tom, 'Add to this payslip'); await tom.getByLabel('What it is for').selectOption({ label: 'Bonus' }); await tom.getByLabel('Amount', { exact: true }).fill('500'); await open(tom, 'Add it'); await expect(tom.getByRole('row', { name: /^Bonus/ })).toContainText('500.00');
+  await tom.goto(extra); await tom.getByRole('button', { name: /for approval$/ }).click(); await expect(tom.locator('.doc-head')).toContainText('Waiting for approval'); await grace.goto(extra); await grace.getByRole('button', { name: /^Approve £/ }).click(); await expect(grace.locator('.doc-head')).toContainText('Approved, not paid yet');
+  await tom.goto('/payroll/hmrc'); await open(tom, 'Send it'); await said(tom, 'HMRC has accepted the report of pay on 31 Dec 2026.');
+  await grace.goto(extra); await open(grace, 'Cancel this run'); await grace.getByLabel(/^Why/).last().fill('The bonus belongs to January'); await grace.getByRole('button', { name: 'Cancel it' }).click(); await expect(grace.locator('.doc-head')).toContainText('Cancelled');
+  await tom.goto('/work'); await tom.getByRole('link', { name: /^Tell HMRC that nobody was paid from PYR-/ }).click(); await tom.getByRole('link', { name: 'Report taking back pay on 31 Dec 2026' }).click(); await expect(tom.locator('.told > li')).toHaveCount(1); await expect(tom.locator('main')).toContainText('which was cancelled since. The figures here are the difference');
+  await tom.getByRole('link', { name: 'Send it' }).click(); await open(tom, 'Send it'); await said(tom, 'HMRC has accepted the report taking back pay on 31 Dec 2026.'); await expect(tom.locator('main .lead')).toHaveText('HMRC has everything it needs so far.');
+});
+
 test('pay days, the pension and the employer\'s details can all be changed', async () => {
   await tom.goto('/payroll/settings'); await open(tom, 'Add another pay day'); await tom.getByLabel(/^Name/).first().fill('Casual staff'); await tom.getByLabel('How often they are paid').selectOption({ label: 'Weekly' }); await tom.getByLabel(/^First day of a pay period/).fill('2026-12-28'); await tom.getByLabel(/^Days until they are paid/).fill('5'); await tom.getByRole('button', { name: 'Add this pay day' }).click(); await said(tom, 'Pay day added.');
   const day = tom.getByRole('row', { name: /^Casual/ }); await expect(day).toContainText('5 days after each period of a week, from Monday to Sunday'); await open(day, 'Change'); await box(tom).getByLabel(/^Name/).fill('Casual shop staff'); await box(tom).getByRole('button', { name: 'Save this pay day' }).click(); await said(tom, 'Pay day saved.'); await expect(day).toContainText('Casual shop staff');
@@ -175,8 +195,9 @@ test('people come in from a file, but only once every one of them is right', asy
   await send(['Ivo,Hale,PZ000131A,12/02/1990,M,04/01/2027,1257L,24000,ivo.hale@postbox.example', 'Mina,Cole,PZ000132A,30/09/1996,F,04/01/2027,1257L,25500,mina.cole@postbox.example']); await tom.getByRole('button', { name: 'Bring in 2 people' }).click(); await tom.waitForURL(/\/payroll\/people$/); await expect(tom.getByRole('row', { name: /Mina Cole/ })).toContainText('£25,500 a year');
 });
 
+let martha: Page;
 test('one person who runs everything sets payroll up from nothing, and pays somebody', async ({ browser }) => {
-  const martha = await as(browser, 'Martha Hollin'); await martha.goto('/payroll'); await martha.getByRole('link', { name: 'Set up payroll' }).click();
+  martha = await as(browser, 'Martha Hollin'); await martha.goto('/payroll'); await martha.getByRole('link', { name: 'Set up payroll' }).click();
   await martha.getByLabel(/^Employer PAYE reference/).fill('900/HB0421'); await martha.getByLabel(/^Accounts Office reference/).fill('900PH00012340'); await martha.getByLabel(/^First pay day here/).fill('2026-12-31'); await martha.getByRole('button', { name: 'Set up payroll' }).click(); await said(martha, 'Payroll is set up. Next, say when people are paid.');
   await open(martha, 'Add a pay day'); await martha.getByLabel(/^Name/).first().fill('Bakery staff'); await martha.getByLabel('Day of the month').selectOption({ label: 'The last day' }); await martha.getByRole('button', { name: 'Add this pay day' }).click(); await said(martha, 'Pay day added.');
   await martha.getByLabel('Pension provider').fill('Nest'); await martha.getByLabel('Your reference with them').fill('EMP000000001'); await martha.getByLabel(/^How people reach them/).fill('Sign in at nestpensions.org.uk'); await open(martha, 'Set up the pension'); await said(martha, /^Pension saved/);
@@ -186,4 +207,17 @@ test('one person who runs everything sets payroll up from nothing, and pays some
   await martha.goto('/payroll'); await open(martha, 'Work it out now'); await expect(martha.locator('.doc-head')).toContainText('Pay for December 2026'); await martha.getByLabel('Hours for Ada Blythe').fill('130'); await martha.getByRole('button', { name: 'Save these hours' }).click(); await expect(martha.locator('.doc-head')).toContainText('1 person, £');
   await martha.getByRole('button', { name: /for approval$/ }).click(); await martha.getByRole('button', { name: /^Approve £/ }).click(); await expect(martha.locator('.doc-head')).toContainText('Approved, not paid yet'); await expect(martha.locator('main')).toContainText('Martha Hollin, who also checked it');
   await martha.getByRole('button', { name: 'Record as paid' }).click(); await expect(martha.locator('.doc-head')).toContainText('paid on 25 Dec 2026'); await martha.goto('/payroll/owed'); await expect(martha.locator('main')).toContainText('900PH00012340');
+});
+
+test('HMRC gets their report once it says where somebody lives, and is told when they have left and nobody is employed any more', async () => {
+  await martha.goto('/payroll/hmrc'); await expect(martha.getByRole('heading', { name: 'Put these right first' })).toBeVisible(); await expect(martha.getByRole('button', { name: 'Send it' })).toHaveCount(0);
+  await record(martha, 'Ada Blythe', 'Details'); await open(martha, 'Change these details'); await martha.getByLabel('Address', { exact: false }).first().fill('8 Mill Row\nTarnwick'); await martha.getByLabel('Postcode', { exact: true }).fill('EM2 7QD'); await open(martha, 'Save'); await said(martha, 'Details saved.');
+  await martha.goto('/payroll/hmrc'); await open(martha, 'Send it'); await said(martha, 'HMRC has accepted the report of pay on 31 Dec 2026.');
+
+  // Nobody can say that the business employs no one while somebody still works there.
+  await open(martha, 'You have stopped employing people'); yes(martha); await open(martha, 'Tell HMRC'); await expect(martha.locator('.note.bad')).toContainText('Ada Blythe still works here.');
+  await record(martha, 'Ada Blythe', 'Details'); await open(martha, 'They are leaving'); await martha.getByLabel('Last day they work here').fill('2026-12-24'); await martha.getByRole('button', { name: 'Save', exact: true }).last().click(); await said(martha, 'Their pay stops on 24 Dec 2026');
+  await martha.goto('/payroll/hmrc'); await expect(martha.getByRole('link', { name: 'Report of somebody leaving' })).toBeVisible(); await open(martha, 'Send it'); await said(martha, 'HMRC has accepted the report of somebody leaving.');
+  await open(martha, 'Nobody will be paid for a while'); await martha.getByLabel(/^For how many months/).selectOption({ label: '3 months' }); await open(martha, 'Tell HMRC'); await said(martha, 'HMRC has accepted the notice that nobody will be paid until 5 Apr 2027.');
+  await open(martha, 'You have stopped employing people'); yes(martha); await open(martha, 'Tell HMRC'); await said(martha, 'HMRC has accepted the notice that you have stopped employing people.'); await expect(martha.getByRole('heading', { name: 'When nobody is being paid' })).toHaveCount(0);
 });

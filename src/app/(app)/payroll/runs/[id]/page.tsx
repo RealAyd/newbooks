@@ -4,6 +4,7 @@ import { cameBack, cancelRun, decide, hoursFile, hoursForm, notPaid, paid, submi
 import { Choose, When } from '@/components/choose';
 import { Declined } from '@/components/declined';
 import { Field, Form, Open, Send } from '@/components/form';
+import { ToldOf } from '@/components/hmrc';
 import { Options } from '@/components/lines';
 import { More, limitOf } from '@/components/list';
 import { sortText } from '@/components/pay';
@@ -17,6 +18,7 @@ import { type Ctx, allowed } from '@/server/context';
 import { canEmail, second } from '@/server/core';
 import { onPaper } from '@/server/domain/pay-papers';
 import { employer, fullName, type ScheduleRow } from '@/server/domain/pay-records';
+import { runTold } from '@/server/domain/paye-filing';
 import { type Hourly, type PayTo, type Run, type RunFlag, compared, hourly, runName, totals, wageList } from '@/server/domain/payroll';
 import { trail } from '@/server/domain/trail';
 import { Query, idOf, query, screen } from '@/server/session';
@@ -70,9 +72,9 @@ export default async function PayRun({ params, searchParams }: { params: Promise
   const [r] = await c.db.q<Run & { schedule: ScheduleRow; bank: string | null; sent: string | null; approver: string | null; back: string | null }>('select r.*, to_jsonb(s) as schedule, b.name as bank, su.name as sent, au.name as approver, bu.name as back from pay_runs r join pay_schedules s on s.id = r.schedule_id left join bank_accounts b on b.id = r.bank_account_id left join users su on su.id = r.submitted_by left join users au on au.id = r.approved_by left join users bu on bu.id = r.sent_back_by where r.org_id = $1 and r.id = $2', [c.org.id, id]);
   if (!r) notFound();
   const draft = r.status === 'draft', stands = r.status === 'approved' || r.status === 'paid', run = allowed(c, 'payroll.run'), chief = allowed(c, 'payroll.approve');
-  const [slips, t, changes, hours, story, us, list, toPrint] = await Promise.all([
+  const [slips, t, changes, hours, story, us, list, toPrint, told] = await Promise.all([
     c.db.q<Slip>("select s.id, s.employee_id, e.number, e.first_names || ' ' || e.last_name as name, d.name as department, s.gross, s.tax, s.ni_employee, s.pension_employee, s.student + s.postgrad + s.taken + s.deducted as other, s.net, s.flags from payslips s join employees e on e.id = s.employee_id left join departments d on d.id = s.department_id where s.org_id = $1 and s.run_id = $2 order by lower(e.last_name), lower(e.first_names), e.number", [c.org.id, id]),
-    totals(c, id), r.status === 'cancelled' ? [] : compared(c, id), draft && run ? hourly(c, id) : [], trail(c, 'pay_run', id), employer(c), stands ? wageList(c, id) : null, stands ? onPaper(c, id) : [],
+    totals(c, id), r.status === 'cancelled' ? [] : compared(c, id), draft && run ? hourly(c, id) : [], trail(c, 'pay_run', id), employer(c), stands ? wageList(c, id) : null, stands ? onPaper(c, id) : [], runTold(c, r),
   ]);
   const flags = [...r.flags, ...slips.flatMap((s) => s.flags.map((f): RunFlag => ({ ...f, employeeId: s.employee_id, name: s.name })))], of = (k: RunFlag['level']) => flags.filter((f) => f.level === k), stops = of('stop'), listing = changes.length > 0, looks = of('look').filter((f) => !(f.known && listing)), notes = of('note');
   const what = runName(r, r.schedule), extra = r.kind === 'extra', limit = c.approvalLimit, lines = list?.lines ?? [], left = sum(lines, (l) => l.amount), had = lines.filter((l) => l.paid > 0), unsure = story.evidence.filter((e) => !e.ok).length;
@@ -96,7 +98,7 @@ export default async function PayRun({ params, searchParams }: { params: Promise
         {r.status !== 'cancelled' && looks.length > 0 && <Sect title={stands ? 'What was pointed out' : 'Look at these'} lead={stands ? undefined : 'None of these stops the run, but each one is worth a moment.'}><Flags list={looks} slips={slips} tone="wait" /></Sect>}
         {draft && run && <Sect title="Send it for approval" lead={stops.length ? undefined : 'Check the figures below first. Somebody else then approves it.'}>{stops.length ? <p>{`This becomes possible once ${stops.length === 1 ? 'the thing above is' : 'the things above are'} put right.`}</p> : <Form act={submit}><input type="hidden" name="id" value={id} /><div className="buttons"><Send>{`Send ${money(t.net)} for approval`}</Send></div></Form>}</Sect>}
         {r.status === 'approved' && run && left > 0 && <PayThem c={c} r={r} lines={lines} home={us?.bank_account_id ?? null} />}
-        {stands && <Sect title="Tell HMRC"><p>{`HMRC has to have a Full Payment Submission for this pay by ${showDate(r.pay_day)}. NewBooks can't send it yet, so it has to go from software that can.`}</p></Sect>}
+        {told && <ToldOf told={told} send={run} />}
         {stands && <Sect title="Payslips" lead={toPrint.length ? `${toPrint.length === 1 ? 'One person gets theirs' : `${toPrint.length} people get theirs`} on paper, by the day they are paid. Everybody else has theirs in NewBooks or by email.` : 'Everybody has theirs in NewBooks or by email.'}><div className="buttons">{toPrint.length > 0 && <Get href={`/api/papers/payslips/${id}?paper=1`}>{toPrint.length === 1 ? 'Print the one on paper' : `Print the ${toPrint.length} on paper`}</Get>}<Get plain href={`/api/papers/payslips/${id}`}>Every payslip in one file</Get></div></Sect>}
         {notes.length > 0 && <details className="sect"><summary>{`${count(notes.length, 'other note')} from NewBooks`}</summary><div className="below"><Flags list={notes} slips={slips} tone="quiet" /></div></details>}
         {stands && had.length > 0 && (run || chief) && <Sect title="If something went wrong at the bank"><div className="stack">

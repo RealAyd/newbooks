@@ -62,8 +62,10 @@ export async function openPostgres(url: string, idle = 10_000): Promise<Db> {
     exec: async (s) => { await r.query(s); },
     close: async () => {},
   });
+  // One connection answers one question at a time, so those asked together inside a transaction go in turn.
+  const inTurn = (r: Runner): Runner => { let last: Promise<unknown> = Promise.resolve(); return { query: (s, p) => { const mine = last.then(() => r.query(s, p)); last = mine.catch(() => {}); return mine; } }; };
   const during = async <T>(begin: string, fn: (db: Db) => Promise<T>): Promise<T> => {
-    const c = await pool.connect();
+    const held = await pool.connect(), c = inTurn(held as unknown as Runner);
     try {
       await c.query(begin);
       const out = await fn(wrap(c));
@@ -72,7 +74,7 @@ export async function openPostgres(url: string, idle = 10_000): Promise<Db> {
     } catch (e) {
       await c.query('rollback').catch(() => {});
       throw e;
-    } finally { c.release(); }
+    } finally { held.release(); }
   };
   return {
     q: async (s, p) => (await pool.query(s, p as any[])).rows,

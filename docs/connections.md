@@ -4,6 +4,7 @@ NewBooks can work with services outside it. None is connected until someone in t
 
 - [Before any service](#before-any-service)
 - [HMRC for VAT](#hmrc-for-vat)
+- [HMRC for payroll](#hmrc-for-payroll)
 - [What is kept](#what-is-kept)
 - [The practice copies](#the-practice-copies)
 
@@ -43,11 +44,29 @@ The law has software tell HMRC [which device, address and person](https://develo
 | The port they used | Unless a proxy passes it on in a header, which you name in `NEWBOOKS_PORT_HEADER` |
 | Two-step sign-in | Always, because NewBooks doesn't have it |
 
+## HMRC for payroll
+
+Sends HMRC a report for each pay day and each tax month that needs one, and follows its answer.
+
+**NewBooks hasn't been tested or recognised by HMRC for this either.** Payroll reports go to an older service than VAT returns, so it needs an arrangement of its own:
+
+1. Write to HMRC at SDSTeam@hmrc.gov.uk [as a software developer](https://www.gov.uk/government/collections/register-as-a-software-developer). Give your company's name, who to contact and their email address, and say that you want to send PAYE reports in XML. It gives you a vendor ID, and sign-in details for its [test service](https://www.gov.uk/guidance/basic-guide-for-xml-software-developers).
+2. Set `HMRC_VENDOR_ID` to the vendor ID and `HMRC_ONLINE_TEST=on`.
+3. Set up an organisation with invented people in it, pay them, and send each report with HMRC's test sign-in.
+4. When all of them are accepted, leave `HMRC_ONLINE_TEST` empty. Reports that went to the test service no longer count, so anything real is still waiting to be sent.
+5. After that, you can ask HMRC to [recognise the software](https://www.gov.uk/government/publications/real-time-information-internet-submissions-generic-technical-specifications). Don't call it recognised before HMRC does.
+
+Without a vendor ID, NewBooks still works out every report. Somebody can send the same figures from other software and record that HMRC has them.
+
+There is nothing to connect. Whoever sends a report types the user ID and password of the HMRC online account each time. NewBooks passes them on and never keeps them, because HMRC [tells software not to](https://developer.service.hmrc.gov.uk/api-documentation/docs/terms-of-use). It can ask for HMRC's answer without them, and goes on asking every ten minutes until it comes.
+
+If the connection fails before HMRC answers, NewBooks doesn't send the report again. It asks HMRC what it has, the next time somebody signs in.
+
 ## What is kept
 
-- The keys a service gives out, locked with `NEWBOOKS_KEY`. Disconnecting deletes them. NewBooks never sees the password someone uses on HMRC's page.
+- The keys a service gives out, locked with `NEWBOOKS_KEY`. Disconnecting deletes them. For VAT, people sign in on HMRC's own page and NewBooks never sees their password. For payroll reports they type it into NewBooks, which passes it on and doesn't keep it.
 - One line for each call to a service: when, what for, who asked and whether it worked. Lines are deleted after 400 days.
-- Each return exactly as it was sent, with HMRC's receipt. Nobody can change or delete these.
+- Each VAT return and payroll report exactly as it was sent, with HMRC's receipt. Nobody can change or delete these.
 
 ## The practice copies
 
