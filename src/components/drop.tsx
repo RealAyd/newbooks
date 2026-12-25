@@ -6,7 +6,7 @@ import type { Tone } from './ui';
 import { Mark } from './ui';
 
 /** What became of one file. */
-export interface Taken { name: string; said: string; tone: Extract<Tone, 'good' | 'hold' | 'bad'>; href?: string | null }
+export interface Taken { name: string; said: string; tone: Tone; href?: string | null }
 export type Send = (f: FormData) => Promise<{ error?: string; read?: Taken[] }>;
 const MAX = 10 * 1024 * 1024;
 /** Sends files a few at a time, so progress shows and one bad file never loses the others. */

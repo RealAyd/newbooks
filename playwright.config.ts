@@ -7,6 +7,6 @@ export default defineConfig({
   use: { baseURL: url ?? `http://localhost:${port}`, locale: 'en-GB', timezoneId: 'Europe/London', trace: 'retain-on-failure', actionTimeout: 12_000, navigationTimeout: 30_000, viewport: { width: 1360, height: 900 } },
   webServer: url ? undefined : {
     command: `node -e "require('fs').rmSync('.data/e2e',{recursive:true,force:true})" && npx next start -p ${port}`,
-    url: `http://localhost:${port}/login`, timeout: 180_000, env: { PGLITE_DIR: '.data/e2e', DATABASE_URL: '', NEWBOOKS_DEMO: 'on', CRON_SECRET: 'e2e-cron-secret-0000', INBOUND_SECRET: 'e2e-inbound-secret-0000' },
+    url: `http://localhost:${port}/login`, timeout: 180_000, env: { PGLITE_DIR: '.data/e2e', DATABASE_URL: '', NEWBOOKS_DEMO: 'on', CRON_SECRET: 'e2e-cron-secret-0000', INBOUND_SECRET: 'e2e-inbound-secret-0000', INBOUND_DOMAIN: 'in.example' },
   },
 });

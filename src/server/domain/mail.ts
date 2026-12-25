@@ -1,10 +1,11 @@
 import { Ctx, UserError, asSystem, inTx, need } from '../context';
 import { audit, finishTasks, maybe, one, raiseTask, sendMessage } from '../core';
-import { InvoiceIn, answerEnquiry, captureInvoice } from './payables';
+import { InvoiceIn, answerEnquiry, captureInvoice, recorded } from './payables';
 import { Reading, Transcript, check, transcribe } from './extract';
 import { Opened, openFile, shaOf, store } from './documents';
 import { attachmentFor } from './papers';
 import { addDays } from '@/lib/dates';
+import { money } from '@/lib/money';
 
 const PUBLIC = new Set(['gmail.com', 'googlemail.com', 'outlook.com', 'hotmail.com', 'hotmail.co.uk', 'live.co.uk', 'live.com', 'yahoo.com', 'yahoo.co.uk', 'icloud.com', 'me.com', 'aol.com', 'btinternet.com', 'proton.me', 'protonmail.com']);
 export const addressOf = (s: string): string => (/<([^<>\s]+@[^<>\s]+)>/.exec(s)?.[1] ?? /[^\s<>"',;]+@[^\s<>"',;]+/.exec(s)?.[0] ?? '').toLowerCase();
@@ -20,7 +21,7 @@ async function sender(ctx: Ctx, table: 'suppliers' | 'customers', address: strin
 }
 
 export interface Incoming { from: string; to?: string; subject: string; body: string; attachments: { name: string; bytes: Uint8Array }[]; /** The mail service's own reference, so a message it delivers twice is only taken in once. */ ref?: string | null; /** Known because they signed in, so nothing has to be worked out from the address. */ supplierId?: string }
-export interface Outcome { messageId: string; outcome: string; invoices: string[]; replyId: string | null; files: { name: string; invoiceId: string | null; problem: string | null }[] }
+export interface Outcome { messageId: string; outcome: string; invoices: string[]; replyId: string | null; files: { name: string; invoiceId: string | null; /** A copy of one that was already here. */ had: boolean; problem: string | null }[] }
 
 type Ready = { name: string; file: Opened; read: Transcript } | { name: string; problem: string };
 /** Opens and reads files before any transaction starts, a few at a time, so a slow document never holds up other work. */
@@ -35,7 +36,7 @@ async function readAhead(ctx: Ctx, files: { name: string; bytes: Uint8Array }[])
   return out;
 }
 /** Stores one file, checks what was read against the records, and enters it if everything agrees. */
-async function enterFile(ctx: Ctx, r: Ready, source: 'email' | 'upload', links: { type: string; id: string }[], supplierId: string | null): Promise<{ documentId: string; invoiceId: string | null; said: string }> {
+async function enterFile(ctx: Ctx, r: Ready, source: 'email' | 'upload', links: { type: string; id: string }[], supplierId: string | null): Promise<{ documentId: string } & Entered> {
   if ('problem' in r) throw new UserError(r.problem);
   const doc = await store(ctx, r.file, links);
   await ctx.db.q('update documents set reading = $2 where id = $1 and reading is null', [doc.id, JSON.stringify(r.read)]);
@@ -43,12 +44,12 @@ async function enterFile(ctx: Ctx, r: Ready, source: 'email' | 'upload', links: 
 }
 
 /** Files that someone in finance adds by hand. Each one stands alone, so one that can't be read never loses the others. */
-export async function upload(ctx: Ctx, files: { name: string; bytes: Uint8Array }[]): Promise<{ name: string; documentId: string | null; invoiceId: string | null; said: string }[]> {
+export async function upload(ctx: Ctx, files: { name: string; bytes: Uint8Array }[]): Promise<({ name: string; documentId: string | null } & Entered)[]> {
   need(ctx, 'ap.process');
   if (!files.length) throw new UserError('Choose at least one file.');
   if (files.length > 20) throw new UserError('Add up to 20 files at a time.');
-  const out: { name: string; documentId: string | null; invoiceId: string | null; said: string }[] = [];
-  for (const r of await readAhead(ctx, files)) try { out.push({ name: r.name, ...(await inTx(ctx, (c) => enterFile(c, r, 'upload', [], null))) }); } catch (e) { if (!(e instanceof UserError)) throw e; out.push({ name: r.name, documentId: null, invoiceId: null, said: e.message }); }
+  const out: ({ name: string; documentId: string | null } & Entered)[] = [];
+  for (const r of await readAhead(ctx, files)) try { out.push({ name: r.name, ...(await inTx(ctx, (c) => enterFile(c, r, 'upload', [], null))) }); } catch (e) { if (!(e instanceof UserError)) throw e; out.push({ name: r.name, documentId: null, invoiceId: null, had: false, said: e.message }); }
   return out;
 }
 /** What was read from a stored document, checked again now. A supplier added since then will be recognised. */
@@ -57,8 +58,17 @@ export async function reading(ctx: Ctx, documentId: string): Promise<Reading> {
   const d = await one<{ content: Buffer; mime: string; text: string; reading: Transcript | null }>(ctx, 'select content, mime, text_content as text, reading from documents where org_id = $1 and id = $2', [ctx.org.id, documentId], 'That document no longer exists.');
   let t = d.reading;
   if (!t) { t = await transcribe(ctx, { bytes: d.content, mime: d.mime, text: d.text }); await ctx.db.q('update documents set reading = $2 where id = $1', [documentId, JSON.stringify(t)]); }
-  return check(ctx, t.raw, d.text, t.readBy, null);
+  const r = await check(ctx, t.raw, d.text, t.readBy, null), had = r.supplierId && r.ref ? await recorded(ctx, r.supplierId, r.kind, r.ref) : null, why = had ? already(r, had) : r.problems.length ? null : await attempt(ctx, r, documentId);
+  return why ? { ...r, problems: [why, ...r.problems] } : r;
 }
+const already = (r: Reading, had: { number: string; gross: number }): string => `${r.ref} is already recorded as ${had.number} for ${money(had.gross)}${r.gross === null || r.gross === had.gross ? '' : `, and this copy says ${money(r.gross)}`}.`;
+const UNDO = Symbol('undo');
+/** What would stop a clean reading from being entered, found by entering it and taking it straight back. */
+async function attempt(ctx: Ctx, r: Reading, documentId: string): Promise<string | null> {
+  try { await inTx(ctx, async (c) => { await captureInvoice(c, entry(r, 'upload', documentId)); throw UNDO; }); } catch (e) { if (e instanceof UserError) return e.message; if (e !== UNDO) throw e; }
+  return null;
+}
+const entry = (r: Reading, source: 'email' | 'upload', documentId: string): InvoiceIn => ({ kind: r.kind, supplierId: r.supplierId!, supplierRef: r.ref!, invoiceDate: r.date!, dueDate: r.due, poNumber: r.poNumber, creditsRef: r.creditsRef, lines: r.lines, vat: r.vat, gross: r.gross, source, documentId, extraction: { readBy: r.readBy } });
 /** Enters an invoice that a person has checked against the document, and closes the task that asked for it. */
 export async function enterChecked(ctx: Ctx, documentId: string, i: Omit<InvoiceIn, 'documentId' | 'source'>): Promise<{ id: string; number: string; status: string }> {
   return inTx(ctx, async (c) => {
@@ -80,6 +90,7 @@ export async function setAside(ctx: Ctx, documentId: string, why: string): Promi
 
 /** A database can't hold a null character, and one sent by mistake shouldn't lose the message. */
 const whole = (s: string): string => s.replace(/\u0000/g, '').trim();
+const ASKS = /\?(\s|$)|\bwhen\s+(will|can|are|is|do|should|might)\b|\b(still|remains?|is|are)\s+(outstanding|unpaid|overdue|waiting)\b|\bnot\s+(yet\s+)?(been\s+)?(paid|received)\b|\bplease\s+(advise|confirm|update|let\s+(me|us)\s+know)\b|\bchas(e|ing)\b/i;
 /** Everything that arrives by email comes through here: invoices are read and entered, questions get a prepared reply. */
 export async function receive(ctx: Ctx, given: Incoming): Promise<Outcome> {
   const sys = asSystem(ctx), m = { ...given, subject: whole(given.subject), body: whole(given.body) };
@@ -100,17 +111,21 @@ export async function receive(ctx: Ctx, given: Incoming): Promise<Outcome> {
         // Each attachment stands alone, so one that can't be read never loses the others.
         await c.db.tx(async (d) => {
           const res = await enterFile({ ...c, db: d }, a, 'email', [{ type: 'message', id: row.id }], s?.id ?? null);
-          if (res.invoiceId) invoices.push(res.invoiceId);
-          said.push(`${a.name}: ${res.said}`); done.push({ name: a.name, invoiceId: res.invoiceId, problem: null });
+          if (res.invoiceId && !res.had) invoices.push(res.invoiceId);
+          said.push(`${a.name}: ${res.said}`); done.push({ name: a.name, invoiceId: res.invoiceId, had: res.had, problem: null });
         });
       } catch (e) {
         if (!(e instanceof UserError)) throw e;
-        said.push(`${a.name}: ${e.message}`); done.push({ name: a.name, invoiceId: null, problem: e.message });
+        said.push(`${a.name}: ${e.message}`); done.push({ name: a.name, invoiceId: null, had: false, problem: e.message });
         await raiseTask(c, { kind: 'read_message', title: `Look at ${a.name} from ${s?.name ?? from}`, detail: e.message, entity: 'message', entityId: row.id, role: 'finance_assistant', due: addDays(c.today, 1) });
       }
     }
     let replyId: string | null = null;
-    if (!m.attachments.length && s) { replyId = await answerEnquiry(c, row.id); said.push('A reply has been prepared for you to check.'); }
+    // Suppliers often attach a copy when they chase, or ask about one invoice while sending another.
+    if (s && (!m.attachments.length || ASKS.test(m.body))) {
+      if (m.attachments.length) await c.db.q("update messages set kind = 'enquiry' where id = $1", [row.id]);
+      replyId = await answerEnquiry(c, row.id); said.push('A reply has been prepared for you to check.');
+    }
     if (!m.attachments.length && !s) {
       await raiseTask(c, { kind: 'read_message', title: `Reply to ${k?.name ?? from}`, detail: m.subject, entity: 'message', entityId: row.id, role: 'finance_assistant', due: addDays(c.today, 2) });
       said.push(k ? 'Passed to accounts receivable.' : 'The sender is not a known supplier or customer, so it needs a person to look at it.');
@@ -119,15 +134,25 @@ export async function receive(ctx: Ctx, given: Incoming): Promise<Outcome> {
   });
 }
 
-/** Enters a reading that passed every check. Anything doubtful goes to a person with the reasons. */
-export async function enterReading(ctx: Ctx, r: Reading, documentId: string, source: 'email' | 'upload'): Promise<{ invoiceId: string | null; said: string }> {
-  if (!r.problems.length && r.supplierId && r.ref && r.date && r.lines.length) {
-    const res = await captureInvoice(ctx, { kind: r.kind, supplierId: r.supplierId, supplierRef: r.ref, invoiceDate: r.date, dueDate: r.due, poNumber: r.poNumber, creditsRef: r.creditsRef, lines: r.lines, vat: r.vat, gross: r.gross, source, documentId, extraction: { readBy: r.readBy } });
+interface Entered { invoiceId: string | null; had: boolean; said: string }
+/** Enters a reading that passed every check. Anything doubtful goes to a person with the reasons, and the file is always kept. */
+export async function enterReading(ctx: Ctx, r: Reading, documentId: string, source: 'email' | 'upload'): Promise<Entered> {
+  const problems = [...r.problems], had = r.supplierId && r.ref ? await recorded(ctx, r.supplierId, r.kind, r.ref) : null;
+  if (had && (r.gross === null || r.gross === had.gross)) {
+    await audit(ctx, 'ap_invoice', had.id, 'copy received', `Another copy of ${r.ref} arrived, and was not entered again`, { documentId });
     await finishTasks(ctx, 'review_document', documentId);
-    return { invoiceId: res.id, said: `read and entered as ${res.number}, ${res.status === 'posted' ? 'matched and posted' : res.status === 'on_hold' ? 'on hold' : 'waiting for approval'}.` };
+    return { invoiceId: had.id, had: true, said: `already recorded as ${had.number}, so it has not been entered again.` };
   }
-  await raiseTask(ctx, { kind: 'review_document', title: `Check ${r.kind === 'credit_note' ? 'a credit note' : 'an invoice'}${r.supplierName ? ` from ${r.supplierName}` : ''}`, detail: r.problems.join(' '), entity: 'document', entityId: documentId, role: 'finance_assistant', due: addDays(ctx.today, 1) });
-  return { invoiceId: null, said: `needs checking. ${r.problems.join(' ')}` };
+  if (had) problems.unshift(already(r, had));
+  if (!problems.length && r.supplierId && r.ref && r.date && r.lines.length) {
+    try {
+      const res = await ctx.db.tx((d) => captureInvoice({ ...ctx, db: d }, entry(r, source, documentId)));
+      await finishTasks(ctx, 'review_document', documentId);
+      return { invoiceId: res.id, had: false, said: `read and entered as ${res.number}, ${res.status === 'posted' ? 'matched and posted' : res.status === 'on_hold' ? 'on hold' : 'waiting for approval'}.` };
+    } catch (e) { if (!(e instanceof UserError)) throw e; problems.push(e.message); }
+  }
+  await raiseTask(ctx, { kind: 'review_document', title: `Check ${r.kind === 'credit_note' ? 'a credit note' : 'an invoice'}${r.supplierName ? ` from ${r.supplierName}` : ''}`, detail: problems.join(' '), entity: 'document', entityId: documentId, role: 'finance_assistant', due: addDays(ctx.today, 1) });
+  return { invoiceId: null, had: false, said: `needs checking. ${problems.join(' ')}` };
 }
 
 // Outgoing ---------------------------------------------------------------------------------------

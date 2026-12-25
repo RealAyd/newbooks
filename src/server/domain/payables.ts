@@ -23,6 +23,8 @@ const getInvoice = (ctx: Ctx, id: string, lock = false): Promise<ApInvoice> => o
 const plural = (n: number, w: string) => `${qtyText(n)} ${w}${n === 1 ? '' : 's'}`;
 
 /** Registers an invoice or credit note, links it to its order, and runs the match. */
+/** The same number from the same supplier, however it is punctuated. */
+export const recorded = (ctx: Ctx, supplierId: string, kind: 'invoice' | 'credit_note', ref: string) => maybe<{ id: string; number: string; gross: number }>(ctx, "select id, number, gross from ap_invoices where org_id = $1 and supplier_id = $2 and kind = $3 and status <> 'rejected' and upper(regexp_replace(supplier_ref, '[^A-Za-z0-9]', '', 'g')) = upper(regexp_replace($4, '[^A-Za-z0-9]', '', 'g'))", [ctx.org.id, supplierId, kind, ref]);
 export async function captureInvoice(ctx: Ctx, i: InvoiceIn): Promise<{ id: string; number: string; status: string }> {
   need(ctx, 'ap.process');
   const kind = i.kind ?? 'invoice';
@@ -34,7 +36,7 @@ export async function captureInvoice(ctx: Ctx, i: InvoiceIn): Promise<{ id: stri
   if (!i.lines.length) throw new UserError('Add at least one line.');
   return inTx(ctx, async (c) => {
     const s = await one(c, 'select * from suppliers where org_id = $1 and id = $2', [c.org.id, i.supplierId], 'Choose a supplier.');
-    const dup = await maybe<{ number: string }>(c, "select number from ap_invoices where org_id = $1 and supplier_id = $2 and kind = $3 and status <> 'rejected' and upper(regexp_replace(supplier_ref, '[^A-Za-z0-9]', '', 'g')) = upper(regexp_replace($4, '[^A-Za-z0-9]', '', 'g'))", [c.org.id, i.supplierId, kind, i.supplierRef]);
+    const dup = await recorded(c, i.supplierId, kind, i.supplierRef);
     if (dup) throw new UserError(`${s.name} ${what} ${i.supplierRef} is already recorded as ${dup.number}. It has not been entered again.`);
 
     const credits = i.creditsRef ? await maybe<ApInvoice>(c, "select * from ap_invoices where org_id = $1 and supplier_id = $2 and kind = 'invoice' and status <> 'rejected' and upper(regexp_replace(supplier_ref, '[^A-Za-z0-9]', '', 'g')) = upper(regexp_replace($3, '[^A-Za-z0-9]', '', 'g'))", [c.org.id, i.supplierId, i.creditsRef]) : null;

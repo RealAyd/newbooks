@@ -7,7 +7,7 @@ import { rounds } from '@/server/domain/automation';
 import { bankAccounts, importStatement } from '@/server/domain/banking';
 import { closeChecksFor } from '@/server/domain/close';
 import { noticeGiven, decideContract, saveContract } from '@/server/domain/contracts';
-import { boxOf, deliver, receive, sendDraft } from '@/server/domain/mail';
+import { boxOf, deliver, enterChecked, reading, receive, sendDraft } from '@/server/domain/mail';
 import { captureInvoice, decideInvoice, explain } from '@/server/domain/payables';
 import { askAbout, portal, sendInvoices, theirOrders } from '@/server/domain/portal';
 import { createRequisition, decideRequisition, recordReceipt } from '@/server/domain/purchasing';
@@ -135,6 +135,40 @@ describe('email that arrives', () => {
     expect(await db.q("select subject, body from messages where external_id = 'm-9'")).toEqual([{ subject: 'Hello', body: 'One two' }]);
     // The same reference at another organisation is a different message.
     expect((await receive(b.as('system'), m)).messageId).not.toBe(first.messageId);
+  });
+});
+
+/** A supplier's PDF as it would arrive. */
+const bill = (o: { ref: string; item: string; qty: number; unit: number; po?: string }) => {
+  const net = o.qty * o.unit, vat = net / 5;
+  return paper({ title: 'Invoice', from: { name: 'Northlight Displays Ltd', lines: ['4 Canal Street, Leeds LS1 4AB', 'VAT number GB 987 6543 21'] }, to: { name: 'Test Ltd', lines: ['1 High Street, York'] }, meta: [['Invoice number', o.ref], ['Invoice date', '14 October 2026'], ...(o.po ? [['Your order', o.po] as [string, string]] : [])],
+    columns: [{ label: 'Description', w: 245 }, { label: 'Quantity', w: 55, right: true }, { label: 'Unit price', w: 75, right: true }, { label: 'VAT', w: 50, right: true }, { label: 'Net', w: 74, right: true }], rows: [[o.item, String(o.qty), money(o.unit), '20%', money(net)]], totals: [['Net total', money(net)], ['VAT', money(vat)], ['Total due', money(net + vat)]] });
+};
+describe('invoices that arrive by email', () => {
+  let w: World;
+  beforeAll(async () => { w = await world(); await shortDelivery(w); });
+  afterAll(() => w.db.close());
+  const post = (body: string, ref: string, o: Partial<Parameters<typeof bill>[0]> = {}) => receive(w.as('system'), { from: 'accounts@screens.example', subject: `Invoice ${ref}`, body, attachments: [{ name: `${ref}.pdf`, bytes: bill({ ref, item: '27 inch monitor', qty: 10, unit: 18_500, ...o }) }] });
+  const checks = () => w.db.q("select title, detail, entity_id from tasks where kind = 'review_document' and status = 'open' order by created_on, title");
+
+  it('keeps one it can\'t place, and says what is missing', async () => {
+    const r = await post('Attached.', 'NL-20', { item: 'Spare stands', qty: 2, unit: 4_000 });
+    expect(r).toMatchObject({ invoices: [], replyId: null, files: [{ invoiceId: null, had: false, problem: null }] });
+    const [t] = await checks(); expect(t).toMatchObject({ title: 'Check an invoice from Northlight Displays Ltd', detail: 'Choose an account for Spare stands.' });
+    // The person who opens it is told the same thing, and looking changes nothing.
+    expect((await reading(w.as('assistant'), t.entity_id)).problems).toEqual(['Choose an account for Spare stands.']); expect(await w.db.q("select 1 from ap_invoices where supplier_ref = 'NL-20'")).toEqual([]);
+    await enterChecked(w.as('assistant'), t.entity_id, { supplierId: w.supplier.screens, supplierRef: 'NL-20', invoiceDate: '2026-10-14', departmentId: w.dept('IT'), lines: [{ description: 'Spare stands', qty: 2, unitPrice: 4_000, taxCode: 'S', accountId: w.acc('7100') }] });
+    expect(await checks()).toEqual([]);
+  });
+  it('makes no work out of a second copy, unless the amount has changed', async () => {
+    const same = await post('Attached.', 'NL-4471'); expect(same).toMatchObject({ invoices: [], replyId: null, files: [{ had: true }] }); expect(same.outcome).toContain('already recorded as PIN-'); expect(await checks()).toEqual([]);
+    await post('Attached.', 'NL-4471', { unit: 19_000 }); expect((await checks())[0].detail).toMatch(/^NL-4471 is already recorded as PIN-\d+ for £2,220\.00, and this copy says £2,280\.00\.$/);
+  });
+  it('answers a chase that comes with a copy of the invoice', async () => {
+    const r = await post('Please find a copy attached. When will this be paid?', 'NL-4471'), [m] = await w.db.q('select kind from messages where id = $1', [r.messageId]), [d] = await w.db.q('select body, status from messages where id = $1', [r.replyId]);
+    expect(m.kind).toBe('enquiry'); expect(d).toMatchObject({ status: 'draft', body: expect.stringContaining('8 received out of the 10') });
+    for (const quiet of ['Attached.', 'Please find our invoice attached. See https://pay.example/?id=1 to pay online.']) expect((await post(quiet, 'NL-4471')).replyId).toBeNull();
+    for (const asks of ['Still outstanding, please advise', 'We have not yet been paid', 'I am chasing this one', 'Is this one is still waiting for approval?']) expect((await post(asks, 'NL-4471')).replyId).toBeTruthy();
   });
 });
 
@@ -301,11 +335,11 @@ describe('what a supplier sees', () => {
     await recordReceipt(w.as('staff'), po, [{ poLineId: line, qty: 2 }]);
     const r = await createRequisition(w.as('staff'), { title: 'Two more', departmentId: w.dept('IT'), supplierId: w.supplier.screens, lines: [{ description: '27 inch monitor', qty: 2, unitPrice: 18_500, taxCode: 'S', accountId: w.acc('7100') }] }), o = await decideRequisition(w.as('holder'), r.id, true);
     const [l] = await w.db.q('select id from po_lines where po_id = $1', [o.poId]); await recordReceipt(w.as('staff'), o.poId!, [{ poLineId: l.id, qty: 2 }]);
-    const bytes = paper({ title: 'Invoice', from: { name: 'Northlight Displays Ltd', lines: ['4 Canal Street, Leeds LS1 4AB', 'VAT number GB 987 6543 21'] }, to: { name: 'Test Ltd', lines: ['1 High Street, York'] }, meta: [['Invoice number', 'NL-5000'], ['Invoice date', '14 October 2026'], ['Your order', o.poNumber!]],
-      columns: [{ label: 'Description', w: 245 }, { label: 'Quantity', w: 55, right: true }, { label: 'Unit price', w: 75, right: true }, { label: 'VAT', w: 50, right: true }, { label: 'Net', w: 74, right: true }], rows: [['27 inch monitor', '2', money(18_500), '20%', money(37_000)]], totals: [['Net total', money(37_000)], ['VAT', money(7_400)], ['Total due', money(44_400)]] });
+    const bytes = bill({ ref: 'NL-5000', item: '27 inch monitor', qty: 2, unit: 18_500, po: o.poNumber! });
     const said = await sendInvoices(jo, [{ name: 'NL-5000.pdf', bytes }, { name: 'photo.png', bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1]) }, { name: 'run.exe', bytes: new Uint8Array([0x4d, 0x5a, 0x90, 0]) }]);
     expect(said.map((s) => [s.name, s.tone])).toEqual([['NL-5000.pdf', 'good'], ['photo.png', 'hold'], ['run.exe', 'bad']]);
-    const p = await portal(jo); expect(p.open.find((i) => i.ref === 'NL-5000')).toMatchObject({ gross: 44_400, stage: 'Ready to pay' }); expect(p.checking.map((k) => k.name)).toEqual(['photo.png']);
+    expect(await sendInvoices(jo, [{ name: 'again.pdf', bytes }, { name: 'stands.pdf', bytes: bill({ ref: 'NL-5001', item: 'Spare stands', qty: 1, unit: 4_000 }) }])).toEqual([{ name: 'again.pdf', tone: 'good', said: 'We already have this one, so nothing has changed.' }, { name: 'stands.pdf', tone: 'hold', said: 'Received. Somebody will check it before it goes in the list.' }]);
+    const p = await portal(jo); expect(p.open.find((i) => i.ref === 'NL-5000')).toMatchObject({ gross: 44_400, stage: 'Ready to pay' }); expect(p.checking.map((k) => k.name).sort()).toEqual(['photo.png', 'stands.pdf']);
     expect(await invariants(w)).toEqual({ ok: true, why: [] });
   });
   it('can\'t send without end', async () => {

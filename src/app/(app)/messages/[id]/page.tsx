@@ -14,11 +14,12 @@ export default async function Message({ params }: { params: Promise<{ id: string
   const [m] = await c.db.q('select m.*, s.name as supplier, k.name as customer from messages m left join suppliers s on s.id = m.supplier_id left join customers k on k.id = m.customer_id where m.org_id = $1 and m.id = $2', [c.org.id, id]);
   if (!m) notFound();
   const incoming = m.direction === 'in', party = m.supplier ?? m.customer;
-  const [before, replies, invoices, tasks] = await Promise.all([
+  const [before, replies, invoices, tasks, files] = await Promise.all([
     m.in_reply_to ? c.db.q('select * from messages where org_id = $1 and id = $2', [c.org.id, m.in_reply_to]) : [],
     c.db.q("select * from messages where org_id = $1 and in_reply_to = $2 and status <> 'discarded' order by created_at", [c.org.id, id]),
     incoming ? c.db.q("select distinct i.id, i.supplier_ref, i.status from document_links a join document_links b on b.document_id = a.document_id and b.entity_type = 'ap_invoice' join ap_invoices i on i.id = b.entity_id where a.org_id = $1 and a.entity_type = 'message' and a.entity_id = $2", [c.org.id, id]) : [],
-    c.db.q("select id from tasks where org_id = $1 and entity_id = $2 and kind = 'read_message' and status = 'open'", [c.org.id, id])]);
+    c.db.q("select id from tasks where org_id = $1 and entity_id = $2 and kind = 'read_message' and status = 'open'", [c.org.id, id]),
+    c.db.q("select 1 from document_links where org_id = $1 and entity_type = 'message' and entity_id = $2 limit 1", [c.org.id, id])]);
   const editable = !incoming && ['draft', 'failed'].includes(m.status), about = recordLink(m.entity_type, m.entity_id);
   return <Page title={m.subject} back={{ href: '/messages', label: 'Messages' }}>
     <div className="main-side">
@@ -33,7 +34,7 @@ export default async function Message({ params }: { params: Promise<{ id: string
       </div>
       <div>
         <Sect title="Details"><Facts items={[['Status', <Status key="s" of="message" is={m.status} />], [incoming ? 'From' : 'To', incoming ? m.from_addr : m.to_addr ?? 'No address held'], m.supplier && ['Supplier', <Link key="p" href={`/payables/suppliers/${m.supplier_id}`}>{m.supplier}</Link>], m.customer && ['Customer', <Link key="k" href={`/receivables/customers/${m.customer_id}`}>{m.customer}</Link>], ['Date', showDate(m.on_date)], about && ['About', <Link key="a" href={about}>Open the record</Link>], ['Written by', !incoming && (m.prepared_by === 'system' ? 'NewBooks' : 'A colleague')]]} /></Sect>
-        {incoming && m.kind === 'documents' && <Sect title="Attached"><Papers c={c} type="message" id={id} none="The attachments were not kept." /></Sect>}
+        {incoming && (m.kind === 'documents' || files.length > 0) && <Sect title="Attached"><Papers c={c} type="message" id={id} none="The attachments were not kept." /></Sect>}
         {invoices.length > 0 && <Sect title="Entered as"><ul className="papers">{invoices.map((i) => <li key={i.id}><Link href={`/payables/${i.id}`}>{i.supplier_ref}</Link><small><Status of="ap_invoice" is={i.status} /></small></li>)}</ul></Sect>}
       </div>
     </div>
