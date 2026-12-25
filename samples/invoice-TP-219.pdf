@@ -1,0 +1,65 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [5 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>
+endobj
+5 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 6 0 R >>
+endobj
+6 0 obj
+<< /Length 1389 >>
+stream
+0.812 0.890 0.969 rg 0 828 595 14 re f 0 g
+BT 0 g /F2 15 Tf 48.00 780.00 Td (Tidy Packaging Ltd) Tj ET
+BT 0.35 g /F1 9 Tf 48.00 764.00 Td (VAT number GB 900 1300 13) Tj ET
+BT 0 g /F2 15 Tf 499.48 780.00 Td (Invoice) Tj ET
+BT 0 g /F1 9.5 Tf 448.27 762.00 Td (Invoice number TP-219) Tj ET
+BT 0 g /F1 9.5 Tf 444.55 748.00 Td (Invoice date 2 Dec 2026) Tj ET
+BT 0 g /F1 9.5 Tf 466.74 734.00 Td (Your order PO-310) Tj ET
+BT 0 g /F2 11 Tf 48.00 694.00 Td (Juniper Catering Ltd) Tj ET
+BT 0.35 g /F1 9 Tf 48.00 658.00 Td (Description) Tj ET
+BT 0.35 g /F1 9 Tf 314.48 658.00 Td (Quantity) Tj ET
+BT 0.35 g /F1 9 Tf 384.99 658.00 Td (Unit price) Tj ET
+BT 0.35 g /F1 9 Tf 455.50 658.00 Td (VAT) Tj ET
+BT 0.35 g /F1 9 Tf 533.00 658.00 Td (Net) Tj ET
+0.75 G 0.6 w 48 651 m 547 651 l S
+BT 0 g /F1 9.5 Tf 48.00 636.00 Td (Takeaway boxes, case of 500) Tj ET
+BT 0 g /F1 9.5 Tf 337.44 636.00 Td (10) Tj ET
+BT 0 g /F1 9.5 Tf 393.95 636.00 Td (\24338.50) Tj ET
+BT 0 g /F1 9.5 Tf 453.99 636.00 Td (20%) Tj ET
+BT 0 g /F1 9.5 Tf 512.67 636.00 Td (\243385.00) Tj ET
+0.75 G 0.6 w 48 618.5 m 547 618.5 l S
+BT 0 g /F1 9.5 Tf 421.62 601.50 Td (Net total) Tj ET
+BT 0 g /F1 9.5 Tf 512.67 601.50 Td (\243385.00) Tj ET
+BT 0 g /F1 9.5 Tf 438.52 586.50 Td (VAT) Tj ET
+BT 0 g /F1 9.5 Tf 517.95 586.50 Td (\24377.00) Tj ET
+BT 0 g /F2 11 Tf 411.14 571.50 Td (Total due) Tj ET
+BT 0 g /F2 11 Tf 507.25 571.50 Td (\243462.00) Tj ET
+endstream
+endobj
+7 0 obj
+<< /Title (Invoice Tidy Packaging Ltd) /Producer (NewBooks) >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000212 00000 n 
+0000000314 00000 n 
+0000000450 00000 n 
+0000001891 00000 n 
+trailer
+<< /Size 8 /Root 1 0 R /Info 7 0 R >>
+startxref
+1969
+%%EOF

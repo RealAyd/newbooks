@@ -231,7 +231,7 @@ export async function chaseOverdue(ctx: Ctx): Promise<number> {
       const s = stageFor(daysBetween(i.due_date, ctx.today));
       await ctx.db.q('update ar_invoices set chase_stage = $2, last_chased = $3 where id = $1', [i.id, s, ctx.today]);
       await audit(ctx, 'ar_invoice', i.id, 'chased', `Reminder ${s} prepared for ${i.customer}, ${daysBetween(i.due_date, ctx.today)} days after ${i.number} was due`);
-      if (s === 3) await raiseTask(ctx, { kind: 'call_customer', title: `Call ${i.customer} about ${i.number}`, detail: `${money(i.gross - i.paid)} is ${daysBetween(i.due_date, ctx.today)} days overdue and two reminders have gone unanswered.`, entity: 'ar_invoice', entityId: i.id, role: 'finance_manager', due: addDays(ctx.today, 2), high: true });
+      if (s === 3) await raiseTask(ctx, { kind: 'call_customer', title: `Call ${i.customer} about ${i.number}`, detail: `${money(i.gross - i.paid)} was due on ${showDate(i.due_date)}, and two reminders have gone unanswered.`, entity: 'ar_invoice', entityId: i.id, role: 'finance_manager', due: addDays(ctx.today, 2), high: true });
     }
     await automated(ctx, 'chase', 'customer', customerId);
     sent++;

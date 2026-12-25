@@ -18,7 +18,7 @@ export default async function TrailPage({ params }: { params: Promise<{ type: st
     <div className="main-side sect">
       <div>
         <Sect title="What happened"><History events={t.events} limit={200} /></Sect>
-        {t.messages.length > 0 && <Sect title="Messages"><Table caption="Messages" rows={t.messages} href={(m) => (allowed(c, 'messages.manage') ? `/messages/${m.id}` : null)} cols={[{ key: 'subject', label: 'Subject', wide: true }, { key: 'direction', label: '', cell: (m) => (m.direction === 'in' ? 'Received' : m.status === 'draft' ? 'Not sent yet' : 'Sent') }, { key: 'on_date', label: 'Date', kind: 'date' }]} /></Sect>}
+        {t.messages.length > 0 && <Sect title="Messages"><Table caption="Messages" rows={t.messages} href={(m) => (allowed(c, 'messages.manage') ? `/messages/${m.id}` : null)} cols={[{ key: 'subject', label: 'Subject', wide: true }, { key: 'direction', label: 'Status', cell: (m) => (m.direction === 'in' ? 'Received' : m.status === 'draft' ? 'Not sent yet' : 'Sent') }, { key: 'on_date', label: 'Date', kind: 'date' }]} /></Sect>}
       </div>
       <div>
         {t.evidence.length > 0 && <Sect title="Checks" aside={bad > 0 && `${bad} to look at`}><Checks evidence={t.evidence} /></Sect>}

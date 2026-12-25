@@ -1,6 +1,6 @@
 'use server';
 import { act, type Said } from '@/server/act';
-import { type Contract, decideContract, noticeGiven, saveContract } from '@/server/domain/contracts';
+import { type Contract, decideContract, noticeGiven, recordUse, saveContract } from '@/server/domain/contracts';
 
 export async function save(f: FormData): Promise<Said> {
   return act(f, async (c, v) => {
@@ -10,4 +10,5 @@ export async function save(f: FormData): Promise<Said> {
   });
 }
 export async function settle(f: FormData): Promise<Said> { return act(f, async (c, v) => { await decideContract(c, v.id(), v.text('decision') as Contract['decision'], v.text('note')); return 'Decision recorded.'; }); }
+export async function counted(f: FormData): Promise<Said> { return act(f, async (c, v) => { await recordUse(c, v.id(), v.number('used', 'Licences in use')); return 'Licence count recorded.'; }); }
 export async function served(f: FormData): Promise<Said> { return act(f, async (c, v) => { await noticeGiven(c, v.id(), v.text('how')); return 'Recorded. Nobody will be reminded again.'; }); }

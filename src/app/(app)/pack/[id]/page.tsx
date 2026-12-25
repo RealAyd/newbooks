@@ -5,7 +5,7 @@ import { Print } from '@/components/print';
 import { ResultTable } from '@/components/table';
 import { Get, Go, Note, Page } from '@/components/ui';
 import { allowed } from '@/server/context';
-import { type Section, pack, packPeriods } from '@/server/reports/pack';
+import { type Section, basis, pack, packPeriods } from '@/server/reports/pack';
 import { found, idOf, isId, query, Query, screen } from '@/server/session';
 import { money } from '@/lib/money';
 import { full } from '@/lib/words';
@@ -23,7 +23,7 @@ export default async function PackPage({ params, searchParams }: { params: Promi
     {s.table && s.table.rows.length > 0 && <div className="report pack-table"><ResultTable result={s.table} caption={s.title} /></div>}
     {(s.note || edit) && <div className="pack-note">{s.note && <blockquote><p>{s.note}</p>{s.noteBy && <footer>{s.noteBy}</footer>}</blockquote>}
       {edit && <Open label={s.note ? 'Edit this note' : 'Add a note'}><Form act={note} keep className="wide-form"><input type="hidden" name="period" value={p.period.id} /><input type="hidden" name="section" value={s.id} /><label className="field"><span>{`Your note on ${s.title.toLowerCase()}`}</span><textarea name="body" rows={4} defaultValue={s.note} maxLength={5000} /></label><div className="buttons"><Send>Save the note</Send></div></Form></Open>}</div>}
-    <p className="pack-from no-print">{s.more && <Link href={s.more.href}>{s.more.label}</Link>}<span>{`Worked out from: ${s.sources.map((x, i) => (i ? x.replace(/^([A-Z])(?=[a-z])/, (l) => l.toLowerCase()) : x)).join('; ').replace(/\.$/, '')}.`}</span></p>
+    <p className="pack-from no-print">{s.more && <Link href={s.more.href}>{s.more.label}</Link>}<span>{basis(s)}</span></p>
   </section>;
   return <Page title={p.name} lead={p.organisation} actions={<><Get href={`/api/pack/${id}?as=pptx`}>Download the presentation</Get><a className="btn" href={`/api/pack/${id}?as=xlsx`} download>Excel</a><Print>Print or save as PDF</Print></>}>
     <Filters action={`/pack/${id}`}><label className="field"><span>Month</span><select name="month" defaultValue={id}>{months.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}</select></label><noscript><button className="btn" type="submit">Show</button></noscript></Filters>

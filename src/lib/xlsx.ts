@@ -1,6 +1,6 @@
 import { zip } from './zip';
 
-export interface SheetCol { label: string; kind?: 'text' | 'money' | 'number' | 'percent' | 'date'; width?: number }
+export interface SheetCol { label: string; kind?: 'text' | 'money' | 'number' | 'percent' | 'date'; width?: number; /** Long text goes on to more lines instead of running off the side. */ wrap?: boolean }
 export type Cell = string | number | null;
 export interface Sheet { name: string; title: string; about: string[]; cols: SheetCol[]; rows: { cells: Cell[]; bold?: boolean }[] }
 
@@ -26,15 +26,15 @@ export function xlsx(sheets: Sheet[]): Buffer {
         const kind = s.cols[i].kind ?? 'text', ref = `${letter(i)}${n}`, style = STYLE[kind] + (r.bold ? 5 : 0);
         if (kind === 'date' && typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v)) return `<c r="${ref}" s="${style}"><v>${serial(v)}</v></c>`;
         if (typeof v === 'number' && kind !== 'text') return `<c r="${ref}" s="${style}"><v>${kind === 'money' || kind === 'percent' ? v / 100 : v}</v></c>`;
-        return text(ref, String(v), r.bold ? 5 : 0);
+        return text(ref, String(v), (s.cols[i].wrap ? 13 : 0) + (r.bold ? (s.cols[i].wrap ? 1 : 5) : 0));
       }).join('')}</row>`);
     });
     const cols = s.cols.map((c, i) => `<col min="${i + 1}" max="${i + 1}" width="${c.width ?? (c.kind && c.kind !== 'text' ? 15 : 32)}" customWidth="1"/>`).join('');
-    return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0" showGridLines="0"><pane ySplit="${head}" topLeftCell="A${head + 1}" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>${cols}</cols><sheetData>${rows.join('')}</sheetData></worksheet>`;
+    return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><sheetViews><sheetView workbookViewId="0" showGridLines="0"><pane ySplit="${head}" topLeftCell="A${head + 1}" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>${cols}</cols><sheetData>${rows.join('')}</sheetData><pageMargins left="0.5" right="0.5" top="0.6" bottom="0.6" header="0.3" footer="0.3"/><pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="0"/></worksheet>`;
   });
   const xf = (fmt: number, font: number, extra = '') => `<xf numFmtId="${fmt}" fontId="${font}" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1"${extra ? ' applyAlignment="1"' : ''}>${extra}</xf>`;
-  const fmts = [0, 164, 165, 166, 167], right = '<alignment horizontal="right"/>';
-  const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="4"><numFmt numFmtId="164" formatCode="#,##0.00;(#,##0.00);&quot;-&quot;"/><numFmt numFmtId="165" formatCode="#,##0.##"/><numFmt numFmtId="166" formatCode="0.0%"/><numFmt numFmtId="167" formatCode="dd mmm yyyy"/></numFmts><fonts count="3"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="14"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="13">${fmts.map((f) => xf(f, 0)).join('')}${fmts.map((f) => xf(f, 1)).join('')}${xf(0, 2)}${xf(0, 1)}${xf(0, 1, right)}</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
+  const fmts = [0, 164, 165, 166, 167], right = '<alignment horizontal="right"/>', wrap = '<alignment vertical="top" wrapText="1"/>';
+  const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="4"><numFmt numFmtId="164" formatCode="#,##0.00;(#,##0.00);&quot;-&quot;"/><numFmt numFmtId="165" formatCode="#,##0.##"/><numFmt numFmtId="166" formatCode="0.0%"/><numFmt numFmtId="167" formatCode="dd mmm yyyy"/></numFmts><fonts count="3"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="14"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="15">${fmts.map((f) => xf(f, 0)).join('')}${fmts.map((f) => xf(f, 1)).join('')}${xf(0, 2)}${xf(0, 1)}${xf(0, 1, right)}${xf(0, 0, wrap)}${xf(0, 1, wrap)}</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
   const file = (name: string, s: string) => ({ name, data: Buffer.from(s, 'utf8') });
   const rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships', pk = 'http://schemas.openxmlformats.org/package/2006', main = 'application/vnd.openxmlformats-officedocument.spreadsheetml';
   return zip([

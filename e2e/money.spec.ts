@@ -1,0 +1,85 @@
+import { expect, test, type Page } from '@playwright/test';
+import { as, said } from './people';
+
+// Money coming in: a new customer, their invoice, the bank statement that pays it, and putting a mistake right.
+test.describe.configure({ mode: 'serial' });
+let priya: Page, grace: Page, sale = '', saleUrl = '', today = '';
+test.beforeAll(async ({ browser }) => { [priya, grace] = await Promise.all(['Priya Nair', 'Grace Okafor'].map((n) => as(browser, n))); });
+const line = (text: string) => priya.locator('.bank-lines > li', { hasText: text });
+const statement = async (rows: [string, string, string][]) => {
+  await priya.goto('/banking'); await priya.getByRole('link', { name: 'Import a statement' }).click();
+  await priya.locator('[name=file]').setInputFiles({ name: 'statement.csv', mimeType: 'text/csv', buffer: Buffer.from(['Date,Description,Amount', ...rows.map((r) => r.join(','))].join('\n')) });
+  await priya.getByRole('button', { name: 'Import and match' }).click();
+};
+const uk = (day: string) => day.split('-').reverse().join('/');
+
+test('a new customer is added, and their invoice is saved as a draft first', async () => {
+  await priya.goto('/receivables/customers'); await priya.getByRole('link', { name: 'Add a customer' }).click();
+  await priya.getByLabel('Name', { exact: true }).fill('Larkfield Studios'); await priya.getByLabel('Email for invoices and reminders').fill('accounts@larkfield.example'); await priya.getByLabel('Days they have to pay').fill('14');
+  await priya.getByRole('button', { name: 'Add the customer' }).click(); await said(priya, 'Customer added.');
+  await priya.getByRole('link', { name: 'New invoice' }).click();
+  await expect(priya.getByText('Leave empty for their terms, 14 days.')).toBeVisible(); today = await priya.getByLabel('Date', { exact: true }).inputValue();
+  await priya.getByLabel('Their reference').fill('LS-88');
+  const first = priya.locator('fieldset.line').nth(0);
+  await first.getByLabel('What it is').fill('Shopfit survey'); await first.getByLabel('Price each').fill('1,200'); await first.getByLabel('Account').selectOption({ label: '4010 Design fees' }); await first.getByLabel('Department').selectOption({ label: 'Design studio' });
+  await priya.getByRole('button', { name: 'Add a line' }).click();
+  const second = priya.locator('fieldset.line').nth(1);
+  await second.getByLabel('What it is').fill('Drawings'); await second.getByLabel('Quantity').fill('8'); await second.getByLabel('Price each').fill('85'); await second.getByLabel('Account').selectOption({ label: '4010 Design fees' }); await second.getByLabel('Department').selectOption({ label: 'Design studio' });
+  await expect(priya.locator('.sums')).toHaveText('Net £1,880.00VAT £376.00Total £2,256.00');
+  await priya.getByRole('button', { name: 'Save as a draft' }).click(); await said(priya, 'saved as a draft');
+  await expect(priya.locator('.note.hold')).toContainText('This is a draft. It isn\'t in the ledger and the customer hasn\'t seen it.');
+  saleUrl = new URL(priya.url()).pathname;
+});
+test('sending it posts it, and gives them something to pay from', async () => {
+  await priya.getByRole('button', { name: 'Send the invoice' }).click(); await said(priya, 'Posted and sent.');
+  sale = (await priya.locator('.doc-head').innerText()).match(/INV-\d+/)![0];
+  await expect(priya.locator('.doc-head')).toContainText('£2,256.00, including £376.00 VAT.');
+  const pdf = await priya.request.get((await priya.getByRole('link', { name: 'Download the invoice' }).getAttribute('href'))!);
+  expect(pdf.headers()['content-type']).toBe('application/pdf'); expect((await pdf.body()).subarray(0, 5).toString()).toBe('%PDF-');
+  await priya.goto('/messages?view=sent'); await expect(priya.getByRole('row', { name: new RegExp(sale) })).toContainText('Larkfield Studios');
+});
+test('the payment is matched from the bank statement, once', async () => {
+  const rows: [string, string, string][] = [[uk(today), `FASTER PAYMENT LARKFIELD ${sale}`, '2256.00'], [uk(today), 'CARD 4471 CORNER CAFE', '-18.40']];
+  await statement(rows); await said(priya, '2 lines added and 1 matched. 1 line needs explaining.');
+  await priya.goto(saleUrl); await expect(priya.locator('.doc-head .status')).toHaveText('Paid');
+  await statement(rows); await said(priya, 'Every line in that file was already here.');
+});
+test('a receipt can be undone, and the bank line goes back to be explained', async () => {
+  await priya.goto(saleUrl); await priya.locator('.slips a', { hasText: 'REC-' }).click(); await priya.getByRole('button', { name: 'Undo this receipt' }).click();
+  await priya.getByLabel('Reason').fill('It was for something else'); await priya.getByRole('button', { name: 'Undo the receipt' }).click(); await said(priya, 'Undone. The invoices it paid are owed again.');
+  await priya.goto(saleUrl); await expect(priya.locator('.doc-head .status')).toHaveText('Sent');
+  await priya.goto('/banking'); await expect(line('LARKFIELD')).toContainText('Someone undid the match');
+});
+test('a person says who it was from, and the invoice is paid again', async () => {
+  const l = line('LARKFIELD'); await l.getByRole('button', { name: /Say what it was|It was something else/ }).click(); await l.getByLabel('A customer paying').check(); await l.getByLabel('Who paid').selectOption({ label: 'Larkfield Studios' });
+  await l.getByRole('button', { name: 'Record the money' }).click(); await said(priya, 'Recorded as money from this customer.'); await expect(line('LARKFIELD')).toHaveCount(0);
+  await priya.goto(saleUrl); await expect(priya.locator('.doc-head .status')).toHaveText('Paid');
+});
+test('a regular cost can be given a rule, which the next statement uses', async () => {
+  await priya.goto('/banking'); const l = line('CORNER CAFE'); await l.getByRole('button', { name: 'Say what it was' }).click();
+  await l.locator('[name=account]').selectOption({ label: '7600 Office supplies' }); await l.getByLabel('Always do this for lines like it').check(); await expect(l.getByLabel('When the line contains')).toHaveValue('CORNER CAFE');
+  await l.getByRole('button', { name: 'Post it' }).click(); await said(priya, 'Posted and matched.');
+  await statement([[uk(today), 'CARD 4471 CORNER CAFE', '-6.20']]); await said(priya, '1 line added and 1 matched.');
+});
+test('money on account is spread over the invoices it pays', async () => {
+  await priya.goto('/work'); await priya.getByRole('link', { name: /Tarn Valley/ }).first().click();
+  await priya.getByRole('button', { name: 'Fill in, oldest first' }).click(); await expect(priya.getByText('All of it is matched.')).toBeVisible();
+  await priya.getByRole('button', { name: 'Match these invoices' }).click(); await said(priya, 'Matched. The invoices are up to date.'); await expect(priya.locator('.lead')).toContainText('All of it is matched to invoices.');
+});
+test('a dispute stops the reminders, a credit note reduces what is owed, and only a manager can write off the rest', async () => {
+  await priya.goto('/receivables?view=all&q=INV-00042'); await priya.getByRole('link', { name: 'INV-00042' }).click();
+  await priya.getByRole('button', { name: 'Mark as in dispute' }).first().click(); await priya.getByLabel('What the customer says is wrong').fill('Two of the counters were scratched'); await priya.locator('form').getByRole('button', { name: 'Mark as in dispute' }).click(); await said(priya, 'Reminders have stopped.');
+  await priya.getByRole('button', { name: 'The dispute is settled' }).click(); await said(priya, 'Settled.');
+  await expect(priya.getByRole('button', { name: 'Write it off' })).toHaveCount(0);
+  await priya.getByRole('link', { name: 'Raise a credit note' }).click(); await priya.getByLabel('Reason').fill('Two scratched counters');
+  const l = priya.locator('fieldset.line').first(); await l.getByLabel('Quantity').fill('1'); await l.getByLabel('Price each').fill('200.00'); while (await priya.getByRole('button', { name: /^Remove line 2/ }).count()) await priya.getByRole('button', { name: /^Remove line 2/ }).click();
+  await priya.getByRole('button', { name: 'Send the credit note' }).click(); await said(priya, 'posted and sent.'); await expect(priya.locator('.doc-head')).toContainText('£240.00, including £40.00 VAT.');
+  await grace.goto('/receivables?view=all&q=INV-00042'); await grace.getByRole('link', { name: 'INV-00042' }).click(); await expect(grace.locator('.doc-head')).toContainText('£7,200.00 is still owed.');
+  await grace.getByRole('button', { name: 'Write it off' }).click(); await grace.getByLabel('Why it can\'t be collected').fill('The company has closed'); grace.once('dialog', (d) => d.accept()); await grace.getByRole('button', { name: 'Write off £7,200.00' }).click(); await said(grace, 'Written off to bad debts.');
+  await expect(grace.locator('.doc-head .status')).toHaveText('Written off');
+});
+test('after all that, the bank and the ledger still agree, and so do the customers', async () => {
+  await grace.goto('/banking'); await expect(grace.locator('#agreed .sect-lead')).toContainText('Yes, at');
+  await grace.goto('/reports/control-accounts'); await expect(grace.locator('main')).not.toContainText('Difference to look into');
+  await grace.goto('/reports/trial-balance'); const [dr, cr] = await grace.locator('tfoot td.n').allInnerTexts(); expect(dr).toBe(cr);
+});

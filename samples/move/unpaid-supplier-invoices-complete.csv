@@ -1,0 +1,6 @@
+Supplier,Reference,Date,Due date,Amount,Type
+Greenfield Produce Ltd,GF-2274,14/11/2026,14/12/2026,1836.00,invoice
+Greenfield Produce Ltd,GF-2251C,28/11/2026,,120.00,credit
+Moorside Dairy Ltd,MD4471,21/11/2026,05/12/2026,742.40,invoice
+Coldline Refrigeration Ltd,CR-118,18/11/2026,18/12/2026,2248.00,invoice
+Tidy Packaging Ltd,TP-204,24/11/2026,24/12/2026,612.00,invoice

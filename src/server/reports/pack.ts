@@ -14,11 +14,13 @@ import { Result, Row, col, make } from './types';
 import { explainResult, lastMonth, reasonsTable } from './variance';
 import { addDays, daysBetween, showDate, showDay, showMon } from '@/lib/dates';
 import { money, sum } from '@/lib/money';
+import { full } from '@/lib/words';
 
 export interface Point { /** The subject, shown in bold before the sentence. */ lead?: string; text: string; href?: string; tone?: 'good' | 'bad' }
 /** Drawn by the screen and by PowerPoint from the same numbers, in pence. */
 export interface ChartData { kind: 'columns' | 'bars' | 'line'; title: string; labels: string[]; series: { name: string; values: number[]; muted?: boolean }[]; /** Colour each bar by whether it helped or hurt. */ signed?: boolean }
-export interface Section { id: string; title: string; headline: string; points: Point[]; chart?: ChartData; table?: Result; more?: { label: string; href: string }; sources: string[]; note: string; noteBy: string | null }
+export interface Section { id: string; title: string; headline: string; points: Point[]; chart?: ChartData; table?: Result; more?: { label: string; href: string }; sources: string[]; /** The sources are things taken for granted rather than records. */ assumed?: boolean; note: string; noteBy: string | null }
+export const basis = (s: Section): string => `${s.assumed ? 'This assumes' : 'Worked out from'}: ${s.sources.map(full).join(' ')}`;
 export interface Figure { label: string; value: number; says: string; tone: 'good' | 'bad' | null; href: string }
 export interface Pack { period: Period; name: string; organisation: string; draft: string | null; latest: boolean; figures: Figure[]; sections: Section[] }
 
@@ -119,14 +121,14 @@ export async function pack(ctx: Ctx, periodId?: string): Promise<Pack> {
   });
 
   if (ahead) sections.push({
-    id: 'cash', title: 'Cash', headline: ahead.lowest.amount < 0 ? `Cash runs out in the week of ${showDay(ahead.lowest.week)} unless something changes` : `Cash stays above ${whole(ahead.lowest.amount)} for the next 13 weeks on what is already known`,
+    id: 'cash', title: 'Cash', headline: ahead.lowest.amount < 0 ? `Cash runs out in the week of ${showDay(ahead.lowest.week)} unless something changes` : `On what is already known, cash falls no lower than ${whole(ahead.lowest.amount)} in the next 13 weeks`,
     points: [
       { text: `The bank accounts hold ${whole(ahead.opening)} today.`, href: '/banking' },
       { text: `${whole(sum(ahead.weeks, (w) => w.in))} is expected in and ${whole(-sum(ahead.weeks, (w) => w.out))} is due out over the 13 weeks.`, href: '/banking/forecast' },
       { text: `Adding the sales and costs still in the budget, the lowest point is ${whole(ahead.lowestPlanned.amount)} in the week of ${showDay(ahead.lowestPlanned.week)}.`, href: '/banking/forecast', tone: ahead.lowestPlanned.amount < 0 ? 'bad' : undefined },
     ],
     chart: { kind: 'line', title: 'Cash at the end of each week', labels: ahead.weeks.map((w) => showDay(w.end)), series: [{ name: 'Known so far', values: ahead.weeks.map((w) => w.close) }, { name: 'With the rest of the budget', values: ahead.weeks.map((w) => w.planned), muted: true }] },
-    more: { label: 'Every expected payment and receipt', href: '/banking/forecast' }, sources: ahead.assumptions,
+    more: { label: 'Every expected payment and receipt', href: '/banking/forecast' }, sources: ahead.assumptions, assumed: true,
   });
 
   if (sales.length || bills.length) {
@@ -157,7 +159,7 @@ export async function pack(ctx: Ctx, periodId?: string): Promise<Pack> {
       id: 'outlook', title: 'Year-end outlook', headline: `The year is heading for ${business ? 'an' : 'a'} ${resultWords(ctx, o.statement.operating, true)}, ${diff === 0 ? 'in line with' : `${whole(Math.abs(diff))} ${diff > 0 ? 'better' : 'worse'} than`} budget`,
       points: others.map((x): Point => ({ lead: x.name, text: `${capital(resultWords(ctx, x.value, true))}, ${than(x.value - o.statement.operating, 'better', 'worse')} than the outlook.`, href: '/budgets/scenarios', tone: x.value < o.statement.operating ? 'bad' : 'good' })),
       chart: { kind: 'bars', title: `${business ? 'Operating profit' : 'Result'} for ${o.label}`, labels: ['Budget', 'Outlook', ...others.map((x) => x.name)], series: [{ name: business ? 'Operating profit' : 'Result', values: [o.budget.operating, o.statement.operating, ...others.map((x) => x.value)] }] },
-      more: { label: 'Outlook and scenarios', href: '/budgets/scenarios' }, sources: o.notes,
+      more: { label: 'Outlook and scenarios', href: '/budgets/scenarios' }, sources: o.notes, assumed: true,
     });
   }
 
@@ -173,7 +175,7 @@ export async function pack(ctx: Ctx, periodId?: string): Promise<Pack> {
   if (done.length) sections.push({
     id: 'time', title: 'Work removed', headline: `NewBooks did about ${(secs / 3600).toFixed(1)} hours of finance work in ${mon}${hourly ? `, worth ${whole(Math.round((secs / 3600) * hourly))}` : ''}`,
     points: done.slice(0, 5).map((x) => ({ text: `${EFFORT[x.kind]?.label ?? x.kind}: ${x.n} ${x.n === 1 ? 'time' : 'times'}, about ${(x.seconds / 3600).toFixed(1)} hours.`, href: `/reports/work-removed?${range}` })),
-    more: { label: 'Every kind of task', href: `/reports/work-removed?${range}` }, sources: ['The minutes each task would take by hand are your own assumptions, set in Settings'],
+    more: { label: 'Every kind of task', href: `/reports/work-removed?${range}` }, sources: ['The minutes each task would take by hand, which can be changed in Settings'],
   });
 
   const notes = await ctx.db.q<{ section: string; body: string; name: string | null }>('select n.section, n.body, u.name from pack_notes n left join users u on u.id = n.updated_by where n.org_id = $1 and n.period_id = $2', [ctx.org.id, period.id]);

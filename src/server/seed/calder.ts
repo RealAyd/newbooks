@@ -69,6 +69,8 @@ export async function calder(db: Db, today: Day, people: People): Promise<void> 
     address: 'Unit 4, Foundry Yard\nTarnwick TW4 2BD', email: 'accounts@calderfinch.example', settings: { demo: true, hourlyCost: 2400 },
   }, S0);
   const s = new Story(db, org, S0, today, people), sys = systemCtx(db, org, S0);
+  // The company calls these accounts after what it does. Everybody else starts with plainer names.
+  for (const [code, name] of [['4000', 'Project income'], ['4010', 'Design fees'], ['4020', 'Maintenance contracts'], ['5020', 'Tool and plant hire']]) await db.q('update accounts set name = $3 where org_id = $1 and code = $2', [org.id, code, name]);
   const gen = (await departments(sys))[0].id;
   await saveDepartment(sys, { code: 'FIN', name: 'Finance and admin' }, gen);
   const dept: Record<string, string> = { FIN: gen };

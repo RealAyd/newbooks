@@ -1,5 +1,5 @@
-import { Ctx, UserError, asSystem, inTx, need } from '../context';
-import { audit, automated, finishTasks, nextNumber, one, raiseTask } from '../core';
+import { Ctx, UserError, allowed, asSystem, inTx, need } from '../context';
+import { audit, automated, finishTasks, maybe, nextNumber, one, raiseTask } from '../core';
 import { addDays, Day, daysBetween, isDay, showDate } from '@/lib/dates';
 import { money, mulDiv } from '@/lib/money';
 
@@ -8,6 +8,11 @@ export const noticeBy = (c: Pick<Contract, 'end_date' | 'notice_days'>): Day => 
 /** What is being paid each year for licences nobody uses, at the average price per licence. */
 export const unusedCost = (c: Pick<Contract, 'licences_bought' | 'licences_used' | 'annual_value'>): number =>
   c.licences_bought && c.licences_used !== null && c.licences_used < c.licences_bought ? mulDiv(c.annual_value, c.licences_bought - c.licences_used, c.licences_bought) : 0;
+
+/** Whoever looks after a contract can open it, decide on it and say what was done, whatever their role. */
+export const looksAfter = (ctx: Ctx, k: Pick<Contract, 'owner_id'>): boolean => !!ctx.userId && k.owner_id === ctx.userId;
+const theirs = (ctx: Ctx, k: Pick<Contract, 'owner_id'>): void => { if (!looksAfter(ctx, k)) need(ctx, 'contracts.edit'); };
+export const mayOpenContract = async (ctx: Ctx, id: string): Promise<boolean> => allowed(ctx, 'contracts.view') || !!(await maybe(ctx, 'select 1 from contracts where org_id = $1 and id = $2 and owner_id = $3', [ctx.org.id, id, ctx.userId]));
 
 export const contracts = (ctx: Ctx): Promise<Contract[]> => ctx.db.q<Contract>('select c.*, s.name as supplier, u.name as owner from contracts c join suppliers s on s.id = c.supplier_id left join users u on u.id = c.owner_id where c.org_id = $1 order by c.end_date - c.notice_days', [ctx.org.id]);
 
@@ -39,11 +44,11 @@ export async function saveContract(ctx: Ctx, k: ContractIn, id?: string): Promis
 }
 
 export async function decideContract(ctx: Ctx, id: string, decision: Contract['decision'], note: string): Promise<void> {
-  need(ctx, 'contracts.edit');
   if (!['renew', 'renegotiate', 'end'].includes(decision)) throw new UserError('Choose what should happen to this contract.');
   if (!note.trim()) throw new UserError('Record the reason for the decision.');
   await inTx(ctx, async (c) => {
     const k = await one<Contract>(c, 'select * from contracts where org_id = $1 and id = $2 for update', [c.org.id, id]);
+    theirs(c, k);
     await c.db.q('update contracts set decision = $2, decision_note = $3, decided_by = $4 where id = $1', [id, decision, note, c.userId]);
     await finishTasks(c, 'contract_decision', id);
     const words = { renew: 'renew', renegotiate: 'renegotiate', end: 'end' }[decision as 'renew'];
@@ -54,12 +59,34 @@ export async function decideContract(ctx: Ctx, id: string, decision: Contract['d
 
 /** Records that the supplier has been told, so nobody is reminded again. */
 export async function noticeGiven(ctx: Ctx, id: string, how: string): Promise<void> {
-  need(ctx, 'contracts.edit');
   if (!how.trim()) throw new UserError('Say how and when the supplier was told. You may need to prove it later.');
   await inTx(ctx, async (c) => {
     const k = await one<Contract>(c, 'select * from contracts where org_id = $1 and id = $2 for update', [c.org.id, id]);
+    theirs(c, k);
     if (!(await finishTasks(c, 'serve_notice', id))) throw new UserError(`Nothing is waiting to be sent for ${k.number}.`);
     await audit(c, 'contract', id, 'notice_given', `${k.number}: ${k.decision === 'end' ? 'notice given' : 'negotiations opened'}. ${how.trim()}`);
+  });
+}
+
+/** Asks whoever looks after it to decide. It gives dates and not days left, because the task may wait for weeks. */
+async function askFor(ctx: Ctx, k: Contract): Promise<void> {
+  const by = noticeBy(k), late = by < ctx.today, waste = unusedCost(k);
+  await raiseTask(ctx, {
+    kind: 'contract_decision', title: `Decide on ${k.title} before ${late ? `it ${k.auto_renews ? 'renews' : 'ends'} on ${showDate(k.end_date)}` : showDate(by)}`, entity: 'contract', entityId: k.id, assignee: k.owner_id, role: 'finance_manager', due: late ? ctx.today : by, high: daysBetween(ctx.today, by) <= 14,
+    detail: `${money(k.annual_value, { round: true })} a year with ${k.supplier}.${late ? ` The last day to give notice was ${showDate(by)}.` : ''}${k.auto_renews ? ' It renews by itself.' : ''}${waste ? ` ${k.licences_bought! - k.licences_used!} of ${k.licences_bought} licences are unused, worth ${money(waste, { round: true })} a year.` : ''}`,
+  });
+}
+
+/** A licence count goes stale. The person who looks after the contract is the one who can check it. */
+export async function recordUse(ctx: Ctx, id: string, used: number): Promise<void> {
+  if (!Number.isInteger(used) || used < 0) throw new UserError('Enter how many licences are in use, as a whole number.');
+  await inTx(ctx, async (c) => {
+    const k = await one<Contract>(c, 'select k.*, s.name as supplier from contracts k join suppliers s on s.id = k.supplier_id where k.org_id = $1 and k.id = $2 for update of k', [c.org.id, id]);
+    theirs(c, k);
+    if (!k.licences_bought) throw new UserError(`${k.number} isn't priced by licence.`);
+    await c.db.q('update contracts set licences_used = $2, usage_checked_on = $3 where id = $1', [id, used, c.today]);
+    if (await maybe(c, "select 1 from tasks where org_id = $1 and kind = 'contract_decision' and entity_id = $2 and status = 'open'", [c.org.id, id])) await askFor(asSystem(c), { ...k, licences_used: used });
+    await audit(c, 'contract', id, 'usage_checked', `${k.number}: ${used} of ${k.licences_bought} licences are in use`);
   });
 }
 
@@ -67,12 +94,8 @@ export async function noticeGiven(ctx: Ctx, id: string, how: string): Promise<vo
 export async function raiseNotices(ctx: Ctx, ahead = 60): Promise<number> {
   const rows = await ctx.db.q<Contract>("select c.*, s.name as supplier from contracts c join suppliers s on s.id = c.supplier_id where c.org_id = $1 and c.decision = 'undecided' and c.end_date >= $2 and c.end_date - c.notice_days <= $3 and not exists (select 1 from tasks t where t.org_id = c.org_id and t.kind = 'contract_decision' and t.entity_id = c.id and t.status = 'open')", [ctx.org.id, ctx.today, addDays(ctx.today, ahead)]);
   for (const k of rows) {
-    const by = noticeBy(k), left = daysBetween(ctx.today, by), waste = unusedCost(k);
-    await raiseTask(ctx, {
-      kind: 'contract_decision', title: `Decide on ${k.title} before ${showDate(by)}`, entity: 'contract', entityId: k.id, assignee: k.owner_id, role: 'finance_manager', due: by > ctx.today ? by : ctx.today, high: left <= 14,
-      detail: `${money(k.annual_value, { round: true })} a year with ${k.supplier}. ${left < 0 ? 'The notice date has passed.' : `Notice must be given within ${left} day${left === 1 ? '' : 's'}.`}${k.auto_renews ? ' It renews by itself.' : ''}${waste ? ` ${k.licences_bought! - k.licences_used!} of ${k.licences_bought} licences are unused, worth ${money(waste, { round: true })} a year.` : ''}`,
-    });
-    await audit(ctx, 'contract', k.id, 'notice_raised', `${k.number}: decision needed before ${showDate(by)}`);
+    await askFor(ctx, k);
+    await audit(ctx, 'contract', k.id, 'notice_raised', `${k.number}: decision needed before ${showDate(noticeBy(k))}`);
     await automated(ctx, 'notice_alert', 'contract', k.id);
   }
   return rows.length;

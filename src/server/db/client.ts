@@ -5,6 +5,8 @@ import path from 'node:path';
 export interface Db {
   q<T = any>(sql: string, params?: unknown[]): Promise<T[]>;
   tx<T>(fn: (db: Db) => Promise<T>): Promise<T>;
+  /** Runs a script of several statements, for migrations. */
+  exec(sql: string): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -17,14 +19,15 @@ const num = (v: string) => {
 const text = (v: string) => v;
 const instant = (v: string) => new Date(v).toISOString();
 
-export async function openPglite(dir?: string): Promise<Db & { exec(sql: string): Promise<void> }> {
+export async function openPglite(dir?: string): Promise<Db> {
   const { PGlite } = await import('@electric-sql/pglite');
   if (dir) await mkdir(path.dirname(dir), { recursive: true });
   const pg = await PGlite.create({ dataDir: dir, parsers: { [INT8]: num, [NUMERIC]: num, [DATE]: text, [TIMESTAMP]: instant, [TIMESTAMPTZ]: instant } });
-  type Runner = { query: (s: string, p?: any[]) => Promise<{ rows: any[] }> };
+  type Runner = { query: (s: string, p?: any[]) => Promise<{ rows: any[] }>; exec: (s: string) => Promise<unknown> };
   const wrap = (r: Runner): Db => ({
     q: async (s, p) => (await r.query(s, p as any[])).rows,
     tx: async (fn) => nested(wrap(r), fn),
+    exec: async (s) => { await r.exec(s); },
     close: async () => {},
   });
   return {
@@ -35,7 +38,7 @@ export async function openPglite(dir?: string): Promise<Db & { exec(sql: string)
   };
 }
 
-export async function openPostgres(url: string): Promise<Db & { exec(sql: string): Promise<void> }> {
+export async function openPostgres(url: string): Promise<Db> {
   const { default: pg } = await import('pg');
   const types = { getTypeParser: (oid: number, format?: any) => ({ [INT8]: num, [NUMERIC]: num, [DATE]: text, [TIMESTAMP]: instant, [TIMESTAMPTZ]: instant } as any)[oid] ?? pg.types.getTypeParser(oid, format) };
   const pool = new pg.Pool({ connectionString: url, max: Number(process.env.DATABASE_POOL_MAX ?? 10), types: types as any });
@@ -43,6 +46,7 @@ export async function openPostgres(url: string): Promise<Db & { exec(sql: string
   const wrap = (r: Runner): Db => ({
     q: async (s, p) => (await r.query(s, p as any[])).rows,
     tx: async (fn) => nested(wrap(r), fn),
+    exec: async (s) => { await r.query(s); },
     close: async () => {},
   });
   return {
@@ -79,23 +83,23 @@ async function nested<T>(db: Db, fn: (db: Db) => Promise<T>): Promise<T> {
   }
 }
 
-export async function migrate(db: Db & { exec(sql: string): Promise<void> }, dir = path.join(process.cwd(), 'src/server/db/migrations')): Promise<string[]> {
-  await db.exec('create table if not exists schema_migrations (name text primary key, applied_at timestamptz not null default now())');
-  const done = new Set((await db.q<{ name: string }>('select name from schema_migrations')).map((r) => r.name));
-  const files = (await readdir(dir)).filter((f) => f.endsWith('.sql')).sort();
-  const applied: string[] = [];
-  for (const f of files) {
-    if (done.has(f)) continue;
-    const sql = await readFile(path.join(dir, f), 'utf8');
-    if (!/^[\w.-]+$/.test(f)) throw new Error(`Unexpected migration name ${f}`);
-    // One round trip, so the file and its record commit together or not at all.
-    await db.exec(`begin;\n${sql}\ninsert into schema_migrations (name) values ('${f}');\ncommit;`);
-    applied.push(f);
+/** Applies whatever is new, each file and the record of it together or not at all. next.config.ts makes sure the files are deployed. */
+export async function migrate(db: Db, dir = path.join(process.cwd(), 'src/server/db/migrations')): Promise<string[]> {
+  // Two servers may start together on one database. The second waits here, and then finds the work done.
+  const alone = <T>(fn: (t: Db) => Promise<T>) => db.tx(async (t) => { await t.q('select pg_advisory_xact_lock(726001)'); return fn(t); });
+  await alone((t) => t.exec('create table if not exists schema_migrations (name text primary key, applied_at timestamptz not null default now())'));
+  const done = new Set((await db.q<{ name: string }>('select name from schema_migrations')).map((r) => r.name)), applied: string[] = [];
+  for (const f of (await readdir(/* turbopackIgnore: true */ dir)).filter((x) => x.endsWith('.sql') && !done.has(x)).sort()) {
+    const sql = await readFile(/* turbopackIgnore: true */ `${dir}/${f}`, 'utf8');
+    await alone(async (t) => {
+      if ((await t.q('select 1 from schema_migrations where name = $1', [f])).length) return;
+      await t.exec(sql); await t.q('insert into schema_migrations (name) values ($1)', [f]); applied.push(f);
+    });
   }
   return applied;
 }
 
-export async function open(): Promise<Db & { exec(sql: string): Promise<void> }> {
+export async function open(): Promise<Db> {
   const url = process.env.DATABASE_URL;
   return url ? openPostgres(url) : openPglite(process.env.PGLITE_DIR ?? path.join(process.cwd(), '.data', 'newbooks'));
 }

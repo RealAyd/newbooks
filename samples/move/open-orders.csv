@@ -1,0 +1,3 @@
+Order,Date,Supplier,Department,Description,Ordered,Received,Invoiced,Unit price,Account,VAT rate
+PO-310,17/11/2026,Tidy Packaging Ltd,Kitchen,"Takeaway boxes, case of 500",10,8,0,38.50,5002,20%
+PO-312,25/11/2026,Coldline Refrigeration Ltd,Kitchen,Cold room service visit,1,0,0,180.00,7004,20%

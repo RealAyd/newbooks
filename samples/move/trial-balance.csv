@@ -1,0 +1,34 @@
+Code,Name,Debit,Credit
+0051,Kitchen equipment,24000.00,
+0052,Kitchen equipment depreciation,,7800.00
+0061,Computer equipment,2160.00,
+0062,Computer equipment depreciation,,1080.00
+1101,Debtors control,4385.00,
+1151,Prepayments,620.00,
+1201,Business current account,18940.65,
+1202,Savings account,12000.00,
+2101,Creditors control,,5318.40
+2105,Goods received not invoiced,,308.00
+2202,VAT liability,,2914.30
+2210,PAYE and National Insurance,,1684.90
+2301,Bank loan,,9500.00
+3001,Share capital,,100.00
+3201,Profit and loss account,,13137.43
+4001,Catering jobs,,142350.00
+4002,Café takings,,61204.50
+5001,Ingredients,58912.30,
+5002,Boxes and napkins,4386.75,
+6001,Wages and salaries,74640.00,
+6002,Employer National Insurance,5812.44,
+6003,Employer pension,1940.64,
+7001,Rent,16000.00,
+7002,Business rates,3480.00,
+7003,Light and heat,6218.90,
+7004,Repairs,2954.20,
+7005,Cleaning,2080.00,
+7101,Software,576.00,
+7102,Telephone and internet,392.00,
+7301,Accountancy,1400.00,
+7302,Insurance,1860.00,
+7501,Bank charges,318.65,
+8001,Depreciation,2320.00,

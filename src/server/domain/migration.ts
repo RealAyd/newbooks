@@ -95,25 +95,46 @@ export async function files(ctx: Ctx, id: string): Promise<Files> {
   return Object.fromEntries((await ctx.db.q('select kind, filename, rows from migration_files where org_id = $1 and migration_id = $2', [ctx.org.id, id])).map((f) => [f.kind, { filename: f.filename, rows: f.rows }]));
 }
 
+/** Words that make something with "computer" or "machinery" in its name a running cost and not the thing itself. */
+const COST = String.raw`(?!.*\b(hire|rental|repairs?|maintenance|running|insurance|support|costs?|expenses?|consumables?|software)\b)`, thing = (words: string) => new RegExp(String.raw`^${COST}.*\b(${words})\b`, 'i');
+/** What other systems usually call an account, and ours. The first that fits both the name and the side of the balance is suggested. */
 const KNOWN: [RegExp, string][] = [
-  [/\b(debtors?|receivables?|sales ledger)\b.*\b(control|trade|ledger)?/i, '1100'], [/\b(goods received|grni|received not invoiced)\b/i, '2110'], [/\b(creditors?|payables?|purchase ledger)\b/i, '2100'],
-  [/\b(sales|output) (tax|vat)\b/i, '2200'], [/\b(purchase|input) (tax|vat)\b/i, '2201'], [/\bvat\b|\bvalue added/i, '2202'], [/^(sales|turnover|revenue)\b/i, '4000'], [/\b(paye|national insurance|nic)\b.*(liabil|owed|control|payable)?/i, '2210'], [/\bretained|profit and loss (account|reserve)|reserves?\b/i, '3100'], [/\bsuspense\b/i, '2900'], [/\bprepay/i, '1150'], [/\baccrual/i, '2120'], [/\bdeferred income/i, '2130'],
-  [/\b(current|business) account\b|\bbank\b(?!.*(loan|charge|interest))/i, '1200'], [/\bsavings?|reserve account|deposit account/i, '1210'], [/\bbank loan|\bloan\b/i, '2300'],
+  [/^(trade )?debtors?( (control|ledger).*)?$|\b(trade|accounts) receivables?\b|\bsales ledger\b/i, '1100'], [/\b(goods received|grni|received not invoiced)\b/i, '2110'], [/^(trade )?creditors?( (control|ledger).*)?$|\b(trade|accounts) payables?\b|\bpurchase ledger\b/i, '2100'],
+  [/\b(sales|output) (tax|vat)\b/i, '2200'], [/\b(purchase|input) (tax|vat)\b/i, '2201'], [/\bvat\b|\bvalue added/i, '2202'],
+  [/\bemployer.*\b(ni|nic|n\.i|national insurance)\b|\b(ni|nic|national insurance)\b.*\bemployer/i, '6010'], [/\bpensions?\b/i, '6020'], [/\bpensions?\b/i, '2220'], [/\b(paye|p\.a\.y\.e|national insurance|nic)\b/i, '2210'], [/\bwages\b/i, '2230'], [/\bcorporation tax\b/i, '2240'], [/\bcorporation tax\b/i, '9000'],
+  [/\bsavings?\b|\b(reserve|deposit) account\b/i, '1210'], [/\b(current|business) account\b|\bbank\b(?!.*(loan|charge|fee|interest))/i, '1200'], [/^(?!.*\bdirector).*\bloans?\b/i, '2300'],
+  [/\bretained|profit and loss (account|reserve)|\breserves?\b|\bbrought forward\b/i, '3100'], [/\bshares?\b/i, '3000'], [/\bsuspense\b/i, '2900'], [/\bprepay/i, '1150'], [/\baccruals?\b/i, '2120'], [/\bdeferred income/i, '2130'],
+  [/^(sales|turnover|revenue)\b/i, '4000'], [/\b(other|sundry|misc\w*) (income|revenue|sales)\b/i, '4900'], [/\binterest (received|receivable|income|earned)\b|\bbank interest\b/i, '4910'],
+  [/^(purchases|materials?|cost of (goods|sales))\b/i, '5000'], [/\bsub-?contract/i, '5010'], [/\b(equipment|plant|tools?|machinery) hire\b/i, '5020'],
+  [/^(?!.*\bdirect\b).*\b(wages|salar\w+|payroll|remuneration)\b/i, '6000'], [/\brecruit/i, '6030'], [/\btraining\b/i, '6040'], [/\bagency (staff|workers?|labour)\b/i, '6050'],
+  [/\brent\b/i, '7000'], [/\b(business|general) rates\b|^rates\b/i, '7010'], [/\b(electricity|gas|heat\w*|lighting|energy|utilities)\b|^light\b/i, '7020'], [/^((building|property|premises) )?(repairs?|maintenance)( (and|&) (maintenance|renewals|repairs))?$/i, '7030'], [/\bcleaning\b/i, '7040'],
+  [/\bsoftware\b/i, '7110'], [/\b(tele)?phones?\b|\bmobiles?\b|\bbroadband\b|\binternet\b/i, '7120'], [/^(?!.*\bentertain).*\b(travel\w*|mileage|subsistence)\b/i, '7200'], [/^(?!.*\b(staff|travel)).*\bentertain/i, '7210'],
+  [/^(?!.*\bnational\b).*\binsurance\b/i, '7320'], [/\b(audit|accountan\w+|book-?keeping)\b/i, '7310'], [/\b(legal|professional|solicitors?)\b/i, '7300'], [/\b(advertis\w+|marketing)\b/i, '7400'], [/\b(bank|card|merchant) (charge|fee)s?\b/i, '7500'], [/\b(stationery|printing|postage)\b|\boffice (supplies|costs|expenses)\b/i, '7600'],
+  [/\bbad debts?\b/i, '7700'], [/\b(fines?|penalt\w+)\b/i, '7710'], [/\bdepreciation\b/i, '8000'],
+  ...([['leasehold', '0010', '0011'], ['computers?|it equipment', '0020', '0021'], ['furniture|fixtures|fittings', '0030', '0031'], ['plant|machinery', '0040', '0041']] as const).flatMap(([words, cost, dep]): [RegExp, string][] => [[thing(words), cost], [thing(words), dep]]),
 ];
+/** The side a balance is normally on: 1 for a debit, -1 for a credit, and 0 where it could be either. */
+const side = (a: { type: string; name: string; control: string | null }): number =>
+  ['bank', 'ar', 'ap', 'vat_out', 'vat_in', 'vat_hmrc', 'suspense', 'retained', 'disposal'].includes(a.control ?? '') ? 0 : a.type === 'expense' || (a.type === 'asset' && !/depreciation/i.test(a.name)) ? 1 : -1;
 /** Shared words over all the words in either name, so that "Sales" is never taken for "VAT on sales". */
 function alike(a: string, b: string): number {
   const x = tokens(a), y = tokens(b), both = [...x].filter((w) => y.has(w)).length;
   return both ? both / (x.size + y.size - both) : 0;
 }
-/** A suggestion for every old code: the same code and a similar name, then a known control account, then the closest name. */
+/**
+ * A suggestion for every old code: the same code and a similar name, then the usual names, then the closest name.
+ * An account whose balance would be on the wrong side is never suggested, because a cost taken for a debt still adds up.
+ * Nor are two old bank accounts suggested for one of ours, because then neither could be reconciled.
+ */
 export async function suggestMapping(ctx: Ctx, tb: Row[]): Promise<Record<string, string>> {
-  const mine = await accounts(ctx, 'and active');
-  const out: Record<string, string> = {};
+  const mine = await accounts(ctx, 'and active'), out: Record<string, string> = {}, banks = new Set<string>();
   for (const r of tb) {
-    const same = mine.find((a) => a.code === r.code && alike(a.name, r.name) >= 0.5) ?? mine.find((a) => a.name.toLowerCase() === r.name.toLowerCase());
-    const known = KNOWN.find(([re]) => re.test(r.name))?.[1];
-    const best = mine.map((a) => ({ a, s: alike(a.name, r.name) })).sort((x, y) => y.s - x.s)[0];
-    out[r.code] = same?.code ?? (known && mine.some((a) => a.code === known) ? known : best && best.s >= 0.6 ? best.a.code : '');
+    const balance = 'debit' in r ? (parseMoney(r.debit) ?? 0) - (parseMoney(r.credit) ?? 0) : parseMoney(r.balance ?? '') ?? 0, name = r.name ?? '';
+    const close = mine.map((a) => ({ a, s: alike(a.name, name) })).filter((x) => x.s >= 0.6).sort((x, y) => y.s - x.s).map((x) => x.a);
+    const tried = [mine.find((a) => a.code === r.code && alike(a.name, name) >= 0.5), mine.find((a) => a.name.toLowerCase() === name.toLowerCase()), ...KNOWN.filter(([re]) => re.test(name)).map(([, code]) => mine.find((a) => a.code === code)), ...close];
+    const to = tried.find((a) => a && side(a) * balance >= 0 && !banks.has(a.code));
+    if (to?.control === 'bank') banks.add(to.code);
+    out[r.code] = to?.code ?? '';
   }
   return out;
 }

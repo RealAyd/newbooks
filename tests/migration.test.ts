@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { World, freshDb, invariants, world } from './world';
 import { createOrganisation, ctxFor, addMember, systemCtx } from '@/server/org';
-import { addFile, attachEvidence, commitMigration, createProject, getProject, headings, moveState, recognise, rehearsalBook, rehearse, saveMapping, searchArchive, trialCopy } from '@/server/domain/migration';
+import { addFile, attachEvidence, commitMigration, createProject, getProject, headings, moveState, recognise, rehearsalBook, rehearse, saveMapping, searchArchive, suggestMapping, trialCopy } from '@/server/domain/migration';
 import { deliver, keepsMail } from '@/server/domain/mail';
 import { sendMessage } from '@/server/core';
 import { unzip } from './unzip';
@@ -69,6 +69,22 @@ describe('moving from another system', () => {
   it('suggests a home for the accounts it recognises', async () => {
     await addFile(c, id, 'trial_balance', 'tb.csv', TB);
     expect((await getProject(c, id)).mapping).toMatchObject({ '1100': '1100', '1200': '1200', '2100': '2100', '2109': '2110', '2200': '2202', '3000': '3000', '3200': '3100', '4000': '4000', '5555': '' });
+  });
+  it('knows the usual names, and leaves the rest for a person', async () => {
+    // Name, balance (credits negative), and the account it should suggest. Nothing means a person has to choose.
+    const names: [string, number, string][] = [
+      ['Debtors Ledger Control', 100, '1100'], ['Accounts Receivable', 100, '1100'], ['Other debtors', 100, ''], ['Accounts Payable', -100, '2100'], ['Sundry creditors', -100, ''], ['VAT payable', -100, '2202'], ['Sales Tax Control Account', -100, '2200'], ['Purchase Tax Control Account', 100, '2201'],
+      ['P.A.Y.E.', -100, '2210'], ['PAYE Payable', -100, '2210'], ['National Insurance', -100, '2210'], ['National Insurance', 100, '6010'], ['Employers National Insurance', 100, '6010'], ['Employers N.I.', 100, '6010'], ['Pensions Costs', 100, '6020'], ['Pensions payable', -100, '2220'], ['Pension contributions', 100, '6020'],
+      ['Gross Wages', 100, '6000'], ['Wages control', -100, '2230'], ['Direct wages', 100, ''], ['Directors\' remuneration', 100, '6000'], ['Directors loan account', -100, ''], ['Business loan', -100, '2300'], ['Loan interest', 100, ''], ['Bank interest', 100, ''], ['Bank interest received', -100, '4910'],
+      ['Bank current account', 100, '1200'], ['Bank deposit account', 100, '1210'], ['Corporation tax', -100, '2240'], ['Corporation tax', 100, '9000'], ['Ordinary shares', -100, '3000'], ['Profit and Loss b/fwd, brought forward', -100, '3100'], ['Sales North', -100, '4000'], ['Sales commission', 100, ''], ['Sundry income', -100, '4900'],
+      ['Purchases', 100, '5000'], ['Subcontractors\' costs', 100, '5010'], ['Plant hire', 100, '5020'], ['Van hire', 100, ''], ['Rent', 100, '7000'], ['Rent received', -100, ''], ['General Rates', 100, '7010'], ['Water rates', 100, ''], ['Electricity', 100, '7020'], ['Light, Power, Heating', 100, '7020'], ['Repairs & Maintenance', 100, '7030'], ['Computer repairs', 100, ''],
+      ['IT Software and Consumables', 100, '7110'], ['Telephone & Fax', 100, '7120'], ['Travel and entertainment', 100, ''], ['Client entertainment', 100, '7210'], ['Staff entertaining', 100, ''], ['Professional indemnity insurance', 100, '7320'], ['Audit & Accountancy fees', 100, '7310'], ['Legal Fees', 100, '7300'], ['Advertising', 100, '7400'], ['Bank Fees', 100, '7500'], ['Postage and Carriage', 100, '7600'],
+      ['Office Equipment Depreciation', 100, '8000'], ['Office Equipment Depreciation', -100, ''], ['Plant and Machinery', 100, '0040'], ['Plant/Machinery Depreciation', -100, '0041'], ['Computers', 100, '0020'], ['Furniture and Fixtures', 100, '0030'], ['Motor Vehicles', 100, ''], ['Petty cash', 100, ''], ['Company credit card', -100, ''],
+    ];
+    const got = await suggestMapping(c, names.map(([name, v], i) => ({ code: `X${i}`, name, debit: v > 0 ? String(v) : '', credit: v < 0 ? String(-v) : '' })));
+    expect(names.map(([name, v], i) => [name, v, got[`X${i}`]])).toEqual(names);
+    // Two old bank accounts never end up in one, because neither could be reconciled afterwards.
+    expect(await suggestMapping(c, [{ code: '1', name: 'Bank current account', balance: '10' }, { code: '2', name: 'Bank euro account', balance: '10' }])).toEqual({ 1: '1200', 2: '' });
   });
   it('refuses to load anything until the detail agrees', async () => {
     const r = await rehearse(c, id);

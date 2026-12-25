@@ -76,6 +76,8 @@ describe('management pack', () => {
   it('makes a workbook of the schedules, and counts the time saved once a month', async () => {
     const c = w.as('manager'), p = await pack(c), book = unzip(await asWorkbook(c, p));
     expect(book.get('xl/workbook.xml')!.toString('utf8')).toContain('name="Profit and loss"');
+    const words = book.get('xl/worksheets/sheet1.xml')!.toString('utf8');
+    expect(words).toContain('The dinner was a one-off &amp; will not repeat.'); for (const s of p.sections) expect(words).toContain(`>${s.title}<`);
     expect([...book.keys()].filter((n) => n.startsWith('xl/worksheets/')).length).toBeGreaterThan(6);
     await packTaken(c, p.period, 'PowerPoint'); await packTaken(c, p.period, 'Excel');
     expect((await w.db.q("select count(*) as n from automation_log where org_id = $1 and kind = 'pack'", [w.org.id]))[0].n).toBe(1);

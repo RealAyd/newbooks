@@ -8,7 +8,7 @@ import { search } from '@/server/domain/documents';
 import { createSale } from '@/server/domain/receivables';
 import { captureInvoice, saveSupplier } from '@/server/domain/payables';
 import { assessBursary, decideBursary, fundPositions } from '@/server/domain/education';
-import { decideContract, raiseNotices, saveContract } from '@/server/domain/contracts';
+import { decideContract, mayOpenContract, noticeGiven, raiseNotices, recordUse, saveContract } from '@/server/domain/contracts';
 import { decideTransfer, position, requestTransfer } from '@/server/domain/budgets';
 import { sweep } from '@/server/domain/automation';
 import { createRequisition } from '@/server/domain/purchasing';
@@ -100,6 +100,23 @@ describe('budgets, contracts, bursaries and the daily round', () => {
     expect((await w.db.q("select detail from tasks where kind = 'contract_decision'"))[0].detail).toContain('15 of 40 licences are unused, worth £4,500 a year');
     await decideContract(w.as('manager'), id, 'renegotiate', 'Cut to 25 licences');
     expect((await w.db.q("select kind, due_on from tasks where status = 'open'"))).toEqual([{ kind: 'serve_notice', due_on: '2026-12-01' }]);
+  });
+  it('lets whoever looks after a contract open it, count the licences and decide', async () => {
+    const holder = w.as('holder'), staff = w.as('staff'), k = { title: 'Print room', supplierId: w.supplier.screens, start: '2026-01-01', end: '2026-12-20', noticeDays: 30, autoRenews: true, annualValue: 600_000, bought: 10 };
+    const id = await saveContract(w.as('accountant'), { ...k, ownerId: holder.userId });
+    await raiseNotices(w.as('system'));
+    expect(await w.db.q("select assignee_id from tasks where entity_id = $1 and status = 'open'", [id])).toEqual([{ assignee_id: holder.userId }]);
+    expect([await mayOpenContract(holder, id), await mayOpenContract(staff, id), await mayOpenContract(w.as('assistant'), id)]).toEqual([true, false, true]);
+    for (const go of [() => recordUse(staff, id, 7), () => decideContract(staff, id, 'renew', 'Fine'), () => noticeGiven(staff, id, 'Emailed')]) await expect(go()).rejects.toThrow(/role/);
+    await expect(recordUse(holder, id, 1.5)).rejects.toThrow(/whole number/);
+    await recordUse(holder, id, 7);
+    // The question they were asked keeps up with the count, and gives a date that stays true however long it waits.
+    expect(await w.db.q("select title, detail from tasks where entity_id = $1 and status = 'open'", [id])).toEqual([{ title: 'Decide on Print room before 20 Nov 2026', detail: '£6,000 a year with Northlight Displays Ltd. It renews by itself. 3 of 10 licences are unused, worth £1,800 a year.' }]);
+    expect((await w.db.q('select licences_used, usage_checked_on from contracts where id = $1', [id]))[0]).toEqual({ licences_used: 7, usage_checked_on: holder.today });
+    await decideContract(holder, id, 'end', 'Three of ten are unused'); await noticeGiven(holder, id, 'Emailed their account manager');
+    expect(await w.db.q("select kind from tasks where entity_id = $1 and status = 'open'", [id])).toEqual([]);
+    // Everything else about it still belongs to finance.
+    await expect(saveContract(holder, { ...k, ownerId: holder.userId, annualValue: 1 }, id)).rejects.toThrow(/role/);
   });
   it('awards bursaries on assessed need, within the fund and the yearly ceiling', async () => {
     const [f] = await w.db.q("insert into funds (org_id, code, name, restricted) values ($1,'BUR','16 to 19 bursary',true) returning id", [w.org.id]);

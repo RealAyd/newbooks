@@ -96,9 +96,9 @@ test('a scenario shows what a change would do to the year', async () => {
 
 test('a contract decision leads to notice being given', async () => {
   await daniel.goto('/contracts');
-  await daniel.getByRole('link', { name: 'Design software, 40 licences' }).first().click();
+  await daniel.getByRole('link', { name: 'Office and workshop cleaning' }).first().click();
   await daniel.getByLabel('Ask for better terms first').check();
-  await daniel.getByLabel('Why').fill('Fourteen licences are not used');
+  await daniel.getByLabel('Why').fill('Two other cleaners quoted less');
   await daniel.getByRole('button', { name: 'Record the decision' }).click();
   await said(daniel, 'Decision recorded.');
   await daniel.getByLabel('How the supplier was told').fill('Emailed their account manager today');

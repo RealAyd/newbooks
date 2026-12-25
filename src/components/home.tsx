@@ -11,11 +11,13 @@ import { ctxFor } from '@/server/org';
 import { cashForecast } from '@/server/domain/banking';
 import { byAccount } from '@/server/domain/budgets';
 import { Check, closeChecksFor } from '@/server/domain/close';
+import { contracts, looksAfter, noticeBy } from '@/server/domain/contracts';
 import type { Period } from '@/server/domain/ledger';
 import { decisions, Pack } from '@/server/reports/pack';
 import { nextVatPeriod, vatReturn } from '@/server/domain/tax';
 import { Day, addDays, daysBetween, showDate, showDay } from '@/lib/dates';
 import { acc, money, sum } from '@/lib/money';
+import { full } from '@/lib/words';
 
 const many = (n: number, one: string, more = `${one}s`): string => `${n} ${n === 1 ? one : more}`;
 
@@ -58,8 +60,8 @@ export function Figures({ pack }: { pack: Pack }) {
 export function Reasons({ pack }: { pack: Pack }) {
   const s = pack.sections.find((x) => x.id === 'reasons'), p = pack.sections.find((x) => x.id === 'profit');
   return <div className="two">
-    {p?.chart && <Sect title={p.title} lead={p.headline}><Chart chart={p.chart} /></Sect>}
-    {s && <Sect title={s.title} aside={<Link href={`/pack/${pack.period.id}#reasons`}>Read the reasons</Link>} lead={s.headline}>{s.chart ? <Chart chart={s.chart} /> : null}</Sect>}
+    {p?.chart && <Sect title={p.title} lead={full(p.headline)}><Chart chart={p.chart} /></Sect>}
+    {s && <Sect title={s.title} aside={<Link href={`/pack/${pack.period.id}#reasons`}>Read the reasons</Link>} lead={full(s.headline)}>{s.chart ? <Chart chart={s.chart} /> : null}</Sect>}
   </div>;
 }
 
@@ -86,6 +88,11 @@ export async function BudgetLeft({ c, dept }: { c: Ctx; dept: string }) {
   const rows = (await byAccount(c, c.today, dept)).filter((r) => r.budget || r.actual || r.committed || r.reserved);
   return <Sect title="What is left to spend" aside={<Link href="/budgets">Open budgets</Link>}><Table caption="What is left to spend on each account" rows={rows.map((r) => ({ ...r, id: r.account_id, promised: r.committed + r.reserved }))} tone={(r) => (r.available < 0 ? 'over' : undefined)} empty="No budget has been set for your department yet."
     cols={[{ key: 'name', label: 'Account' }, { key: 'bar', label: 'Used and promised', cell: (r) => <Meter used={r.actual} promised={r.promised} of={r.budget} /> }, { key: 'budget', label: 'Budget', kind: 'money' }, { key: 'actual', label: 'Spent', kind: 'money' }, { key: 'promised', label: 'Promised', kind: 'money' }, { key: 'available', label: 'Left', kind: 'money', cell: (r) => <b className={r.available < 0 ? 'bad' : undefined}>{acc(r.available)}</b> }]} /></Sect>;
+}
+/** Agreements this person looks after. Finance has the whole register. */
+export async function MyContracts({ c }: { c: Ctx }) {
+  const rows = (await contracts(c)).filter((k) => looksAfter(c, k) && k.end_date >= c.today);
+  return rows.length ? <Sect title="Contracts you look after"><Table caption="Contracts you look after" rows={rows.map((k) => ({ ...k, by: noticeBy(k) }))} href={(k) => `/contracts/${k.id}`} cols={[{ key: 'title', label: 'What' }, { key: 'supplier', label: 'With' }, { key: 'annual_value', label: 'A year', kind: 'money' }, { key: 'by', label: 'Notice by', kind: 'date' }, { key: 'decision', label: 'Decision', cell: (k) => <Status of="contract" is={k.decision} /> }]} /></Sect> : null;
 }
 export async function MyRequests({ c }: { c: Ctx }) {
   const rows = await c.db.q("select r.id, r.number, r.title, r.date, r.status, s.name as supplier, (select o.status from purchase_orders o where o.requisition_id = r.id limit 1) as order_status, (select sum(round(l.qty * l.unit_price)) from requisition_lines l where l.requisition_id = r.id) as amount from requisitions r join suppliers s on s.id = r.supplier_id where r.org_id = $1 and (r.requester_id = $2 or r.receiver_id = $2) order by r.date desc, r.number desc limit 8", [c.org.id, c.userId]);
@@ -114,13 +121,13 @@ export async function AuditAsks({ c }: { c: Ctx }) {
 
 /** Shown until the first entry is posted. */
 export async function Start({ c }: { c: Ctx }) {
-  const [n] = await c.db.q<{ people: number; bank: number; suppliers: number; moved: number }>("select (select count(*) from memberships where org_id = $1 and active) as people, (select count(*) from bank_accounts where org_id = $1 and account_number is not null) as bank, (select count(*) from suppliers where org_id = $1) as suppliers, (select count(*) from migrations_in where org_id = $1) as moved", [c.org.id]);
-  const steps: [boolean, string, string, string][] = [
-    [n.moved > 0, 'Bring your old records in', 'Load balances, unpaid invoices and open orders from CSV files. They are rehearsed and checked before anything is final. Skip this if the organisation is new.', '/migration'],
+  const [n] = await c.db.q<{ people: number; bank: number; suppliers: number; moved: number; moving: number }>("select (select count(*) from memberships where org_id = $1 and active) as people, (select count(*) from bank_accounts where org_id = $1 and account_number is not null) as bank, (select count(*) from suppliers where org_id = $1) as suppliers, (select count(*) from migrations_in where org_id = $1 and status = 'committed') as moved, (select count(*) from migrations_in where org_id = $1 and status <> 'committed') as moving", [c.org.id]);
+  const steps: [boolean | 'started', string, string, string][] = [
+    [n.moved > 0 || (n.moving > 0 && 'started'), 'Bring your old records in', 'Load balances, unpaid invoices and open orders from CSV files. They are rehearsed and checked before anything is final. Skip this if the organisation is new.', '/migration'],
     [n.people > 1, 'Add a second person', 'One person can prepare a payment, and another has to approve it.', '/settings/people'],
     [n.bank > 0, 'Enter your bank details', 'They are printed on your sales invoices.', '/settings'],
     [n.suppliers > 0, 'Add your suppliers', 'Or upload an invoice, and NewBooks will ask about any supplier it doesn\'t know.', '/payables/suppliers'],
   ];
-  return <Sect title="Getting started"><ul className="work">{steps.map(([ok, what, why, href]) => <li key={what}><Link href={href}>{what}</Link><span className="due">{ok ? <Tell tone="good">Done</Tell> : ''}</span><p>{why}</p></li>)}</ul></Sect>;
+  return <Sect title="Getting started"><ul className="work">{steps.map(([ok, what, why, href]) => <li key={what}><Link href={href}>{what}</Link><span className="due">{ok === 'started' ? <Tell tone="wait">Started</Tell> : ok ? <Tell tone="good">Done</Tell> : ''}</span><p>{why}</p></li>)}</ul></Sect>;
 }
 export { dueWords };

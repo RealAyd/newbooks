@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { World, codes, invariants, world } from './world';
 import { age, allocate, chaseOverdue, createSale, openSales, recordReceipt, setSaleDispute, writeOff } from '@/server/domain/receivables';
 import { cashForecast, codeLine, importStatement, matchTo, readStatement, receiveLine, reconcile } from '@/server/domain/banking';
+import { trail } from '@/server/domain/trail';
 import { asSystem } from '@/server/context';
 import { sum } from '@/lib/money';
 
@@ -108,6 +109,14 @@ describe('receivables and banking', () => {
   it('writes off with approval and keeps the ledger in step', async () => {
     await expect(writeOff(w.as('assistant'), b, 'Gone')).rejects.toThrow(/role/);
     await writeOff(w.as('manager'), b, 'Settled for less'); expect((await get(b)).status).toBe('written_off'); await ok();
+    const last = (await trail(w.as('auditor'), 'ar_invoice', b)).slips.at(-1)!;
+    expect(last).toMatchObject({ stage: 'journal', state: 'done', title: 'Written off', who: 'manager', lines: ['Settled for less'], href: expect.stringMatching(/^\/ledger\/journals\//) }); expect(last.amount).toBe(300_000 - 60_000 - (await w.db.q("select coalesce(sum(amount), 0)::bigint as n from ar_allocations where invoice_id = $1 and receipt_id is not null", [b]))[0].n);
+  });
+  it('says how much of a payment belongs to each invoice it covers', async () => {
+    const at = w.as('assistant').today, one = (await sell('council', at, 10_000)).id, two = (await sell('council', at, 20_000)).id;
+    const r = await recordReceipt(w.as('assistant'), { customerId: w.customer.council, date: at, amount: 36_000, bankAccountId: w.bank, reference: 'both', allocate: [{ invoiceId: one, amount: 12_000 }, { invoiceId: two, amount: 24_000 }] });
+    const paid = (await trail(w.as('auditor'), 'ar_invoice', one)).slips.find((s) => s.stage === 'payment')!;
+    expect(paid).toMatchObject({ amount: 36_000, lines: ['£120.00 of it was for this invoice', 'both'], href: `/receivables/receipts/${r.id}` });
   });
   it('forecasts cash from what is already known', async () => {
     const f = await cashForecast(w.as('manager'), '2026-12-05');

@@ -1,11 +1,12 @@
 import PptxGenJS from 'pptxgenjs';
 import type { Ctx } from '../context';
-import { Pack, Point, Section } from './pack';
+import { Pack, Point, Section, basis } from './pack';
 import { run, sheet } from './index';
 import type { Result, Value } from './types';
 import { showDate } from '@/lib/dates';
 import { Sheet, xlsx } from '@/lib/xlsx';
 import { money, sum } from '@/lib/money';
+import { full } from '@/lib/words';
 
 const INK = '16233A', SOFT = '56637A', LINE = 'D5DBE3', BLUE = '257DE0', ORANGE = 'F47230', MUTED = '7D8A9C', GOOD = '008A17', BAD = 'B3202E', FONT = 'Arial';
 /** The colours of a set of carbonless forms, in the order a purchase goes through them. */
@@ -51,12 +52,12 @@ export async function asPowerPoint(p: Pack, origin?: string): Promise<Buffer> {
     } else if (words.length) points(first, words, { x: LEFT, y: top, w: s.id === 'summary' ? 11.2 : WIDE, h: tableHere ? 0.45 * words.length : 6.5 - top }, 16);
     if (tableHere) table(first, parts[0]!, words.length ? top + 0.45 * words.length + 0.2 : 1.5);
     // Links sit in the notes, so whoever presents can open the records behind a line without the slide being full of underlines.
-    first.addNotes([`Where the figures come from: ${s.sources.join(' ')}`, ...(s.more ? [`${s.more.label}: ${url(s.more.href) ?? 'in NewBooks'}`] : []), ...s.points.filter((x) => url(x.href)).map((x) => `${x.lead ? `${x.lead}. ` : ''}${x.text} ${url(x.href)}`)].join('\n'));
+    first.addNotes([basis(s), ...(s.more ? [`${s.more.label}: ${url(s.more.href) ?? 'in NewBooks'}`] : []), ...s.points.filter((x) => url(x.href)).map((x) => `${x.lead ? `${x.lead}. ` : ''}${x.text} ${url(x.href)}`)].join('\n'));
     for (const t of tableHere ? parts.slice(1) : visual ? parts : []) {
       if (!t) continue;
       const more = d.addSlide(); n++;
       head(more, `${s.title}: ${s.chart ? 'the detail' : 'continued'}`); foot(more, p, s, n, url(s.more?.href)); table(more, t, 1.4);
-      more.addNotes(`Where the figures come from: ${s.sources.join(' ')}`);
+      more.addNotes(basis(s));
     }
   }
   return (await d.write({ outputType: 'nodebuffer' })) as Buffer;
@@ -151,5 +152,10 @@ export async function asWorkbook(ctx: Ctx, p: Pack): Promise<Buffer> {
     const r = await run(ctx, id, q).catch(() => null);
     if (r) out.push(sheet(ctx, r.report, r.params, r.result));
   }
-  return xlsx(out);
+  return xlsx([words(p), ...out]);
 }
+/** What the pack says, with the notes people added, so the workbook tells the same story as the presentation. */
+const words = (p: Pack): Sheet => ({
+  name: 'Commentary', title: p.name, about: [p.organisation, ...(p.draft ? [p.draft] : [])], cols: [{ label: 'Part', width: 26, wrap: true }, { label: 'What it says', width: 110, wrap: true }, { label: 'From', width: 20, wrap: true }],
+  rows: p.sections.flatMap((s) => [{ cells: [s.title, full(s.headline), 'NewBooks'], bold: true }, ...s.points.map((x) => ({ cells: ['', `${x.lead ? `${x.lead}. ` : ''}${x.text}`, 'NewBooks'] })), ...(s.note ? [{ cells: ['', s.note, s.noteBy ?? ''] }] : [])]),
+});

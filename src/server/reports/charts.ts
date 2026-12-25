@@ -6,7 +6,7 @@ const largest = (r: Result, key: string, title: string, name = 'name'): ChartDat
   const rows = [...r.rows].filter((x) => Number(x.cells[key]) > 0).sort((a, b) => Number(b.cells[key]) - Number(a.cells[key])).slice(0, 10);
   return rows.length < 3 ? null : { kind: 'bars', title: r.rows.length > 10 ? `The ten largest: ${title.toLowerCase()}` : title, labels: rows.map((x) => String(x.cells[name])), series: [{ name: r.cols.find((c) => c.key === key)!.label, values: rows.map((x) => Number(x.cells[key])) }] };
 };
-const buckets = (r: Result, title: string): ChartData | null => { const cols = r.cols.filter((c) => /^b\d$/.test(c.key)); return r.total ? { kind: 'columns', title, labels: cols.map((c) => c.label), series: [{ name: 'Owed', values: cols.map((c) => Number(r.total![c.key]) || 0) }] } : null; };
+const buckets = (r: Result, title: string): ChartData | null => { const cols = r.cols.filter((c) => /^b\d$/.test(c.key)); return r.total ? { kind: 'columns', title, labels: cols.map((c) => c.label.replace(/ late$/, '')), series: [{ name: 'Owed', values: cols.map((c) => Number(r.total![c.key]) || 0) }] } : null; };
 
 /** A picture for the reports where one helps. It is drawn from the report's own rows, so the two can't disagree. */
 export function chartFor(id: string, r: Result): ChartData | null {

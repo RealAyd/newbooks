@@ -1,0 +1,7 @@
+Name,Email,VAT number,Terms days,Sort code,Account number
+Greenfield Produce Ltd,accounts@greenfield.example,GB 900 1100 11,30,99-00-01,10000011
+Moorside Dairy Ltd,accounts@moorsidedairy.example,GB 900 1200 12,14,99-00-02,10000012
+Tidy Packaging Ltd,accounts@tidypackaging.example,GB 900 1300 13,30,99-00-03,10000013
+Coldline Refrigeration Ltd,accounts@coldline.example,GB 900 1400 14,30,99-00-04,10000014
+Tillway Payments Ltd,billing@tillway.example,GB 900 1500 15,14,,
+Rotaboard Ltd,billing@rotaboard.example,GB 900 1600 16,14,,

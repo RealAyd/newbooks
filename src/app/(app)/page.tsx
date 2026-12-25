@@ -1,5 +1,5 @@
 import { redirect } from 'next/navigation';
-import { AuditAsks, BudgetLeft, Cash, Decide, DoneForYou, FallsDue, Figures, MonthEnd, MyRequests, MyWork, Reasons, Start, Waiting, clients, vatWords } from '@/components/home';
+import { AuditAsks, BudgetLeft, Cash, Decide, DoneForYou, FallsDue, Figures, MonthEnd, MyContracts, MyRequests, MyWork, Reasons, Start, Waiting, clients, vatWords } from '@/components/home';
 import { changeOrg } from '@/app/do';
 import { Form, Send } from '@/components/form';
 import { Table } from '@/components/table';
@@ -25,9 +25,9 @@ export default async function Home() {
   if (c.role === 'staff' || c.role === 'budget_holder') {
     const dept = c.role === 'budget_holder' ? c.departmentId : null, left = dept && hasModule(c.org, 'budgeting') ? await position(c, null, dept, c.today) : null;
     const [d] = dept ? await c.db.q<{ name: string }>('select name from departments where id = $1', [dept]) : [];
-    return <Page title={left && left.budget ? `${money(left.available, { round: true })} is left to spend in ${d?.name ?? 'your department'}` : waiting(tasks.length)} lead={left && left.budget ? `${today}. The budget for the year is ${money(left.budget, { round: true })}. ${money(left.actual, { round: true })} has been spent and ${money(left.committed + left.reserved, { round: true })} is promised.` : today}
+    return <Page title={left && left.budget ? `${money(left.available, { round: true })} is left to spend in ${d?.name ?? 'your department'}` : waiting(tasks.length)} lead={left && left.budget ? `${today}. The budget for the year is ${money(left.budget, { round: true })}. ${money(left.actual, { round: true })} has been spent${left.committed + left.reserved > 0 ? ` and ${money(left.committed + left.reserved, { round: true })} is promised` : ''}.` : today}
       actions={hasModule(c.org, 'purchasing') && <Go href="/purchasing/requisitions/new">Ask for something</Go>}>
-      <MyWork c={c} tasks={tasks} />{dept && left && <BudgetLeft c={c} dept={dept} />}{hasModule(c.org, 'purchasing') && <MyRequests c={c} />}
+      <MyWork c={c} tasks={tasks} />{dept && left && <BudgetLeft c={c} dept={dept} />}{hasModule(c.org, 'purchasing') && <MyRequests c={c} />}{hasModule(c.org, 'contracts') && <MyContracts c={c} />}
     </Page>;
   }
   if (c.role === 'auditor') return <Page title={tasks.length ? waiting(tasks.length) : 'Ask for evidence, or find it yourself'} lead={`${today}. Every record at ${c.org.name} is open to you to read. Give any reference and NewBooks gathers its papers, approvals and history.`} actions={<><Go href="/audit/new">Ask for something</Go><Go plain href="/audit/samples">Choose a sample</Go></>}><MyWork c={c} tasks={tasks} /><AuditAsks c={c} /></Page>;

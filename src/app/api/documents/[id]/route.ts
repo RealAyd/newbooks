@@ -1,4 +1,5 @@
 import { allowed } from '@/server/context';
+import { mayOpenContract } from '@/server/domain/contracts';
 import { mayOpenInvoice } from '@/server/domain/payables';
 import { mayOpen } from '@/server/domain/purchasing';
 import { file, forMe } from '@/server/serve';
@@ -12,10 +13,10 @@ export async function GET(_q: Request, { params }: { params: Promise<{ id: strin
     const [d] = await c.db.q<{ filename: string; mime: string; content: Buffer }>('select filename, mime, content from documents where org_id = $1 and id = $2', [c.org.id, id]);
     if (!d) return null;
     if (!allowed(c, 'documents.view')) {
-      // Outside finance, a file can be opened only through a request, order or invoice the person may see.
-      const on = await c.db.q<{ entity_type: string; entity_id: string }>("select entity_type, entity_id from document_links where org_id = $1 and document_id = $2 and entity_type in ('requisition','po','ap_invoice')", [c.org.id, id]);
+      // Outside finance, a file can be opened only through a request, order, invoice or contract the person may see.
+      const on = await c.db.q<{ entity_type: string; entity_id: string }>("select entity_type, entity_id from document_links where org_id = $1 and document_id = $2 and entity_type in ('requisition','po','ap_invoice','contract')", [c.org.id, id]);
       let ok = false;
-      if (allowed(c, 'purchasing.view')) for (const l of on) if (l.entity_type === 'ap_invoice' ? await mayOpenInvoice(c, l.entity_id) : await mayOpen(c, l.entity_type as 'po', l.entity_id)) { ok = true; break; }
+      for (const l of on) if (l.entity_type === 'contract' ? await mayOpenContract(c, l.entity_id) : allowed(c, 'purchasing.view') && (l.entity_type === 'ap_invoice' ? await mayOpenInvoice(c, l.entity_id) : await mayOpen(c, l.entity_type as 'po', l.entity_id))) { ok = true; break; }
       if (!ok) return null;
     }
     // A spreadsheet of text is shown as text. Anything a browser could run is only ever downloaded.
