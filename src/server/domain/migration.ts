@@ -95,7 +95,7 @@ export async function addFile(ctx: Ctx, id: string, kind: FileKind, filename: st
 }
 type Files = Partial<Record<FileKind, { filename: string; rows: Row[] }>>;
 export async function files(ctx: Ctx, id: string): Promise<Files> {
-  return Object.fromEntries((await ctx.db.q('select kind, filename, rows from migration_files where org_id = $1 and migration_id = $2', [ctx.org.id, id])).map((f) => [f.kind, { filename: f.filename, rows: f.rows }]));
+  return Object.fromEntries((await ctx.db.q('select kind, filename, rows from migration_files where org_id = $1 and migration_id = $2 order by kind', [ctx.org.id, id])).map((f) => [f.kind, { filename: f.filename, rows: f.rows }]));
 }
 
 /** Words that make something with "computer" or "machinery" in its name a running cost and not the thing itself. */
@@ -437,7 +437,7 @@ export async function searchArchive(ctx: Ctx, text: string, limit = 200, on: { f
   const words = text.trim().split(/\s+/).filter(Boolean).slice(0, 6).map((w) => `%${w.replace(/[\\%_]/g, (m) => `\\${m}`)}%`);
   return ctx.db.q<{ id: number; date: Day; reference: string; account: string; party: string | null; description: string; amount: number }>("select * from archive_lines where org_id = $1 and ($2::text[] = '{}' or (reference || ' ' || account || ' ' || coalesce(party,'') || ' ' || description) ilike all($2::text[])) and ($4::date is null or date >= $4) and ($5::date is null or date <= $5) order by date desc, id limit $3", [ctx.org.id, words, limit, on.from ?? null, on.to ?? null]);
 }
-export const projects = (ctx: Ctx): Promise<Project[]> => ctx.db.q<Project>('select * from migrations_in where org_id = $1 order by cutover desc', [ctx.org.id]);
+export const projects = (ctx: Ctx): Promise<Project[]> => ctx.db.q<Project>('select * from migrations_in where org_id = $1 order by cutover desc, id', [ctx.org.id]);
 export const getProject = (ctx: Ctx, id: string): Promise<Project> => project(ctx, id);
 export const migrationMaybe = (ctx: Ctx) => maybe<Project>(ctx, "select * from migrations_in where org_id = $1 and status = 'committed' limit 1", [ctx.org.id]);
 

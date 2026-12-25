@@ -1,5 +1,5 @@
 import { Ctx, UserError, allowed, hasModule, need } from '../context';
-import { auditRequests, findRecord } from '../domain/auditing';
+import { Hit, auditRequests, findRecord } from '../domain/auditing';
 import { tokens } from '../domain/coding';
 import { search } from '../domain/documents';
 import { accounts, yearOf } from '../domain/ledger';
@@ -54,11 +54,11 @@ export async function invoices(ctx: Ctx, a: { about: string; from?: string; to?:
     `select i.id, i.invoice_date as date, s.name as supplier, i.supplier_ref as ref, i.status, string_agg(l.description, '; ' order by l.line_no) as what, sum(case when i.kind = 'credit_note' then -l.net else l.net end) as net
      from ap_invoices i join ap_invoice_lines l on l.invoice_id = i.id join suppliers s on s.id = i.supplier_id left join accounts x on x.id = l.account_id
      where i.org_id = $1 and i.status <> 'rejected' and i.invoice_date between $2 and $3 and (l.account_id = any($4::uuid[]) or (coalesce(x.name,'') || ' ' || l.description || ' ' || s.name || ' ' || i.supplier_ref) ilike all($5::text[]))
-     group by i.id, s.name order by i.invoice_date, i.supplier_ref`, [ctx.org.id, from, to, named.map((x) => x.id), like]);
+     group by i.id, s.name order by i.invoice_date, i.supplier_ref, i.number`, [ctx.org.id, from, to, named.map((x) => x.id), like]);
   const old = await ctx.db.q<{ date: Day; supplier: string | null; ref: string; what: string; net: number; account: string }>(
     `select l.date, l.party as supplier, l.reference as ref, l.description as what, l.amount as net, l.account from archive_lines l join migrations_in m on m.id = l.migration_id
      where l.org_id = $1 and l.date between $2 and $3 and l.party is not null and (exists (select 1 from jsonb_each_text(m.mapping) e where e.key = split_part(l.account, ' ', 1) and e.value = any($4::text[])) or (l.account || ' ' || l.party || ' ' || l.description || ' ' || l.reference) ilike all($5::text[]))
-     order by l.date, l.reference`, [ctx.org.id, from, to, named.map((x) => x.code), like]);
+     order by l.date, l.reference, l.id`, [ctx.org.id, from, to, named.map((x) => x.code), like]);
   // An invoice that was still unpaid at the move is in both places. The live one wins.
   const key = (r: string, s: string | null) => `${r}|${s ?? ''}`.toLowerCase(), have = new Set(live.map((i) => key(i.ref, i.supplier))), past = old.filter((o) => !have.has(key(o.ref, o.supplier)));
   const STATUS: Record<string, string> = { captured: 'Being read', on_hold: 'On hold', approval: 'Waiting for approval', posted: 'Approved to pay', paid: 'Paid' };
@@ -92,6 +92,10 @@ export async function trace(ctx: Ctx, a: { reference: string }): Promise<Found> 
   need(ctx, 'purchasing.view'); need(ctx, 'documents.view');
   const hit = await findRecord(ctx, a.reference);
   if (!hit) throw new UserError(`Nothing has the reference "${a.reference.trim()}". Try the supplier's invoice number, or one of ours such as PO-00045.`);
+  return follow(ctx, hit);
+}
+export async function follow(ctx: Ctx, hit: Hit): Promise<Found> {
+  need(ctx, 'purchasing.view'); need(ctx, 'documents.view');
   if (hit.type === 'journal') { const j = await ctx.db.q<{ source: string }>('select source from journals where org_id = $1 and id = $2', [ctx.org.id, hit.id]); if (['manual', 'accrual', 'prepayment', 'bank', 'depreciation', 'vat_return', 'opening', 'reversal'].includes(j[0].source)) return { title: hit.label, covers: '', said: `${hit.label} is a journal that stands on its own. It didn't come from a purchase or a sale.`, links: [{ label: 'Open the journal', href: `/ledger/journals/${hit.id}` }], basis: [] }; }
   const t = await trail(ctx, hit.type, hit.id), now = hit.type === 'ap_invoice' ? await explain(ctx, hit.id) : null, gaps = t.evidence.filter((e) => !e.ok), docs = new Set(t.slips.flatMap((s) => s.docs.map((d) => d.id))).size;
   const links: Link[] = [{ label: 'See the whole trail', href: `/trail/${hit.type}/${hit.id}` }, ...(allowed(ctx, 'audit.view') ? [{ label: 'Download the evidence pack', href: `/api/evidence/${hit.type}/${hit.id}` }] : [])];
@@ -108,7 +112,7 @@ const lower = (s: string) => s.replace(/^([A-Z])(?![A-Z])/, (l) => l.toLowerCase
 export async function supplierPosition(ctx: Ctx, a: { supplier: string }): Promise<Found> {
   need(ctx, 'ap.view');
   const s = await resolve(ctx, 'supplier', a.supplier);
-  const open = await ctx.db.q<{ id: string; ref: string; date: Day; due: Day; gross: number; paid: number; kind: string }>("select id, supplier_ref as ref, invoice_date as date, due_date as due, gross, paid, kind from ap_invoices where org_id = $1 and supplier_id = $2 and status not in ('paid','rejected') order by due_date", [ctx.org.id, s.id]);
+  const open = await ctx.db.q<{ id: string; ref: string; date: Day; due: Day; gross: number; paid: number; kind: string }>("select id, supplier_ref as ref, invoice_date as date, due_date as due, gross, paid, kind from ap_invoices where org_id = $1 and supplier_id = $2 and status not in ('paid','rejected') order by due_date, number", [ctx.org.id, s.id]);
   const [last] = await ctx.db.q<{ number: string; date: Day; amount: number; id: string }>('select id, number, date, amount from payments where org_id = $1 and supplier_id = $2 and cancelled_on is null order by date desc, number desc limit 1', [ctx.org.id, s.id]);
   const rows: { id: string; ref: string; date: Day; due: Day; left: number; stage: string; why: string }[] = [];
   for (const i of open) { const e = await explain(ctx, i.id); rows.push({ id: i.id, ref: i.ref, date: i.date, due: i.due, left: (i.kind === 'credit_note' ? -1 : 1) * (i.gross - i.paid), stage: e.stage, why: e.internal }); }

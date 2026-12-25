@@ -171,7 +171,7 @@ async function build(ctx: Ctx, periodId?: string): Promise<Pack> {
     });
   }
 
-  const done = await ctx.db.q<{ kind: string; n: number; seconds: number }>("select kind, count(*) as n, sum(seconds_saved) as seconds from automation_log where org_id = $1 and on_date between $2 and $3 group by kind order by seconds desc", [ctx.org.id, from, to]), secs = sum(done, (x) => x.seconds), hourly = Number(ctx.org.settings?.hourlyCost) || 0;
+  const done = await ctx.db.q<{ kind: string; n: number; seconds: number }>("select kind, count(*) as n, sum(seconds_saved) as seconds from automation_log where org_id = $1 and on_date between $2 and $3 group by kind order by seconds desc, kind", [ctx.org.id, from, to]), secs = sum(done, (x) => x.seconds), hourly = Number(ctx.org.settings?.hourlyCost) || 0;
   if (done.length) sections.push({
     id: 'time', title: 'Work removed', headline: `NewBooks did about ${(secs / 3600).toFixed(1)} hours of finance work in ${mon}${hourly ? `, worth ${whole(Math.round((secs / 3600) * hourly))}` : ''}`,
     points: done.slice(0, 5).map((x) => ({ text: `${EFFORT[x.kind]?.label ?? x.kind}: ${x.n} ${x.n === 1 ? 'time' : 'times'}, about ${(x.seconds / 3600).toFixed(1)} hours.`, href: `/reports/work-removed?${range}` })),

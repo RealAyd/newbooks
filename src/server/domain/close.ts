@@ -38,7 +38,7 @@ export interface Accrual { key: string; why: string; description: string; accoun
 export async function suggestAccruals(ctx: Ctx, p: Period): Promise<Accrual[]> {
   const out: Accrual[] = [];
   const done = new Set((await ctx.db.q<{ description: string }>("select l.description from ledger_lines l where l.org_id = $1 and l.source = 'accrual' and l.date = $2 and l.debit > 0", [ctx.org.id, p.end_date])).map((r) => r.description));
-  const unposted = await ctx.db.q<any>("select l.id, l.description, l.net + case when a.vat_blocked or not $4::boolean then l.vat else 0 end as cost, l.account_id, l.department_id, l.fund_id, a.code, a.name, l.covers_from, l.covers_to, i.supplier_ref, i.supplier_id, s.name as supplier, i.status from ap_invoice_lines l join ap_invoices i on i.id = l.invoice_id join accounts a on a.id = l.account_id join suppliers s on s.id = i.supplier_id where l.org_id = $1 and i.kind = 'invoice' and i.po_id is null and i.status in ('captured','on_hold','approval') and i.invoice_date between $2 and $3 and a.type = 'expense' and l.net > 0", [ctx.org.id, p.start_date, p.end_date, reclaims(ctx.org, p.end_date)]);
+  const unposted = await ctx.db.q<any>("select l.id, l.description, l.net + case when a.vat_blocked or not $4::boolean then l.vat else 0 end as cost, l.account_id, l.department_id, l.fund_id, a.code, a.name, l.covers_from, l.covers_to, i.supplier_ref, i.supplier_id, s.name as supplier, i.status from ap_invoice_lines l join ap_invoices i on i.id = l.invoice_id join accounts a on a.id = l.account_id join suppliers s on s.id = i.supplier_id where l.org_id = $1 and i.kind = 'invoice' and i.po_id is null and i.status in ('captured','on_hold','approval') and i.invoice_date between $2 and $3 and a.type = 'expense' and l.net > 0 order by s.name, i.number, l.line_no", [ctx.org.id, p.start_date, p.end_date, reclaims(ctx.org, p.end_date)]);
   for (const u of unposted) {
     // A bill for December that comes in November belongs to December, so only what it covers by the end of this month is missing.
     const part = u.covers_to > p.end_date, amount = part ? usedBy(u.cost, u.covers_from, u.covers_to, p.end_date) : u.cost;
@@ -48,7 +48,7 @@ export async function suggestAccruals(ctx: Ctx, p: Period): Promise<Accrual[]> {
   // months. Counting bills and not months means one that came late doesn't hide the next one that goes missing.
   const bills = await ctx.db.q<any>(
     `select l.supplier_id, s.name as supplier, l.account_id, l.account_code as code, l.account_name as name, l.department_id, l.fund_id, l.source_id, l.date, coalesce(l.description, l.account_name) as description, l.amount
-     from ledger_lines l join suppliers s on s.id = l.supplier_id where l.org_id = $1 and l.source = 'ap_invoice' and l.account_type = 'expense' and l.date >= $2 and l.date <= $3 order by l.date`, [ctx.org.id, addMonths(p.start_date, -3), p.end_date]);
+     from ledger_lines l join suppliers s on s.id = l.supplier_id where l.org_id = $1 and l.source = 'ap_invoice' and l.account_type = 'expense' and l.date >= $2 and l.date <= $3 order by l.date, l.number, l.line_no`, [ctx.org.id, addMonths(p.start_date, -3), p.end_date]);
   const groups = new Map<string, any[]>();
   for (const x of bills) { const k = `${x.supplier_id}:${x.account_id}:${x.department_id ?? ''}:${kindOf(x.description)}`; groups.set(k, [...(groups.get(k) ?? []), x]); }
   for (const [k, xs] of groups) {
@@ -82,7 +82,7 @@ export async function closeChecks(ctx: Ctx, p: Period): Promise<Check[]> {
   const at = p.end_date;
   const earlier = await maybe<{ name: string }>(ctx, "select name from periods where org_id = $1 and status = 'open' and end_date < $2 and exists (select 1 from journals j where j.period_id = periods.id and j.status = 'posted') order by start_date limit 1", [ctx.org.id, p.start_date]);
   out.push({ key: 'order', title: 'Earlier months closed', state: earlier ? 'todo' : 'done', detail: earlier ? `${earlier.name} is still open. Close it first.` : 'Nothing earlier is open.', href: '/close' });
-  const jn = await ctx.db.q<{ number: string }>("select number from journals where org_id = $1 and period_id = $2 and status in ('draft','pending')", [ctx.org.id, p.id]);
+  const jn = await ctx.db.q<{ number: string }>("select number from journals where org_id = $1 and period_id = $2 and status in ('draft','pending') order by number", [ctx.org.id, p.id]);
   out.push({ key: 'journals', title: 'Journals approved', state: jn.length ? 'todo' : 'done', detail: jn.length ? `${jn.map((j) => j.number).join(', ')} ${jn.length === 1 ? 'is' : 'are'} waiting for approval.` : 'No journals are waiting.', href: '/ledger/journals' });
   // Nobody notices a journal that isn't there, so the ones that come every month are looked for.
   const usual = await everyMonth(ctx, p), missing = usual.filter((r) => !r.here);

@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { World, world } from './world';
 import { unzip } from './unzip';
-import { evidencePack, findRecord, howSelected, sample, sampleChoice, samplePack } from '@/server/domain/auditing';
+import { byRules } from '@/server/assistant';
+import { createRequest, evidencePack, findRecord, findRecords, howSelected, sample, sampleChoice, samplePack } from '@/server/domain/auditing';
 import { attach, search } from '@/server/domain/documents';
 import { academicYear } from '@/server/domain/education';
 import { decideJournal, submitJournal } from '@/server/domain/ledger';
@@ -77,6 +78,21 @@ describe('finding and proving', () => {
     expect(await findRecord(c, receipt.toLowerCase().replace('-', ' '))).toMatchObject({ type: 'receipt', label: receipt });
     expect(await findRecord(c, 'bw 2')).toMatchObject({ type: 'ap_invoice' });
     expect(await findRecord(c, 'nothing like this')).toBeNull();
+  });
+  it('asks which record is meant when a reference fits more than one, and takes a name in front of it', async () => {
+    const o = await world({ db: w.db, name: 'Shared Numbers Ltd' }), c = o.as('auditor'), enter = (supplier: string, supplierRef: string) => captureInvoice(o.as('assistant'), { supplierId: o.supplier[supplier], supplierRef, invoiceDate: '2026-10-05', lines: [{ description: 'Repairs', qty: 1, unitPrice: 10_000, taxCode: 'S', accountId: o.acc('7040') }] });
+    const [mine, fern] = [await enter('clean', 'INV-104'), await enter('small', 'INV/104')], which = '"inv 104" could be more than one record: Brightway Cleaning Ltd INV-104 (PIN-00001) and Fern Sole Trader INV/104 (PIN-00002). Put the name in front of the number to say which.';
+    expect((await findRecords(c, 'INV104')).map((h) => h.id)).toEqual([mine.id, fern.id]); await expect(findRecord(c, 'inv 104')).rejects.toThrow(which);
+    for (const [ref, id] of [['Fern INV-104', fern.id], ['brightway cleaning inv 104', mine.id], ['PIN-00002', fern.id]] as const) expect((await findRecord(c, ref))?.id, ref).toBe(id);
+    expect(await findRecord(c, 'Northlight INV-104')).toBeNull();
+    // An auditor who is handed the wrong supplier's papers may not notice.
+    await expect(createRequest(c, { title: 'Support for a repair', reference: 'INV-104' })).rejects.toThrow(/could be more than one record/);
+    const id = await createRequest(c, { title: 'Support for a repair', reference: 'Fern INV-104' }); expect((await o.db.q('select entity_id from audit_requests where id = $1', [id]))[0].entity_id).toBe(fern.id);
+    expect((await byRules(c, 'What happened to INV-104?')).text).toContain('could be more than one record'); expect((await byRules(c, 'What happened to INV-104 from Fern?')).found[0].title).toContain('Fern Sole Trader');
+    // A supplier can number its invoices the way we number ours.
+    await createSale(o.as('assistant'), { customerId: o.customer.harbour, date: '2026-10-07', lines: [{ description: 'Fit-out', qty: 1, unitPrice: 50_000, taxCode: 'S', accountId: o.acc('4000') }] });
+    const ours = (await o.db.q('select id, number from ar_invoices where org_id = $1', [o.org.id]))[0]; await enter('screens', ours.number);
+    await expect(findRecord(c, ours.number)).rejects.toThrow(`Northlight Displays Ltd ${ours.number} (PIN-00003) and Harbour Hotels Ltd ${ours.number}.`); expect((await findRecord(c, `Harbour ${ours.number}`))?.id).toBe(ours.id);
   });
   it('downloads the evidence for a whole sample, a folder for each item', async () => {
     const c = w.as('auditor'), choice = sampleChoice(c, { of: 'purchases', size: '2' });

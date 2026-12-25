@@ -35,6 +35,10 @@ Nobody runs a report to find out whether a delivery was confirmed. Each transact
 
 ![The trail for the monitors: a requisition, an order, eight received, two still to arrive, and an invoice for ten that is held.](docs/images/trail.webp)
 
+Whoever has to confirm the delivery is asked directly, and can answer from a phone.
+
+<img src="docs/images/phone.webp" width="280" alt="Aisha Rahman's home page on a phone. The first thing on it is to confirm what has arrived, because the invoice can't be paid until they do.">
+
 ## Try it
 
 You need [Node](https://nodejs.org) 22 or later.

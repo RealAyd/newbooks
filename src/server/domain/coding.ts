@@ -32,7 +32,7 @@ export async function suggestAccount(ctx: Ctx, description: string, supplierId?:
       `select a.id, a.code, a.name, count(*) as n from ap_invoice_lines l join ap_invoices i on i.id = l.invoice_id join accounts a on a.id = l.account_id
        where l.org_id = $1 and i.supplier_id = $2 and i.status in ('posted','paid') and a.active
          and exists (select 1 from unnest($3::text[]) w where lower(l.description) like '%' || w || '%')
-       group by a.id order by n desc limit 1`, [ctx.org.id, supplierId, words.filter((w) => w.length > 3)]);
+       group by a.id order by n desc, max(i.invoice_date) desc, a.code limit 1`, [ctx.org.id, supplierId, words.filter((w) => w.length > 3)]);
     if (h) return { accountId: h.id, code: h.code, name: h.name, why: `Used ${h.n} time${h.n === 1 ? '' : 's'} before for this supplier` };
   }
   for (const [re, code] of HINTS) if (re.test(description)) {

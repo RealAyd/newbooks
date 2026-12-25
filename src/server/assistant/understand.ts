@@ -1,11 +1,11 @@
 import { Ctx, UserError, allowed } from '../context';
-import { findRecord } from '../domain/auditing';
+import { findRecords } from '../domain/auditing';
 import { similarity, suggestAccount, tokens } from '../domain/coding';
 import { yearOf } from '../domain/ledger';
 import { available } from '../reports';
 import { lastMonth } from '../reports/variance';
 import { mentioned } from './find';
-import { ReportAsk, auditEvidence, customerPosition, invoices, look, managementPack, report, supplierPosition, trace } from './tools';
+import { ReportAsk, auditEvidence, customerPosition, follow, invoices, look, managementPack, report, supplierPosition, trace } from './tools';
 import type { Found } from './types';
 import { Day, addDays, addMonths, endOfMonth, showDate, showMonth, startOfMonth } from '@/lib/dates';
 import { money } from '@/lib/money';
@@ -85,8 +85,13 @@ export async function understand(ctx: Ctx, question: string): Promise<Understood
   const dates = (whole = false) => { const w = when(ctx, question, whole); if (w?.note) basis.push(w.note); return w ? { from: w.from, to: w.to } : {}; };
   const one = async (a: ReportAsk): Promise<Understood> => ({ found: [await report(ctx, a)], lead, basis });
 
-  // A reference beats everything, because it names one record exactly.
-  for (const m of question.matchAll(/\b[A-Z]{1,5}[-/ ]?\d[A-Z0-9/-]*\d\b/gi)) if (!/^(in|for|to|of|at|by|since|the|and)\b/i.test(m[0]) && allowed(ctx, 'documents.view') && (await findRecord(ctx, m[0]))) return { found: [await trace(ctx, { reference: m[0] })], lead, basis };
+  // A reference beats everything. Two companies can use the same one, so a name in the question says whose it is.
+  for (const m of question.matchAll(/\b[A-Z]{1,5}[-/ ]?\d[A-Z0-9/-]*\d\b/gi)) if (!/^(in|for|to|of|at|by|since|the|and)\b/i.test(m[0]) && allowed(ctx, 'documents.view')) {
+    const hits = await findRecords(ctx, m[0]);
+    if (!hits.length) continue;
+    const who = hits.length > 1 ? new Set([...(await mentioned(ctx, 'supplier', question)), ...(await mentioned(ctx, 'customer', question))].map((x) => x.name)) : null, its = who ? hits.filter((h) => h.party && who.has(h.party)) : hits;
+    return { found: [its.length === 1 ? await follow(ctx, its[0]) : await trace(ctx, { reference: m[0] })], lead, basis };
+  }
   if (/audit/.test(t) && /(request|document|evidence|ask|want|need|retriev|answer)/.test(t) && allowed(ctx, 'audit.view')) return { found: [await auditEvidence(ctx)], lead, basis };
   if (/management accounts|board pack|(monthly|management|month[- ]end) (pack|report|accounts|presentation)|presentation|slides|powerpoint/.test(t)) { const w = when(ctx, question, true); return { found: [await managementPack(ctx, { month: w?.from.slice(0, 7) })], lead, basis: [...basis, ...(w?.note ? [w.note] : [])] }; }
 

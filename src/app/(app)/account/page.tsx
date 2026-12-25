@@ -8,7 +8,7 @@ import { acc } from '@/lib/money';
 
 export default async function Account() {
   const c = await me({ first: true }), [u] = await c.db.q<{ email: string; own: boolean }>("select email, password_hash like 'scrypt$%' as own from users where id = $1", [c.userId]);
-  const all = await c.db.q<{ name: string; role: Role; department: string | null; approval_limit: number }>('select o.name, m.role, d.name as department, m.approval_limit from memberships m join organisations o on o.id = m.org_id left join departments d on d.id = m.department_id where m.user_id = $1 and m.active order by o.name', [c.userId]);
+  const all = await c.db.q<{ name: string; role: Role; department: string | null; approval_limit: number }>('select o.name, m.role, d.name as department, m.approval_limit from memberships m join organisations o on o.id = m.org_id left join departments d on d.id = m.department_id where m.user_id = $1 and m.active order by o.name, o.id', [c.userId]);
   const form = <Form act={ownPassword} label="Change your password">
     <Secret label={c.temporary ? 'The password you were given' : 'Current password'} name="now" />
     <Secret label="New password" hint="At least ten characters. A few unrelated words are easy to remember and hard to guess." fresh />

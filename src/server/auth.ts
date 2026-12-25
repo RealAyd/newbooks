@@ -75,7 +75,7 @@ const hashToken = (t: string) => createHash('sha256').update(t).digest('hex');
 /** Only a hash of the token is stored, so a copy of the database can't be used to sign in. */
 export async function startSession(db: Db, userId: string, orgId?: string | null): Promise<string> {
   const token = randomBytes(32).toString('base64url');
-  const org = orgId ?? (await db.q<{ org_id: string }>('select m.org_id from memberships m join organisations o on o.id = m.org_id where m.user_id = $1 and m.active order by o.created_at limit 1', [userId]))[0]?.org_id;
+  const org = orgId ?? (await db.q<{ org_id: string }>('select m.org_id from memberships m join organisations o on o.id = m.org_id where m.user_id = $1 and m.active order by o.created_at, o.id limit 1', [userId]))[0]?.org_id;
   if (!org) throw new UserError('Your access has been removed. Ask your administrator to restore it.');
   await db.q('delete from sessions where expires_at < now()');
   await db.q(`insert into sessions (token_hash, user_id, org_id, expires_at) values ($1,$2,$3, now() + interval '${SESSION_HOURS} hours')`, [hashToken(token), userId, org]);
@@ -97,7 +97,7 @@ export const demoOn = (): boolean => process.env.NEWBOOKS_DEMO === 'on' || (!pro
 export interface DemoPerson { id: string; name: string; role: string; org: string; department: string | null; supplier: string | null; orgs: number; work: number }
 /** Only people whose every organisation is part of the demonstration. Nobody real can be signed in as this way. */
 const DEMO = "from users u join memberships m on m.user_id = u.id and m.active join organisations o on o.id = m.org_id where not exists (select 1 from memberships x join organisations y on y.id = x.org_id where x.user_id = u.id and coalesce((y.settings->>'demo')::boolean, false) = false)";
-export const demoPeople = async (db: Db): Promise<DemoPerson[]> => (demoOn() ? db.q<DemoPerson>(`select u.id, u.name, m.role, o.name as org, (select name from departments d where d.id = m.department_id) as department, (select name from suppliers s where s.id = m.supplier_id) as supplier, (select count(*) from memberships z where z.user_id = u.id) as orgs, (select count(*) from tasks t where t.org_id = o.id and t.assignee_id = u.id and t.status = 'open') as work ${DEMO} order by o.created_at, work desc, u.name`) : []);
+export const demoPeople = async (db: Db): Promise<DemoPerson[]> => (demoOn() ? db.q<DemoPerson>(`select u.id, u.name, m.role, o.name as org, (select name from departments d where d.id = m.department_id) as department, (select name from suppliers s where s.id = m.supplier_id) as supplier, (select count(*) from memberships z where z.user_id = u.id) as orgs, (select count(*) from tasks t where t.org_id = o.id and t.assignee_id = u.id and t.status = 'open') as work ${DEMO} order by o.created_at, work desc, u.name, u.email`) : []);
 export async function demoSession(db: Db, userId: string): Promise<string> {
   const ok = demoOn() && (await db.q(`select 1 ${DEMO} and u.id = $1 limit 1`, [userId])).length > 0;
   if (!ok) throw new UserError('That demonstration person isn\'t available.');

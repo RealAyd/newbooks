@@ -214,7 +214,7 @@ export async function writeOff(ctx: Ctx, id: string, reason: string): Promise<vo
     const left = i.gross - i.paid;
     if (i.status !== 'issued' || i.kind !== 'invoice' || left <= 0) throw new UserError(`${i.number} has nothing outstanding to write off.`);
     const ar = await control(c, 'ar'), bad = await control(c, 'bad_debt');
-    const dept = await maybe<{ department_id: string }>(c, 'select department_id from ar_invoice_lines where invoice_id = $1 and department_id is not null limit 1', [id]);
+    const dept = await maybe<{ department_id: string }>(c, 'select department_id from ar_invoice_lines where invoice_id = $1 and department_id is not null order by net desc, line_no limit 1', [id]);
     const j = await post(c, { date: c.today, description: `Written off: ${i.number}. ${reason}`, source: 'write_off', sourceId: id, lines: [{ accountId: bad.id, debit: left, customerId: i.customer_id, departmentId: dept?.department_id }, { accountId: ar.id, credit: left, customerId: i.customer_id }] });
     await settle(c, id, left, c.today, { writeOff: j.id });
     await audit(c, 'ar_invoice', id, 'written_off', `${i.number}: ${money(left)} written off. ${reason}`);
@@ -230,7 +230,7 @@ const nextStage = (i: { due_date: Day; chase_stage: number; last_chased: Day | n
   (stageFor(daysBetween(i.due_date, today)) > i.chase_stage && (!i.last_chased || daysBetween(i.last_chased, today) >= APART) ? i.chase_stage + 1 : 0);
 /** Everything late and not in dispute, for each customer. */
 async function overdue(ctx: Ctx, customerId: string | null = null): Promise<Map<string, any[]>> {
-  const rows = await ctx.db.q("select i.*, u.name as customer, u.email, u.chase from ar_invoices i join customers u on u.id = i.customer_id where i.org_id = $1 and i.kind = 'invoice' and i.status = 'issued' and i.gross > i.paid and not i.disputed and i.due_date < $2 and ($3::uuid is null or i.customer_id = $3) order by i.customer_id, i.due_date", [ctx.org.id, ctx.today, customerId]);
+  const rows = await ctx.db.q("select i.*, u.name as customer, u.email, u.chase from ar_invoices i join customers u on u.id = i.customer_id where i.org_id = $1 and i.kind = 'invoice' and i.status = 'issued' and i.gross > i.paid and not i.disputed and i.due_date < $2 and ($3::uuid is null or i.customer_id = $3) order by i.customer_id, i.due_date, i.number", [ctx.org.id, ctx.today, customerId]);
   const by = new Map<string, any[]>();
   for (const r of rows) by.set(r.customer_id, [...(by.get(r.customer_id) ?? []), r]);
   return by;

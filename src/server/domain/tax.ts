@@ -54,7 +54,7 @@ async function vatDocs(ctx: Ctx, start: Day, end: Day, on: string | null = null)
   const other = await ctx.db.q<VatDoc & { control: string }>(
     `select l.id, 'entry' as type, l.number, l.journal_description as party, l.date, l.date < $3 as late, l.control, 0 as net, case when l.control = 'vat_out' then -l.amount else l.amount end as vat, '/ledger/journals/' || l.journal_id as href
      from ledger_lines l where l.org_id = $1 and l.control in ('vat_out','vat_in') and l.source not in ('ar_invoice','ar_credit','ap_invoice','ap_credit','opening','vat_return') and l.date <= $2 and not exists (select 1 from vat_entries e where e.journal_id = l.journal_id)
-       and ${on ? 'exists (select 1 from vat_return_lines v where v.journal_line_id = l.id and v.vat_return_id = $4)' : '$4::uuid is null and not exists (select 1 from vat_return_lines v where v.journal_line_id = l.id)'} order by l.date`, [ctx.org.id, end, start, on]);
+       and ${on ? 'exists (select 1 from vat_return_lines v where v.journal_line_id = l.id and v.vat_return_id = $4)' : '$4::uuid is null and not exists (select 1 from vat_return_lines v where v.journal_line_id = l.id)'} order by l.date, l.number, l.line_no`, [ctx.org.id, end, start, on]);
   return { sales: inOrder([...sales, ...direct.filter((d) => d.type === 'sale')]), buys: inOrder([...buys, ...direct.filter((d) => d.type === 'purchase')]), other };
 }
 /**

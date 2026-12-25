@@ -203,7 +203,7 @@ export async function askReceiver(ctx: Ctx, poId: string): Promise<void> {
   const pos = await ctx.db.q('select * from po_line_position where org_id = $1 and po_id = $2 order by line_no', [ctx.org.id, poId]);
   const out = pos.filter((l) => l.received < l.qty);
   if (!out.length || ['closed', 'cancelled'].includes(po.status)) { await finishTasks(ctx, 'confirm_receipt', poId); return; }
-  const held = await ctx.db.q("select number, supplier_ref from ap_invoices where org_id = $1 and po_id = $2 and status = 'on_hold' and kind = 'invoice'", [ctx.org.id, poId]);
+  const held = await ctx.db.q("select number, supplier_ref from ap_invoices where org_id = $1 and po_id = $2 and status = 'on_hold' and kind = 'invoice' order by number", [ctx.org.id, poId]);
   const items = out.map((l) => `${qtyText(l.qty - l.received)} of ${qtyText(l.qty)} ${l.description}`).join(', ');
   const existed = await maybe(ctx, "select 1 from tasks where org_id = $1 and kind = 'confirm_receipt' and entity_id = $2 and status = 'open'", [ctx.org.id, poId]);
   await raiseTask(ctx, {
@@ -266,7 +266,7 @@ export async function closeOrder(ctx: Ctx, poId: string, reason: string): Promis
   await inTx(ctx, async (c) => {
     const po = await one(c, 'select * from purchase_orders where org_id = $1 and id = $2 for update', [c.org.id, poId]);
     if (!['open', 'part_received', 'received'].includes(po.status)) throw new UserError(`${po.number} is already ${po.status}.`);
-    const held = await maybe(c, "select supplier_ref from ap_invoices where org_id = $1 and po_id = $2 and status = 'on_hold' limit 1", [c.org.id, poId]);
+    const held = await maybe(c, "select supplier_ref from ap_invoices where org_id = $1 and po_id = $2 and status = 'on_hold' order by number limit 1", [c.org.id, poId]);
     if (held) throw new UserError(`Invoice ${held.supplier_ref} is still on hold against this order. Resolve that first.`);
     await c.db.q("update purchase_orders set status = 'closed' where id = $1", [poId]);
     await unsend(c, 'purchase_order', poId);

@@ -1,21 +1,34 @@
 import { expect } from 'vitest';
 import { freshDb, openItemsOff, totalsOff } from './world';
 import { seed } from '@/server/seed';
-import { ctxFor } from '@/server/org';
+import { ctxFor, departments, members } from '@/server/org';
 import type { Ctx } from '@/server/context';
-import { bankAccounts, reconcile } from '@/server/domain/banking';
-import { byAccount, position } from '@/server/domain/budgets';
-import { controlChecks, closeChecks } from '@/server/domain/close';
+import type { Db } from '@/server/db/client';
+import { allowed } from '@/server/context';
+import { byRules, suggestions } from '@/server/assistant';
+import { everyMonth, oftenEntered } from '@/server/domain/again';
+import { auditRequests } from '@/server/domain/auditing';
+import { bankAccounts, cashForecast, reconcile } from '@/server/domain/banking';
+import { budgetLines, byAccount, position } from '@/server/domain/budgets';
+import { controlChecks, closeChecks, suggestAccruals } from '@/server/domain/close';
+import { contracts } from '@/server/domain/contracts';
+import { search } from '@/server/domain/documents';
 import { balanceSheet, periodFor, trialBalance } from '@/server/domain/ledger';
+import { moveState, projects } from '@/server/domain/migration';
+import { portal, theirOrders } from '@/server/domain/portal';
+import { openPurchases, openSales } from '@/server/domain/receivables';
+import { vatReturn } from '@/server/domain/tax';
+import { trail } from '@/server/domain/trail';
 import { available, asExcel, params, run } from '@/server/reports';
+import { decisions, pack, packPeriods } from '@/server/reports/pack';
 import { explainAccount, explainMovement, explainSpending, againstBudget, lastMonth } from '@/server/reports/variance';
 import { outlook, scenarios } from '@/server/domain/scenarios';
 import { shown } from '@/server/reports/types';
 import { addDays, addMonths, Day } from '@/lib/dates';
 import { sum } from '@/lib/money';
 
-/** The demonstration is loaded relative to today, so it has to obey every accounting rule whichever day that is. */
-export async function checkSeed(day: Day): Promise<void> {
+/** The demonstration is loaded relative to today, so it has to obey every accounting rule whichever day that is. One date is also read twice, with its records stored in another order. */
+export async function checkSeed(day: Day, twice = false): Promise<void> {
   const db = await freshDb();
   try {
     await seed(db, day);
@@ -55,7 +68,53 @@ export async function checkSeed(day: Day): Promise<void> {
     expect((await closeChecks(c, last)).filter((k) => k.key.startsWith('control') || k.key === 'balance').every((k) => k.state === 'done')).toBe(true);
     const [bakery] = await db.q("select m.last_report->>'passed' as passed from migrations_in m join organisations o on o.id = m.org_id where o.name like 'Hollin%'");
     expect(bakery.passed).toBe('false');
+
+    if (!twice) return;
+    const first = await everything(db, day);
+    await shuffle(db);
+    const again = await everything(db, day);
+    expect(first.size).toBeGreaterThan(300);
+    expect([...first.keys()].filter((k) => first.get(k) !== again.get(k)), 'the same records always come out in the same order').toEqual([]);
   } finally { await db.close(); }
+}
+
+/** Stores every row again in a random order and lets the database count them, which changes how it looks things up. Nothing in the rows changes. */
+async function shuffle(db: Db): Promise<void> {
+  await db.tx(async (d) => {
+    await d.q('set local session_replication_role = replica');
+    for (const { t } of await d.q<{ t: string }>("select quote_ident(tablename) as t from pg_tables where schemaname = 'public' order by 1")) {
+      const cols = (await d.q<{ c: string }>("select quote_ident(column_name) as c from information_schema.columns where table_schema = 'public' and quote_ident(table_name) = $1 and is_generated = 'NEVER' order by ordinal_position", [t])).map((x) => x.c).join(', ');
+      await d.q(`create temp table kept as select ${cols} from ${t}`); await d.q(`delete from ${t}`);
+      await d.q(`insert into ${t} (${cols}) overriding system value select ${cols} from kept order by random()`); await d.q('drop table kept');
+    }
+    await d.q('analyze');
+  });
+}
+/** What the pages, the reports and the assistant are made from, for one person in each role. */
+async function everything(db: Db, day: Day): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  for (const m of await db.q("select distinct on (m.org_id, m.role) m.org_id, m.role, m.user_id, o.name from memberships m join organisations o on o.id = m.org_id where m.active order by m.org_id, m.role, m.user_id")) {
+    const c = (await ctxFor(db, m.org_id, m.user_id, day))!, read = async (what: string, fn: () => Promise<unknown>) => out.set(`${m.name}, ${m.role}: ${what}`, JSON.stringify(await fn()));
+    if (m.role === 'supplier') { await read('invoices', () => portal(c)); await read('orders', () => theirOrders(c, 40)); continue; }
+    for (const q of allowed(c, 'assistant.use') ? suggestions(c) : []) await read(q, () => byRules(c, q));
+    if (allowed(c, 'documents.view')) for (const q of ['a', 'invoice', '2026']) await read(`search for ${q}`, () => search(c, q, 200));
+    if (!['finance_manager', 'practice_accountant'].includes(m.role)) continue;
+    const some = async (table: string, n: number, where = 'true') => (await db.q(`select id from ${table} where org_id = $1 and ${where} order by id limit ${n}`, [m.org_id])).map((r) => r.id as string);
+    const picks = { account: await some('accounts', 4, "code in ('1200','2100','5000','4000')"), supplier: await some('suppliers', 3), customer: await some('customers', 3), bank: await some('bank_accounts', 2) };
+    for (const r of available(c)) {
+      const k = (['account', 'supplier', 'customer', 'bank'] as const).find((x) => r.needs.includes(x));
+      for (const id of k ? picks[k] : [undefined]) await read(`${r.id} ${id ?? ''}`, async () => (await run(c, r.id, { ...(k ? { [k]: id } : {}), ...(r.needs.includes('range') ? { from: addMonths(day, -11), to: day } : {}) })).result);
+    }
+    const p = await periodFor(c, addMonths(day, -1)), fy = (await periodFor(c, day)).fy;
+    const lists: Record<string, () => Promise<unknown>> = {
+      pack: async () => pack(c, (await packPeriods(c))[0]?.id), decisions: () => decisions(c), forecast: () => cashForecast(c, day), contracts: () => contracts(c), people: () => members(c), departments: () => departments(c), sales: () => openSales(c, day), bills: () => openPurchases(c, day),
+      budget: () => budgetLines(c, fy), scenarios: () => scenarios(c, fy), 'audit requests': () => auditRequests(c), close: () => closeChecks(c, p), accruals: () => suggestAccruals(c, p), 'every month': () => everyMonth(c, p), often: () => oftenEntered(c), VAT: () => vatReturn(c, addMonths(day, -3), day),
+    };
+    for (const [what, fn] of Object.entries(lists)) await read(what, fn);
+    for (const move of await projects(c)) await read('moving in', () => moveState(c, move.id));
+    for (const [type, table] of [['ap_invoice', 'ap_invoices'], ['ar_invoice', 'ar_invoices'], ['po', 'purchase_orders']]) for (const id of await some(table, 12)) await read(`trail ${id}`, () => trail(c, type, id));
+  }
+  return out;
 }
 
 /** Every report has to run on real-looking data, and every explanation has to add up to the figure it explains. */

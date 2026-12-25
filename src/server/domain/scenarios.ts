@@ -41,7 +41,7 @@ export async function outlook(ctx: Ctx, base: Scenario['base'] = 'budget', chang
 }
 
 const parse = (r: any): Scenario => ({ ...r, changes: typeof r.changes === 'string' ? JSON.parse(r.changes) : r.changes });
-export const scenarios = async (ctx: Ctx, fy: number): Promise<Scenario[]> => (await ctx.db.q('select id, fy, name, base, changes from scenarios where org_id = $1 and fy = $2 order by created_at, name', [ctx.org.id, fy])).map(parse);
+export const scenarios = async (ctx: Ctx, fy: number): Promise<Scenario[]> => (await ctx.db.q('select id, fy, name, base, changes from scenarios where org_id = $1 and fy = $2 order by created_at, name, id', [ctx.org.id, fy])).map(parse);
 
 export async function saveScenario(ctx: Ctx, s: Omit<Scenario, 'id' | 'fy'>, id?: string): Promise<string> {
   need(ctx, 'budget.edit');

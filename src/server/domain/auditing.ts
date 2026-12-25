@@ -7,22 +7,39 @@ import { addDays, Day, isDay, showDate } from '@/lib/dates';
 import { money } from '@/lib/money';
 import { zip } from '@/lib/zip';
 import { toCsv } from '@/lib/csv';
+import { listed } from '@/lib/words';
 
 export interface AuditRequest { id: string; number: string; title: string; detail: string | null; entity_type: string | null; entity_id: string | null; date: Day; status: 'open' | 'answered' | 'closed'; response: string | null; requested_by: string; requester: string; answerer: string | null }
 export const auditRequests = (ctx: Ctx): Promise<AuditRequest[]> => ctx.db.q<AuditRequest>("select r.*, u.name as requester, a.name as answerer from audit_requests r left join users u on u.id = r.requested_by left join users a on a.id = r.answered_by where r.org_id = $1 order by (r.status = 'open') desc, r.number desc", [ctx.org.id]);
 
-/** Accepts a reference anyone would use: PIN-00012, a supplier's invoice number, PO-00004, PAY-00001 or INV-00007. */
-export async function findRecord(ctx: Ctx, ref: string): Promise<{ type: string; id: string; label: string } | null> {
-  const r = ref.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
-  if (r.length < 3) return null;
-  const norm = (c: string) => `upper(regexp_replace(${c}, '[^A-Za-z0-9]', '', 'g')) = $2`;
-  const [hit] = await ctx.db.q<{ type: string; id: string; label: string }>(
-    `select * from (select 'ap_invoice' as type, i.id, s.name || ' ' || i.supplier_ref as label from ap_invoices i join suppliers s on s.id = i.supplier_id where i.org_id = $1 and i.status <> 'rejected' and (${norm('i.supplier_ref')} or ${norm('i.number')})
-      union all select 'po', id, number from purchase_orders where org_id = $1 and ${norm('number')} union all select 'requisition', id, number from requisitions where org_id = $1 and ${norm('number')}
-      union all select 'payment', id, number from payments where org_id = $1 and ${norm('number')} union all select 'ar_invoice', id, number from ar_invoices where org_id = $1 and ${norm('number')}
-      union all select 'grn', id, number from grns where org_id = $1 and ${norm('number')} union all select 'receipt', id, number from receipts where org_id = $1 and ${norm('number')}
-      union all select 'journal', id, number from journals where org_id = $1 and ${norm('number')}) x limit 1`, [ctx.org.id, r]);
-  return hit ?? null;
+export interface Hit { type: string; id: string; label: string; party: string | null; number: string }
+/**
+ * Every record that fits a reference anyone would use: PIN-00012, a supplier's invoice number, PO-00004, PAY-00001 or INV-00007.
+ * Two suppliers can use the same number, and one of them can use one of ours. A name in front says whose it is, as in "Ashdown 1001".
+ */
+export async function findRecords(ctx: Ctx, ref: string): Promise<Hit[]> {
+  const words = ref.trim().split(/\s+/), plain = (c: string) => `upper(regexp_replace(${c}, '[^A-Za-z0-9]', '', 'g'))`;
+  // Everything typed is tried as the reference first. After that, words come off the front and are taken as the name.
+  const tries = words.map((_, i) => ({ r: words.slice(i).join('').toUpperCase().replace(/[^A-Z0-9]/g, ''), who: words.slice(0, i).map((w) => w.toLowerCase()).filter((w) => /[a-z0-9]/.test(w) && w !== 'and') })).filter((t, i) => t.r.length >= 3 && (!i || /\d/.test(t.r)));
+  if (!tries.length) return [];
+  const ours = (type: string, table: string) => `select '${type}', id, number, null, number, ${plain('number')} from ${table} where org_id = $1 and ${plain('number')} = any($2::text[])`;
+  const hits = await ctx.db.q<Hit & { fits: string }>(
+    `select 'ap_invoice' as type, i.id, s.name || ' ' || i.supplier_ref as label, s.name as party, i.number, k.fits from ap_invoices i join suppliers s on s.id = i.supplier_id cross join lateral (values (${plain('i.supplier_ref')}), (${plain('i.number')})) k(fits) where i.org_id = $1 and i.status <> 'rejected' and k.fits = any($2::text[])
+     union select 'ar_invoice', i.id, i.number, c.name, i.number, ${plain('i.number')} from ar_invoices i join customers c on c.id = i.customer_id where i.org_id = $1 and ${plain('i.number')} = any($2::text[])
+     union ${[['po', 'purchase_orders'], ['requisition', 'requisitions'], ['payment', 'payments'], ['grn', 'grns'], ['receipt', 'receipts'], ['journal', 'journals']].map(([type, table]) => ours(type, table)).join(' union ')} order by 1, 5`, [ctx.org.id, tries.map((t) => t.r)]);
+  for (const { r, who } of tries) {
+    const its = hits.filter((h) => h.fits === r && who.every((w) => h.party?.toLowerCase().includes(w)));
+    if (its.length) return its.map(({ fits: _, ...h }) => h);
+  }
+  return [];
+}
+/** Enough to tell one record from another with the same reference. */
+export const nameHit = (h: Hit): string => (h.type === 'ap_invoice' ? `${h.label} (${h.number})` : h.party ? `${h.party} ${h.label}` : h.label);
+/** The one record a reference names. Picking one of several would hand an auditor the wrong papers. */
+export async function findRecord(ctx: Ctx, ref: string): Promise<Hit | null> {
+  const hits = await findRecords(ctx, ref);
+  if (hits.length > 1) throw new UserError(`"${ref.trim()}" could be more than one record: ${listed(hits.map(nameHit))}. Put the name in front of the number to say which.`);
+  return hits[0] ?? null;
 }
 export async function createRequest(ctx: Ctx, r: { title: string; detail?: string; reference?: string }): Promise<string> {
   need(ctx, 'audit.request');

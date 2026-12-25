@@ -28,7 +28,7 @@ export function MyWork({ c, tasks, plain }: { c: Ctx; tasks: Task[]; plain?: boo
 
 /** What NewBooks did by itself, in the time it would have taken a person. */
 export async function DoneForYou({ c }: { c: Ctx }) {
-  const rows = await c.db.q<{ kind: string; n: number; s: number }>('select kind, count(*) as n, sum(seconds_saved) as s from automation_log where org_id = $1 and on_date > $2 group by kind order by s desc', [c.org.id, addDays(c.today, -7)]), all = sum(rows, (r) => r.s), hours = all / 3600;
+  const rows = await c.db.q<{ kind: string; n: number; s: number }>('select kind, count(*) as n, sum(seconds_saved) as s from automation_log where org_id = $1 and on_date > $2 group by kind order by s desc, kind', [c.org.id, addDays(c.today, -7)]), all = sum(rows, (r) => r.s), hours = all / 3600;
   return <Sect title="Done for you" lead={rows.length ? `${hours >= 1 ? `${hours.toFixed(1)} hours` : `${Math.round(all / 60)} minutes`} of work in the last seven days.` : undefined}>
     {rows.length ? <ul className="auto-list">{rows.slice(0, 7).map((r) => <li key={r.kind}><span>{EFFORT[r.kind]?.label ?? r.kind}{r.n > 1 && <b>{` × ${r.n}`}</b>}</span><small>{r.s >= 3600 ? `${(r.s / 3600).toFixed(1)} h` : `${Math.round(r.s / 60)} min`}</small></li>)}</ul> : <p className="empty">Nothing in the last seven days.</p>}
     <div className="buttons" style={{ marginTop: 14 }}><Link href="/reports/work-removed">How this is counted</Link>{allowed(c, 'messages.manage') && <Form act={runNow} className="plain-form"><Send kind="link">Check for new work now</Send></Form>}</div>
@@ -47,7 +47,7 @@ export function MonthEnd({ p, checks }: { p: Period; checks: Check[] }) {
 /** Who is holding things up. Finance never has to run a report to find out. */
 export async function Waiting({ c }: { c: Ctx }) {
   // Something that was turned down waits for whoever asked, and holds nobody else up.
-  const rows = await c.db.q<Task & { days: number }>("select t.*, u.name as assignee, $3::date - t.created_on as days from tasks t left join users u on u.id = t.assignee_id where t.org_id = $1 and t.status = 'open' and t.kind <> 'turned_down' and not (t.assignee_id = $2 or (t.assignee_id is null and t.assignee_role = any($4::text[]))) order by t.created_on", [c.org.id, c.userId, c.today, await rolesOf(c)]);
+  const rows = await c.db.q<Task & { days: number }>("select t.*, u.name as assignee, $3::date - t.created_on as days from tasks t left join users u on u.id = t.assignee_id where t.org_id = $1 and t.status = 'open' and t.kind <> 'turned_down' and not (t.assignee_id = $2 or (t.assignee_id is null and t.assignee_role = any($4::text[]))) order by t.created_on, t.title, t.id", [c.org.id, c.userId, c.today, await rolesOf(c)]);
   const by = [...Map.groupBy(rows, (r) => r.assignee ?? ROLES[r.assignee_role as Role] ?? 'Anyone').entries()].map(([who, ts]) => ({ id: who, who, n: ts.length, oldest: Math.max(...ts.map((t) => t.days)), first: ts[0] })).sort((a, b) => b.oldest - a.oldest);
   return <Sect title="Waiting on other people" aside={allowed(c, 'audit.view') && <Link href="/work?show=everyone">Everything open</Link>}>
     <Table caption="Work waiting on other people" rows={by} empty="Nobody is holding anything up." cols={[{ key: 'who', label: 'Who' }, { key: 'first', label: 'Longest waiting', wide: true, cell: (r) => <Link href={taskLink(r.first)}>{r.first.title}</Link> }, { key: 'oldest', label: 'Days', kind: 'count' }, { key: 'n', label: 'Items', kind: 'count' }]} />
@@ -103,7 +103,7 @@ export async function MyRequests({ c }: { c: Ctx }) {
 export interface Client { id: string; name: string; month: string | null; left: number; vatDue: Day | null; vat: number; tasks: number; asks: number; role: string }
 /** Every client an accountant in practice looks after, with what is due next for each. */
 export async function clients(c: Ctx): Promise<Client[]> {
-  const orgs = await c.db.q<{ id: string }>('select o.id from memberships m join organisations o on o.id = m.org_id where m.user_id = $1 and m.active order by o.name', [c.userId]), out: Client[] = [];
+  const orgs = await c.db.q<{ id: string }>('select o.id from memberships m join organisations o on o.id = m.org_id where m.user_id = $1 and m.active order by o.name, o.id', [c.userId]), out: Client[] = [];
   for (const o of orgs) {
     const x = await ctxFor(c.db, o.id, c.userId!, c.today);
     if (!x) continue;
@@ -116,7 +116,7 @@ export async function clients(c: Ctx): Promise<Client[]> {
 export const vatWords = (k: Client, now: Day): string => (k.vatDue ? `${showDate(k.vatDue)}${daysBetween(now, k.vatDue) <= 14 ? `, in ${many(daysBetween(now, k.vatDue), 'day')}` : ''}` : 'Not registered');
 
 export async function AuditAsks({ c }: { c: Ctx }) {
-  const rows = await c.db.q("select r.id, r.number, r.title, r.date, r.status, u.name as who from audit_requests r left join users u on u.id = r.requested_by where r.org_id = $1 order by (r.status = 'open') desc, (r.status = 'answered') desc, r.date desc limit 10", [c.org.id]);
+  const rows = await c.db.q("select r.id, r.number, r.title, r.date, r.status, u.name as who from audit_requests r left join users u on u.id = r.requested_by where r.org_id = $1 order by (r.status = 'open') desc, (r.status = 'answered') desc, r.date desc, r.number desc limit 10", [c.org.id]);
   return <Sect title="Your requests" aside={<Link href="/audit">All requests</Link>}><Table caption="Audit requests" rows={rows} href={(r) => `/audit/${r.id}`} empty="You haven't asked for anything yet." cols={[{ key: 'title', label: 'Request' }, { key: 'date', label: 'Asked', kind: 'date' }, { key: 'status', label: 'Where it is', cell: (r) => <Status of="audit" is={r.status} /> }]} /></Sect>;
 }
 

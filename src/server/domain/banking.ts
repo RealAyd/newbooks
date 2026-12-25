@@ -1,12 +1,13 @@
 import { Ctx, UserError, asSystem, inTx, need } from '../context';
 import { audit, automated, maybe, one } from '../core';
 import { control, post, postingDate, reverse } from './ledger';
+import { Bill, Contract, chargeOf, contractFor, regular } from './contracts';
 import { recordReceipt, openSales, openPurchases, undoReceipt } from './receivables';
 import { isTaxCode, reclaims, registered, vatOn, TAX, TaxCode } from './tax-codes';
 import { addDays, addMonths, Day, daysBetween, endOfMonth, parseDate, showDate, startOfMonth } from '@/lib/dates';
 import { parseCsv } from '@/lib/csv';
 import { lineTotal, money, mulDiv, parseMoney, spread, sum } from '@/lib/money';
-import { bare, distinctive, naming, quoting } from '@/lib/words';
+import { bare, distinctive, listed, naming, quoting } from '@/lib/words';
 
 export interface BankAccount { id: string; name: string; sort_code: string | null; account_number: string | null; account_id: string; opening_balance: number }
 export const bankAccounts = (ctx: Ctx): Promise<BankAccount[]> => ctx.db.q<BankAccount>('select b.* from bank_accounts b join accounts a on a.id = b.account_id where b.org_id = $1 order by a.code', [ctx.org.id]);
@@ -94,7 +95,7 @@ async function matchOnce(ctx: Ctx, bankId: string): Promise<number> {
   if (!lines.length) return 0;
   // Everything the lines could belong to is read once and kept up to date here, because a statement can have hundreds of lines.
   const waiting = Map.groupBy(await unreached(ctx, b, addDays(lines[0].date, -10), addDays(lines.at(-1)!.date, 10), [...new Set(lines.map((t) => t.amount))]), (e) => e.amount);
-  const rules = await ctx.db.q('select r.*, a.code, a.name from bank_rules r join accounts a on a.id = r.account_id where r.org_id = $1 order by length(r.contains) desc', [ctx.org.id]);
+  const rules = await ctx.db.q('select r.*, a.code, a.name from bank_rules r join accounts a on a.id = r.account_id where r.org_id = $1 order by length(r.contains) desc, r.contains, r.id', [ctx.org.id]);
   const everyone = (await ctx.db.q<{ name: string }>('select name from suppliers where org_id = $1 union select name from customers where org_id = $1', [ctx.org.id])).map((x) => naming(x.name)), who = await payers(ctx);
   const matched = async (tx: Tx, journalId: string, note: string) => { await link(sys, tx, journalId, note); await automated(sys, 'bank_match', 'bank_transaction', tx.id); n++; };
   let n = 0;
@@ -126,7 +127,7 @@ const owedBy = (ctx: Ctx, customer: string | null) => ctx.db.q<Owed>("select i.i
 /** Works out who paid. Certain means a quoted invoice, or a named customer whose open invoices equal the amount. Evidence that disagrees goes to a person. */
 async function payers(ctx: Ctx): Promise<{ paid: (tx: Tx) => Payer | null; refresh: (customer: string) => Promise<void> }> {
   const all = await owedBy(ctx, null), quotes = quoting(all, (o) => o.number), each = Map.groupBy(all, (o) => o.customer_id);
-  const people = (await ctx.db.q<{ id: string; name: string }>('select id, name from customers where org_id = $1 order by name', [ctx.org.id])).map((c) => ({ ...c, is: naming(c.name), theirs: each.get(c.id) ?? [] }));
+  const people = (await ctx.db.q<{ id: string; name: string }>('select id, name from customers where org_id = $1 order by name, id', [ctx.org.id])).map((c) => ({ ...c, is: naming(c.name), theirs: each.get(c.id) ?? [] }));
   const paid = (tx: Tx): Payer | null => {
     const quoted = quotes(tx.description).filter((q) => q.left > 0), named = people.filter((p) => p.is(tx.description)), owing = named.filter((p) => p.theirs.some((o) => o.left > 0)), numbers = quoted.map((q) => q.number).join(', '), due = sum(quoted, (q) => q.left);
     if (quoted.length && new Set(quoted.map((q) => q.customer_id)).size === 1) {
@@ -252,12 +253,12 @@ export async function reconcile(ctx: Ctx, bankId: string, at: Day): Promise<Reco
   const bank = await getBank(ctx, bankId);
   const [s] = await ctx.db.q<{ total: number; last: Day | null }>('select coalesce(sum(amount),0) as total, max(date) as last from bank_transactions where org_id = $1 and bank_account_id = $2 and date <= $3', [ctx.org.id, bankId, at]);
   const [{ ledger }] = await ctx.db.q<{ ledger: number }>('select coalesce(sum(amount),0) as ledger from ledger_totals where org_id = $1 and account_id = $2 and date <= $3', [ctx.org.id, bank.account_id, at]);
-  const notInLedger = await ctx.db.q<Tx>('select t.* from bank_transactions t left join journals j on j.id = t.journal_id where t.org_id = $1 and t.bank_account_id = $2 and t.date <= $3 and (t.journal_id is null or j.date > $3) order by t.date', [ctx.org.id, bankId, at]);
+  const notInLedger = await ctx.db.q<Tx>('select t.* from bank_transactions t left join journals j on j.id = t.journal_id where t.org_id = $1 and t.bank_account_id = $2 and t.date <= $3 and (t.journal_id is null or j.date > $3) order by t.date, t.description, t.amount, t.id', [ctx.org.id, bankId, at]);
   const notAtBank = await ctx.db.q(
     `select j.id, j.number, j.date, j.description, sum(l.amount) as amount from ledger_lines l join journals j on j.id = l.journal_id
      where l.org_id = $1 and l.account_id = $2 and l.date <= $3 and l.source <> 'opening' and not exists (select 1 from bank_transactions t where t.org_id = l.org_id and t.bank_account_id = $4 and t.journal_id = j.id and t.date <= $3)
        and not exists (select 1 from journals k where k.org_id = j.org_id and (k.id = j.reversed_by or k.id = j.reversal_of) and k.date <= $3 and not exists (select 1 from bank_transactions t where t.org_id = k.org_id and t.bank_account_id = $4 and t.journal_id = k.id and t.date <= $3))
-     group by j.id having sum(l.amount) <> 0 order by j.date`, [ctx.org.id, bank.account_id, at, bankId]);
+     group by j.id having sum(l.amount) <> 0 order by j.date, j.number`, [ctx.org.id, bank.account_id, at, bankId]);
   const statement = bank.opening_balance + s.total;
   return { bank, at, statement, ledger, notInLedger, notAtBank, lastLine: s.last, difference: statement - sum(notInLedger, (t) => t.amount) + sum(notAtBank, (l) => l.amount) - ledger };
 }
@@ -265,6 +266,7 @@ export async function reconcile(ctx: Ctx, bankId: string, at: Day): Promise<Reco
 // Cash forecast ----------------------------------------------------------------------------------
 
 export interface CashItem { date: Day; what: string; amount: number; kind: 'Customers' | 'Regular receipts' | 'Suppliers' | 'Orders' | 'Payroll and PAYE' | 'Regular payments' | 'VAT' | 'Corporation tax' | 'Contracts' | 'Budgeted'; href?: string }
+const bySize = (a: CashItem, b: CashItem): number => a.amount - b.amount || a.what.localeCompare(b.what) || a.date.localeCompare(b.date);
 /** "close" counts only what is already known. "planned" adds the sales and costs still in the budget that nobody has invoiced or ordered. */
 export interface Forecast { opening: number; weeks: { start: Day; end: Day; in: number; out: number; close: number; items: CashItem[]; planned: number; budgeted: CashItem[] }[]; assumptions: string[]; lowest: { amount: number; week: Day }; lowestPlanned: { amount: number; week: Day } }
 export async function cashForecast(ctx: Ctx, from: Day, weeks = 13): Promise<Forecast> {
@@ -305,29 +307,36 @@ export async function cashForecast(ctx: Ctx, from: Day, weeks = 13): Promise<For
     const owed = Math.max(0, Math.min(t.then, t.now));
     if (owed) items.push({ date: soon(addMonths(addDays(year.end, 1), 9)), what: `Corporation tax for the year to ${showDate(year.end)}`, amount: -owed, kind: 'Corporation tax' });
   }
-  // Contract charges not yet invoiced, spread monthly from the usual gap between their last invoices.
-  const cons = await ctx.db.q<any>("select c.*, s.name, s.terms_days, (select max(i.invoice_date) from ap_invoices i where i.supplier_id = c.supplier_id and i.po_id is null and i.status <> 'rejected') as last, (select i.gross from ap_invoices i where i.supplier_id = c.supplier_id and i.po_id is null and i.status <> 'rejected' and i.kind = 'invoice' order by i.invoice_date desc limit 1) as gross, (select i.net from ap_invoices i where i.supplier_id = c.supplier_id and i.po_id is null and i.status <> 'rejected' and i.kind = 'invoice' order by i.invoice_date desc limit 1) as net from contracts c join suppliers s on s.id = c.supplier_id where c.org_id = $1 and c.end_date >= $2", [ctx.org.id, from]);
-  for (const c of cons) {
-    if (!c.last || !c.net) continue;
-    const gap = Math.max(1, Math.round((12 * c.net) / c.annual_value));
-    if (![1, 3, 6, 12].includes(gap)) continue;
-    for (let k = 1; k <= 6; k++) { const inv = addMonths(c.last, gap * k), d = addDays(inv, c.terms_days); if (inv > from && inv <= c.end_date && d <= end) items.push({ date: d, what: `${c.name}, ${c.title}`, amount: -c.gross, kind: 'Contracts', href: `/contracts/${c.id}` }); }
+  // Contract charges not billed yet. A contract's last bill says how much it is and how often it comes. One that starts
+  // after that bill has no bill of its own, so it is expected as often as the one before it, at its own agreed amount.
+  const all = await ctx.db.q<Contract & { terms_days: number }>('select c.*, s.name as supplier, s.terms_days from contracts c join suppliers s on s.id = c.supplier_id where c.org_id = $1 order by c.number', [ctx.org.id]), live = all.filter((k) => k.end_date >= from && k.annual_value > 0);
+  const bills = await ctx.db.q<Bill>("select supplier_id, department_id, invoice_date as date, net, gross from ap_invoices where org_id = $1 and supplier_id = any($2::uuid[]) and kind = 'invoice' and po_id is null and status <> 'rejected' and invoice_date > $3 order by invoice_date desc, number desc", [ctx.org.id, live.map((k) => k.supplier_id), addDays(from, -400)]);
+  const unbilled: string[] = [];
+  for (const k of live) {
+    const last = bills.find((b) => b.supplier_id === k.supplier_id && regular(b.net, k) && (b.date < k.start_date || contractFor(b, all)?.id === k.id));
+    if (!last) { unbilled.push(k.title); continue; }
+    const { times } = chargeOf(last.net, k)!, gap = 12 / times, amount = last.date < k.start_date ? mulDiv(last.gross, k.annual_value, last.net * times) : last.gross;
+    for (let n = 1, on = addMonths(last.date, gap); on <= end && on <= k.end_date; on = addMonths(last.date, gap * ++n)) {
+      // A bill that should have come by now is late, not cancelled.
+      const date = soon(addDays(on, k.terms_days));
+      if (on >= k.start_date && on > addMonths(from, -gap) && date <= end) items.push({ date, what: `${k.supplier}, ${k.title}`, amount: -amount, kind: 'Contracts', href: `/contracts/${k.id}` });
+    }
   }
   const budgeted = await stillInBudget(ctx, from, end, [...pay, ...come].map((p) => p.code));
   let run = opening, plan = opening;
   const out = Array.from({ length: weeks }, (_, i) => {
     const start = addDays(from, i * 7), stop = addDays(start, 6);
-    const xs = items.filter((x) => (i === 0 ? x.date <= stop : x.date >= start && x.date <= stop)).sort((a, b) => a.amount - b.amount);
+    const xs = items.filter((x) => (i === 0 ? x.date <= stop : x.date >= start && x.date <= stop)).sort(bySize);
     const inn = sum(xs.filter((x) => x.amount > 0), (x) => x.amount), o = sum(xs.filter((x) => x.amount < 0), (x) => x.amount);
     run += inn + o;
-    const more = budgeted.filter((x) => (i === 0 ? x.date <= stop : x.date >= start && x.date <= stop)).sort((a, b) => a.amount - b.amount);
+    const more = budgeted.filter((x) => (i === 0 ? x.date <= stop : x.date >= start && x.date <= stop)).sort(bySize);
     plan += inn + o + sum(more, (x) => x.amount);
     return { start, end: stop, in: inn, out: o, close: run, items: xs, planned: plan, budgeted: more };
   });
   const low = out.reduce((a, b) => (b.close < a.close ? b : a)), lowPlan = out.reduce((a, b) => (b.planned < a.planned ? b : a));
   return {
     opening, weeks: out, lowest: { amount: low.close, week: low.start }, lowestPlanned: { amount: lowPlan.planned, week: lowPlan.start },
-    assumptions: ['Customers pay as late as they usually do. Disputed invoices are left out.', 'Suppliers are paid on their due dates. Anything already due is paid within a week.', 'Open orders are invoiced on delivery and paid on the supplier\'s terms.', 'Net pay, PAYE, pensions, loan repayments and regular direct debits repeat last month\'s payments.', 'Corporation tax already set aside for finished years is paid on its due date. Tax on this year\'s profit falls after this forecast.', 'Contract charges continue at their latest invoiced amount until the contract ends.', 'Grants and other income that come every month continue at last month\'s amount.', 'The known line stops there. The second line adds sales and costs still in the budget: both are spread evenly over the rest of their month, sales are paid as slowly as usual, and costs are paid after 30 days.'],
+    assumptions: ['Customers pay as late as they usually do. Disputed invoices are left out.', 'Suppliers are paid on their due dates. Anything already due is paid within a week.', 'Open orders are invoiced on delivery and paid on the supplier\'s terms.', 'Net pay, PAYE, pensions, loan repayments and regular direct debits repeat last month\'s payments.', 'Corporation tax already set aside for finished years is paid on its due date. Tax on this year\'s profit falls after this forecast.', `Contract charges continue at their latest invoiced amount until the contract ends. A renewal is expected at its new amount.${unbilled.length ? ` Nothing is included for ${listed(unbilled.length > 4 ? [...unbilled.slice(0, 3), `${unbilled.length - 3} other contracts`] : unbilled)}, because no bill shows when ${unbilled.length === 1 ? 'it is' : 'they are'} paid.` : ''}`, 'Grants and other income that come every month continue at last month\'s amount.', 'The known line stops there. The second line adds sales and costs still in the budget: both are spread evenly over the rest of their month, sales are paid as slowly as usual, and costs are paid after 30 days.'],
   };
 }
 /**

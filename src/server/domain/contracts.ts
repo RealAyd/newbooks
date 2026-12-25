@@ -1,7 +1,7 @@
 import { Ctx, UserError, allowed, asSystem, inTx, need } from '../context';
 import { audit, automated, finishTasks, maybe, nextNumber, one, raiseTask } from '../core';
-import { addDays, Day, daysBetween, isDay, showDate } from '@/lib/dates';
-import { money, mulDiv } from '@/lib/money';
+import { addDays, addMonths, Day, daysBetween, isDay, showDate } from '@/lib/dates';
+import { money, mulDiv, sum } from '@/lib/money';
 
 export interface Contract { id: string; number: string; title: string; supplier_id: string; supplier?: string; owner_id: string | null; owner?: string; department_id: string | null; start_date: Day; end_date: Day; notice_days: number; auto_renews: boolean; annual_value: number; licences_bought: number | null; licences_used: number | null; usage_checked_on: Day | null; decision: 'undecided' | 'renew' | 'renegotiate' | 'end'; decision_note: string | null; notes: string | null }
 export const noticeBy = (c: Pick<Contract, 'end_date' | 'notice_days'>): Day => addDays(c.end_date, -c.notice_days);
@@ -14,7 +14,60 @@ export const looksAfter = (ctx: Ctx, k: Pick<Contract, 'owner_id'>): boolean => 
 const theirs = (ctx: Ctx, k: Pick<Contract, 'owner_id'>): void => { if (!looksAfter(ctx, k)) need(ctx, 'contracts.edit'); };
 export const mayOpenContract = async (ctx: Ctx, id: string): Promise<boolean> => allowed(ctx, 'contracts.view') || !!(await maybe(ctx, 'select 1 from contracts where org_id = $1 and id = $2 and owner_id = $3', [ctx.org.id, id, ctx.userId]));
 
-export const contracts = (ctx: Ctx): Promise<Contract[]> => ctx.db.q<Contract>('select c.*, s.name as supplier, u.name as owner from contracts c join suppliers s on s.id = c.supplier_id left join users u on u.id = c.owner_id where c.org_id = $1 order by c.end_date - c.notice_days', [ctx.org.id]);
+export const contracts = (ctx: Ctx): Promise<Contract[]> => ctx.db.q<Contract>('select c.*, s.name as supplier, u.name as owner from contracts c join suppliers s on s.id = c.supplier_id left join users u on u.id = c.owner_id where c.org_id = $1 order by c.end_date - c.notice_days, c.number', [ctx.org.id]);
+
+/** How a year's cost can be billed. */
+const OFTEN: [number, string][] = [[12, 'monthly'], [4, 'quarterly'], [2, 'half-yearly'], [1, 'annual']];
+export interface Charge { /** Bills in a year. */ times: number; every: string; /** What a year of such bills comes to above the agreed amount. */ over: number }
+/** Sets a bill against what was agreed. The closest fit says how often it comes. */
+export function chargeOf(net: number, k: Pick<Contract, 'annual_value'>): Charge | null {
+  if (!(net > 0 && k.annual_value > 0)) return null;
+  const off = (n: number) => Math.abs(net * n - k.annual_value), [times, every] = OFTEN.reduce((a, b) => (off(b[0]) < off(a[0]) ? b : a));
+  return { times, every, over: net * times - k.annual_value };
+}
+/** Close enough to the agreed amount to say when the next bill is due, even if the amount varies with use. */
+export const regular = (net: number, k: Pick<Contract, 'annual_value'>): boolean => Math.round((12 * net) / k.annual_value) === 12 / (chargeOf(net, k)?.times ?? NaN);
+
+export interface Bill { supplier_id: string; department_id: string | null; date: Day; net: number; gross: number }
+type Sent = Omit<Bill, 'gross'>;
+/**
+ * The contracts a bill without an order could belong to. A supplier with several sends bills for each, so these are the ones
+ * whose agreed amount comes closest, of those running that day. When it is as close to more than one, the bill's own department
+ * says which. If that doesn't settle it, the likeliest comes first: the one that bills most often, then the newest.
+ */
+export function couldBe<K extends Contract>(bill: Sent, all: K[]): K[] {
+  const its = all.filter((k) => k.supplier_id === bill.supplier_id), running = its.filter((k) => k.start_date <= bill.date && bill.date <= k.end_date);
+  const fits = (running.length ? running : its).map((k) => { const c = chargeOf(bill.net, k); return { k, times: c?.times ?? 0, off: c ? Math.abs(c.over) / k.annual_value : Infinity }; });
+  const least = Math.min(...fits.map((x) => x.off)), near = fits.filter((x) => x.off === least), same = near.filter((x) => bill.department_id && x.k.department_id === bill.department_id);
+  return (same.length ? same : near).sort((a, b) => b.times - a.times || b.k.start_date.localeCompare(a.k.start_date) || a.k.number.localeCompare(b.k.number)).map((x) => x.k);
+}
+export const contractFor = <K extends Contract>(bill: Sent, all: K[]): K | null => couldBe(bill, all)[0] ?? null;
+/** Whether only a person can say which it is, because each would be charged to a different budget. */
+export const unsettled = (ks: Contract[]): boolean => new Set(ks.map((k) => k.department_id)).size > 1;
+
+/**
+ * The contract a bill is an agreed charge under, while what was agreed still has room for it. When it could be under either
+ * of two for the same department, it is the one whose next bill is due first.
+ */
+export async function agreedCharge(ctx: Ctx, bill: { supplier_id: string; department_id: string | null; invoice_date: Day; net: number }): Promise<(Charge & { contract: Contract }) | null> {
+  const its = await ctx.db.q<Contract>('select * from contracts where org_id = $1 and supplier_id = $2 order by number', [ctx.org.id, bill.supplier_id]);
+  const fits = couldBe({ ...bill, date: bill.invoice_date }, its.filter((k) => {
+    const c = k.decision !== 'end' && k.start_date <= bill.invoice_date && bill.invoice_date <= k.end_date ? chargeOf(bill.net, k) : null;
+    return !!c && Math.abs(c.over) <= Math.max(c.times * 100, k.annual_value * 0.005);
+  }));
+  if (!fits.length || unsettled(fits)) return null;
+  const bills = await ctx.db.q<Sent & { credit: boolean; under: string | null }>(
+    `select i.supplier_id, i.department_id, i.invoice_date as date, i.net, i.kind = 'credit_note' as credit, (select substring(max(l.match_note) from ' under (.+)$') from ap_invoice_lines l where l.invoice_id = i.id and l.match_note like 'Agreed % charge under %') as under
+     from ap_invoices i where i.org_id = $1 and i.supplier_id = $2 and i.status in ('posted','paid') and i.po_id is null and i.invoice_date >= $3`, [ctx.org.id, bill.supplier_id, fits.map((k) => k.start_date).sort()[0]]);
+  const theirs = bills.map((b) => ({ ...b, of: b.under ?? contractFor(b, its)?.number }));
+  const room = (k: Contract) => {
+    const years = Math.max(1, Math.round((Date.parse(k.end_date) - Date.parse(k.start_date)) / 31_557_600_000));
+    return sum(theirs.filter((b) => b.of === k.number && b.date >= k.start_date && b.date <= k.end_date), (b) => (b.credit ? -b.net : b.net)) + bill.net <= k.annual_value * years * 1.005;
+  };
+  const due = (k: Contract) => { const last = theirs.filter((b) => b.under === k.number).map((b) => b.date).sort().at(-1); return last ? addMonths(last, 12 / chargeOf(bill.net, k)!.times) : ''; };
+  const [k] = fits.filter(room).sort((a, b) => due(a).localeCompare(due(b)));
+  return k ? { ...chargeOf(bill.net, k)!, contract: k } : null;
+}
 
 export interface ContractIn { title: string; supplierId: string; ownerId?: string | null; departmentId?: string | null; start: Day; end: Day; noticeDays: number; autoRenews: boolean; annualValue: number; bought?: number | null; used?: number | null; notes?: string }
 export async function saveContract(ctx: Ctx, k: ContractIn, id?: string): Promise<string> {
@@ -92,7 +145,7 @@ export async function recordUse(ctx: Ctx, id: string, used: number): Promise<voi
 
 /** Raised early enough to act: 60 days before the last day for notice. */
 export async function raiseNotices(ctx: Ctx, ahead = 60): Promise<number> {
-  const rows = await ctx.db.q<Contract>("select c.*, s.name as supplier from contracts c join suppliers s on s.id = c.supplier_id where c.org_id = $1 and c.decision = 'undecided' and c.end_date >= $2 and c.end_date - c.notice_days <= $3 and not exists (select 1 from tasks t where t.org_id = c.org_id and t.kind = 'contract_decision' and t.entity_id = c.id and t.status = 'open')", [ctx.org.id, ctx.today, addDays(ctx.today, ahead)]);
+  const rows = await ctx.db.q<Contract>("select c.*, s.name as supplier from contracts c join suppliers s on s.id = c.supplier_id where c.org_id = $1 and c.decision = 'undecided' and c.end_date >= $2 and c.end_date - c.notice_days <= $3 and not exists (select 1 from tasks t where t.org_id = c.org_id and t.kind = 'contract_decision' and t.entity_id = c.id and t.status = 'open') order by c.end_date - c.notice_days, c.number", [ctx.org.id, ctx.today, addDays(ctx.today, ahead)]);
   for (const k of rows) {
     await askFor(ctx, k);
     await audit(ctx, 'contract', k.id, 'notice_raised', `${k.number}: decision needed before ${showDate(noticeBy(k))}`);
@@ -104,21 +157,18 @@ export async function raiseNotices(ctx: Ctx, ahead = 60): Promise<number> {
 export interface Reconsider { contract: Contract; notice: Day; days: number; saving: number; reasons: string[] }
 /** Contracts worth a second look before they renew: unused licences, bills above the agreed price, and notice dates coming up. */
 export async function worthReviewing(ctx: Ctx, ahead = 120): Promise<Reconsider[]> {
-  const out: Reconsider[] = [];
-  for (const k of await contracts(ctx)) {
+  const out: Reconsider[] = [], all = await contracts(ctx);
+  const bills = await ctx.db.q<Bill>("select supplier_id, department_id, invoice_date as date, net, gross from ap_invoices where org_id = $1 and supplier_id = any($2::uuid[]) and kind = 'invoice' and po_id is null and not opening and status in ('posted','paid','approval') and invoice_date > $3 order by invoice_date desc, number desc", [ctx.org.id, all.map((k) => k.supplier_id), addDays(ctx.today, -120)]);
+  for (const k of all) {
     if (k.end_date < ctx.today || k.decision === 'end' || k.decision === 'renew') continue;
     const notice = noticeBy(k), days = daysBetween(ctx.today, notice), reasons: string[] = [], unused = unusedCost(k);
     let saving = unused;
     if (unused) reasons.push(`${k.licences_bought! - k.licences_used!} of ${k.licences_bought} licences are not used, which costs ${money(unused)} a year`);
-    const [last] = await ctx.db.q<{ net: number }>("select net from ap_invoices where org_id = $1 and supplier_id = $2 and kind = 'invoice' and po_id is null and not opening and status in ('posted','paid','approval') and invoice_date > $3::date - 120 order by invoice_date desc limit 1", [ctx.org.id, k.supplier_id, ctx.today]);
-    // The bill could be monthly, quarterly, half-yearly or yearly. The closest fit to the agreed amount says which.
-    if (last) {
-      const n = [12, 4, 2, 1].reduce((a, b) => (Math.abs(last.net * b - k.annual_value) < Math.abs(last.net * a - k.annual_value) ? b : a)), over = last.net * n - k.annual_value;
-      if (over > k.annual_value * 0.02 && over < k.annual_value * 0.6) { reasons.push(`the latest bill of ${money(last.net)} is above the agreed ${money(Math.round(k.annual_value / n))}, which adds ${money(over)} a year`); saving += over; }
-    }
+    const last = bills.find((b) => b.date >= k.start_date && contractFor(b, all)?.id === k.id), c = last && chargeOf(last.net, k);
+    if (last && c && c.over > k.annual_value * 0.02 && c.over < k.annual_value * 0.6) { reasons.push(`the latest bill of ${money(last.net)} is above the agreed ${money(Math.round(k.annual_value / c.times))}, which adds ${money(c.over)} a year`); saving += c.over; }
     if (days >= 0 && days <= ahead) reasons.push(k.auto_renews ? `it renews by itself unless notice is given by ${showDate(notice)}` : `it ends on ${showDate(k.end_date)}`);
     else if (days < 0 && k.auto_renews) reasons.push(`the notice date of ${showDate(notice)} has passed, so it will renew on ${showDate(k.end_date)}`);
     if (reasons.length) out.push({ contract: k, notice, days, saving, reasons });
   }
-  return out.sort((a, b) => b.saving - a.saving || a.days - b.days);
+  return out.sort((a, b) => b.saving - a.saving || a.days - b.days || a.contract.number.localeCompare(b.contract.number));
 }

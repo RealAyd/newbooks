@@ -16,7 +16,7 @@ export default async function Receipt({ params }: { params: Promise<{ id: string
   const c = await screen('ar.view', 'receivables'), id = await idOf(params), r = await found(one(c, 'select r.*, u.name as customer, u.email, j.number as journal, j.source from receipts r join customers u on u.id = r.customer_id left join journals j on j.id = r.journal_id where r.org_id = $1 and r.id = $2', [c.org.id, id]));
   const gone = !!r.cancelled_on, left = gone ? 0 : r.amount - r.allocated, opening = !!r.source && r.source !== 'receipt';
   const [used, open, events] = await Promise.all([
-    c.db.q('select a.id, a.amount, a.date, i.id as invoice_id, i.number, i.gross from ar_allocations a join ar_invoices i on i.id = a.invoice_id where a.org_id = $1 and a.receipt_id = $2 order by a.date, i.number', [c.org.id, id]),
+    c.db.q('select a.id, a.amount, a.date, i.id as invoice_id, i.number, i.gross from ar_allocations a join ar_invoices i on i.id = a.invoice_id where a.org_id = $1 and a.receipt_id = $2 order by a.date, i.number, a.id', [c.org.id, id]),
     left > 0 ? c.db.q("select id, number, due_date, gross - paid as left, disputed from ar_invoices where org_id = $1 and customer_id = $2 and kind = 'invoice' and status = 'issued' and gross > paid order by due_date, number", [c.org.id, r.customer_id]) : [], eventsFor(c, [id])]);
   return <Page title={`${money(r.amount)} from ${r.customer}`} back={{ href: `/receivables/customers/${r.customer_id}`, label: r.customer }} lead={gone ? `This was undone on ${showDate(r.cancelled_on)}, so it no longer counts.` : left ? `${money(left)} of it isn't matched to an invoice yet.` : 'All of it is matched to invoices.'}>
     <div className="main-side">

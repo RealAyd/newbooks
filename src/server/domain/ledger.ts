@@ -238,7 +238,7 @@ async function comesOut(c: Ctx, j: { id: string; auto_reverse_on: Day }): Promis
 }
 /** Journals approved before NewBooks posted these by itself. */
 export async function overdueReversals(ctx: Ctx): Promise<number> {
-  const rows = await ctx.db.q<{ id: string; auto_reverse_on: Day }>("select id, auto_reverse_on from journals where org_id = $1 and source = 'manual' and status = 'posted' and auto_reverse_on is not null and reversed_by is null order by date", [ctx.org.id]);
+  const rows = await ctx.db.q<{ id: string; auto_reverse_on: Day }>("select id, auto_reverse_on from journals where org_id = $1 and source = 'manual' and status = 'posted' and auto_reverse_on is not null and reversed_by is null order by date, number", [ctx.org.id]);
   // There is always a month open to post to, because the one we are in can't be closed.
   if (rows.length) await periodFor(ctx, ctx.today);
   for (const j of rows) await comesOut(ctx, j);
@@ -274,7 +274,7 @@ export async function withdrawAccruals(ctx: Ctx, bill: { supplierId: string; ref
   const p = await periodFor(ctx, bill.date);
   const held = await ctx.db.q<{ id: string; number: string; date: Day; reversed_by: string | null; account_id: string; description: string }>(
     `select j.id, j.number, j.date, j.reversed_by, l.account_id, l.description from journals j join journal_lines l on l.journal_id = j.id
-     where j.org_id = $1 and j.source = 'accrual' and j.status = 'posted' and j.period_id = $2 and l.supplier_id = $3 and l.debit > 0 and not ${TAKEN_OUT}`, [ctx.org.id, p.id, bill.supplierId]);
+     where j.org_id = $1 and j.source = 'accrual' and j.status = 'posted' and j.period_id = $2 and l.supplier_id = $3 and l.debit > 0 and not ${TAKEN_OUT} order by j.number, l.line_no`, [ctx.org.id, p.id, bill.supplierId]);
   const out: string[] = [];
   for (const a of held) {
     const kind = kindOf(a.description.slice(a.description.indexOf(': ') + 2));

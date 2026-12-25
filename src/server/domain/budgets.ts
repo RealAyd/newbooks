@@ -70,7 +70,7 @@ async function changeable(ctx: Ctx, fy: number): Promise<void> {
 export interface BudgetLine { account_id: string; code: string; name: string; type: 'income' | 'expense'; department_id: string; department: string; months: number[]; total: number }
 /** The whole budget for a year, income first, with an amount for each month. */
 export async function budgetLines(ctx: Ctx, fy: number, departmentId?: string | null): Promise<BudgetLine[]> {
-  const rows = await ctx.db.q<BudgetLine & { period_no: number; amount: number }>("select b.account_id, a.code, a.name, a.type, b.department_id, d.name as department, b.period_no, b.amount from budgets b join accounts a on a.id = b.account_id join departments d on d.id = b.department_id where b.org_id = $1 and b.fy = $2 and ($3::uuid is null or b.department_id = $3) order by (a.type = 'income') desc, a.code, d.name, b.period_no", [ctx.org.id, fy, departmentId ?? null]);
+  const rows = await ctx.db.q<BudgetLine & { period_no: number; amount: number }>("select b.account_id, a.code, a.name, a.type, b.department_id, d.name as department, b.period_no, b.amount from budgets b join accounts a on a.id = b.account_id join departments d on d.id = b.department_id where b.org_id = $1 and b.fy = $2 and ($3::uuid is null or b.department_id = $3) order by (a.type = 'income') desc, a.code, d.name, b.department_id, b.period_no", [ctx.org.id, fy, departmentId ?? null]);
   const by = new Map<string, BudgetLine>();
   for (const { period_no, amount, ...r } of rows) {
     const k = `${r.account_id}:${r.department_id}`, l = by.get(k) ?? { ...r, months: Array<number>(12).fill(0), total: 0 };

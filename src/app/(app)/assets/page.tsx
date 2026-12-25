@@ -17,7 +17,7 @@ export default async function Assets({ searchParams }: { searchParams: Query }) 
     c.db.q('select count(*) as n, coalesce(sum(cost), 0) as cost, coalesce(sum(cost - accumulated), 0) as net from assets where org_id = $1 and disposed_on is null', [c.org.id]),
     // $3 is only used by one view, so it is named here to keep the same values for all of them.
     c.db.q(`select a.*, d.name as department, x.name as kind, a.cost - a.accumulated as net ${from} and ${VIEWS[view][1]} and $3::date is not null order by a.number limit ${n + 1}`, [c.org.id, find, year]),
-    c.db.q("select t.entity_id, t.title, t.detail from tasks t where t.org_id = $1 and t.kind = 'register_asset' and t.status = 'open' order by t.created_on", [c.org.id]),
+    c.db.q("select t.entity_id, t.title, t.detail from tasks t where t.org_id = $1 and t.kind = 'register_asset' and t.status = 'open' order by t.created_on, t.title, t.entity_id", [c.org.id]),
   ]);
   const edit = allowed(c, 'assets.edit');
   return <Page title="Assets" lead={m.n ? `${m.n} thing${m.n === 1 ? '' : 's'} bought for ${money(m.cost, { round: true })} ${m.n === 1 ? 'is' : 'are'} worth ${money(m.net, { round: true })} after depreciation.` : 'Equipment and other things you keep for years go here, and NewBooks works out their depreciation.'} actions={edit && <Go href="/assets/new">Add an asset</Go>}>

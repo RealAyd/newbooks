@@ -3,7 +3,7 @@ import { linkTo } from '@/components/list';
 import { Table } from '@/components/table';
 import { Empty, Go, Page, Sect } from '@/components/ui';
 import { allowed, hasModule } from '@/server/context';
-import { findRecord } from '@/server/domain/auditing';
+import { findRecords, nameHit } from '@/server/domain/auditing';
 import { type Found, RECORDS, search } from '@/server/domain/documents';
 import { searchArchive } from '@/server/domain/migration';
 import { Query, query, screen } from '@/server/session';
@@ -13,7 +13,7 @@ const PATH = '/documents', MOST = 60;
 export default async function Search({ searchParams }: { searchParams: Query }) {
   const c = await screen('documents.view'), q = await query(searchParams), text = (q.q ?? '').trim().slice(0, 200), from = isDay(q.from ?? '') ? q.from! : undefined, to = isDay(q.to ?? '') ? q.to! : undefined, kind = RECORDS.find((k) => k === q.kind), archive = q.kind === 'archive', n = Math.min(200, Number(q.n) || MOST);
   const [hits, exact, old, latest, [moved]] = await Promise.all([
-    text && !archive ? search(c, text, n, { from, to, kind }) : [], text && !archive ? findRecord(c, text) : null,
+    text && !archive ? search(c, text, n, { from, to, kind }) : [], text && !archive ? findRecords(c, text) : [],
     archive || (text && !kind) ? searchArchive(c, text, n + 1, { from, to }) : [],
     text || archive ? [] : c.db.q<Found>("select 'Document' as type, d.id::text, d.filename as title, left(regexp_replace(coalesce(d.text_content,''), '\\s+', ' ', 'g'), 110) as detail, d.on_date as date, null as amount, '/documents/' || d.id as href from documents d where d.org_id = $1 order by d.uploaded_at desc, d.id limit 20", [c.org.id]),
     c.db.q<{ n: number; first: string | null; last: string | null }>('select count(*) as n, min(date) as first, max(date) as last from archive_lines where org_id = $1', [c.org.id]),
@@ -26,7 +26,7 @@ export default async function Search({ searchParams }: { searchParams: Query }) 
       <label className="field"><span>From</span><input type="date" name="from" defaultValue={from} /></label><label className="field"><span>To</span><input type="date" name="to" defaultValue={to} /></label>
       <button className="btn main" type="submit">Find</button>
     </form>
-    {exact && <p className="more"><Link href={`/trail/${exact.type}/${exact.id}`}>{`See everything connected to ${exact.label}`}</Link>, from the request to the bank.</p>}
+    {exact.map((h) => <p className="more" key={h.id}><Link href={`/trail/${h.type}/${h.id}`}>{`See everything connected to ${exact.length > 1 ? nameHit(h) : h.label}`}</Link>, from the request to the bank.</p>)}
     {text || archive ? <>
       {hits.length > 0 && <Table caption={`Records that mention ${text}`} rows={hits} href={(r) => r.href} cols={cols} />}
       {hits.length === n && n < 200 && <p className="more">{`The newest ${n} are shown. `}<Link href={linkTo(PATH, { ...q, n: '200' })} scroll={false}>Show more</Link></p>}

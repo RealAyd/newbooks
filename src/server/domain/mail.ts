@@ -266,7 +266,7 @@ export async function deliver(ctx: Ctx, only?: string[], transport?: Transport):
   if (!only && !pretend) await ctx.db.q("update messages set status = 'failed' where org_id = $1 and direction = 'out' and status = 'queued' and coalesce(queued_at, created_at) < now() - interval '7 days' and (claimed_at is null or claimed_at < now() - interval '10 minutes')", [ctx.org.id]);
   for (let sent = 0; ;) {
     // Claimed first and sent afterwards, so a slow mail server never holds up anyone else, and two runs at once can't send the same message twice.
-    const [m] = await ctx.db.q("update messages set claimed_at = now() where id = (select id from messages where org_id = $1 and direction = 'out' and status = 'queued' and to_addr is not null and (claimed_at is null or claimed_at < now() - interval '10 minutes') and ($2::uuid[] is null or id = any($2::uuid[])) order by created_at limit 1 for update skip locked) returning *", [ctx.org.id, only ?? null]);
+    const [m] = await ctx.db.q("update messages set claimed_at = now() where id = (select id from messages where org_id = $1 and direction = 'out' and status = 'queued' and to_addr is not null and (claimed_at is null or claimed_at < now() - interval '10 minutes') and ($2::uuid[] is null or id = any($2::uuid[])) order by created_at, subject, id limit 1 for update skip locked) returning *", [ctx.org.id, only ?? null]);
     if (!m) return sent;
     let error: string | null = null;
     try {

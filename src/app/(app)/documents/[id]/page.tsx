@@ -19,7 +19,7 @@ export default async function Paper({ params }: { params: Promise<{ id: string }
   const c = await screen('documents.view'), id = await idOf(params);
   const [d] = await c.db.q('select d.id, d.filename, d.mime, d.size, d.on_date, u.name as by from documents d left join users u on u.id = d.uploaded_by where d.org_id = $1 and d.id = $2', [c.org.id, id]);
   if (!d) notFound();
-  const [links, [task]] = await Promise.all([c.db.q('select distinct entity_type, entity_id from document_links where org_id = $1 and document_id = $2', [c.org.id, id]), c.db.q("select title, detail from tasks where org_id = $1 and entity_id = $2 and kind = 'review_document' and status = 'open'", [c.org.id, id])]);
+  const [links, [task]] = await Promise.all([c.db.q('select distinct entity_type, entity_id from document_links where org_id = $1 and document_id = $2 order by entity_type, entity_id', [c.org.id, id]), c.db.q("select title, detail from tasks where org_id = $1 and entity_id = $2 and kind = 'review_document' and status = 'open'", [c.org.id, id])]);
   const check = !!task && allowed(c, 'ap.process'), r = check ? await reading(c, id) : null;
   const [suppliers, accounts, departments, funds] = check ? await Promise.all([supplierList(c), accountsFor(c, 'buying'), departmentList(c), fundList(c)]) : [[], [], [], []];
   const src = `/api/documents/${id}`, picture = d.mime.startsWith('image/');

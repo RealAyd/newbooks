@@ -10,14 +10,14 @@ export async function accountsFor(c: Ctx, job: 'buying' | 'selling' | 'coding' |
   return job === 'buying' ? [...list.filter((a) => a.group === 'Costs'), ...list.filter((a) => a.group !== 'Costs')] : list;
 }
 const named = (c: Ctx, sql: string, ...p: unknown[]): Promise<Pick[]> => c.db.q<Pick>(sql, [c.org.id, ...p]);
-export const departmentList = (c: Ctx) => named(c, 'select id, name as label from departments where org_id = $1 order by name');
-export const supplierList = (c: Ctx) => named(c, 'select id, name as label from suppliers where org_id = $1 and active order by name');
-export const customerList = (c: Ctx) => named(c, 'select id, name as label from customers where org_id = $1 and active order by name');
+export const departmentList = (c: Ctx) => named(c, 'select id, name as label from departments where org_id = $1 order by name, id');
+export const supplierList = (c: Ctx) => named(c, 'select id, name as label from suppliers where org_id = $1 and active order by name, id');
+export const customerList = (c: Ctx) => named(c, 'select id, name as label from customers where org_id = $1 and active order by name, id');
 export const bankList = (c: Ctx) => named(c, 'select b.id, b.name as label from bank_accounts b join accounts a on a.id = b.account_id where b.org_id = $1 order by a.code');
-export const fundList = (c: Ctx) => (c.org.modules.includes('education') || c.org.sector !== 'business' ? named(c, "select id, name || case when restricted then ' (restricted)' else '' end as label from funds where org_id = $1 order by name") : Promise.resolve([] as Pick[]));
+export const fundList = (c: Ctx) => (c.org.modules.includes('education') || c.org.sector !== 'business' ? named(c, "select id, name || case when restricted then ' (restricted)' else '' end as label from funds where org_id = $1 order by name, id") : Promise.resolve([] as Pick[]));
 /** Colleagues, without suppliers or visiting auditors. */
 export async function people(c: Ctx, roles?: Role[]): Promise<Pick[]> {
-  const rows = await c.db.q<{ id: string; name: string; role: Role }>("select u.id, u.name, m.role from memberships m join users u on u.id = m.user_id where m.org_id = $1 and m.active and m.role not in ('supplier','auditor') order by u.name", [c.org.id]);
+  const rows = await c.db.q<{ id: string; name: string; role: Role }>("select u.id, u.name, m.role from memberships m join users u on u.id = m.user_id where m.org_id = $1 and m.active and m.role not in ('supplier','auditor') order by u.name, u.id", [c.org.id]);
   return rows.filter((r) => !roles || roles.includes(r.role)).map((r) => ({ id: r.id, label: roles ? r.name : `${r.name}, ${ROLES[r.role].toLowerCase()}` }));
 }
 /** What each role is for, in the words shown to whoever gives it to someone. It has to say the same as the permissions in context.ts. */

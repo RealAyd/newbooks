@@ -21,7 +21,7 @@ export default async function ContractPage({ params }: { params: Promise<{ id: s
   const k = await found(one<Contract & { department: string | null; decision_note: string | null; decider: string | null; notes: string | null }>(c, 'select k.*, s.name as supplier, u.name as owner, d.name as department, w.name as decider from contracts k join suppliers s on s.id = k.supplier_id left join users u on u.id = k.owner_id left join departments d on d.id = k.department_id left join users w on w.id = k.decided_by where k.org_id = $1 and k.id = $2', [c.org.id, id])), act = edit || looksAfter(c, k);
   if (!all && !act) redirect('/not-allowed');
   const [bills, [task], look, events, suppliers, who, departments] = await Promise.all([
-    allowed(c, 'ap.view') ? c.db.q("select id, supplier_ref, invoice_date, status, case when kind = 'credit_note' then -net else net end as net from ap_invoices where org_id = $1 and supplier_id = $2 and invoice_date > $3 and status <> 'rejected' order by invoice_date desc limit 40", [c.org.id, k.supplier_id, addDays(c.today, -365)]) : [],
+    allowed(c, 'ap.view') ? c.db.q("select id, supplier_ref, invoice_date, status, case when kind = 'credit_note' then -net else net end as net from ap_invoices where org_id = $1 and supplier_id = $2 and invoice_date > $3 and status <> 'rejected' order by invoice_date desc, number desc limit 40", [c.org.id, k.supplier_id, addDays(c.today, -365)]) : [],
     c.db.q("select title, detail from tasks where org_id = $1 and kind = 'serve_notice' and entity_id = $2 and status = 'open'", [c.org.id, id]),
     worthReviewing(c, 100_000), eventsFor(c, [id]), edit ? supplierList(c) : [], edit ? people(c) : [], edit ? departmentList(c) : [],
   ]);

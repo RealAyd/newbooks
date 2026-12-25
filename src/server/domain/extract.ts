@@ -108,7 +108,7 @@ export function priceOf(raw: Raw, text: string, keepsVat: boolean): Price | null
 
 export async function check(ctx: Ctx, raw: Raw, text: string, readBy: Reading['readBy'], hint: string | null): Promise<Reading> {
   const problems: string[] = [], not = NOT_A_BILL[raw.kind];
-  const body = bare(text), mine = await ctx.db.q<{ id: string; name: string; vat_number: string | null }>('select id, name, vat_number from suppliers where org_id = $1 and active order by length(name) desc', [ctx.org.id]);
+  const body = bare(text), mine = await ctx.db.q<{ id: string; name: string; vat_number: string | null }>('select id, name, vat_number from suppliers where org_id = $1 and active order by length(name) desc, name, id', [ctx.org.id]);
   const vatNo = raw.vatNumber ? bare(raw.vatNumber).replace(/^GB/, '') : null;
   const core = (n: string) => bare(n.replace(/\b(ltd|limited|plc|llp)\b/gi, ''));
   const s = (vatNo && mine.find((x) => x.vat_number && bare(x.vat_number).replace(/^GB/, '') === vatNo)) || mine.find((x) => x.id === hint)
@@ -120,7 +120,7 @@ export async function check(ctx: Ctx, raw: Raw, text: string, readBy: Reading['r
 
   let po: string | null = null;
   if (s) {
-    const orders = await ctx.db.q<{ number: string }>('select number from purchase_orders where org_id = $1 and supplier_id = $2 order by date desc', [ctx.org.id, s.id]);
+    const orders = await ctx.db.q<{ number: string }>('select number from purchase_orders where org_id = $1 and supplier_id = $2 order by date desc, number desc', [ctx.org.id, s.id]);
     const digits = (n: string) => n.replace(/\D/g, '').replace(/^0+/, '');
     po = orders.find((o) => raw.poNumber && (bare(o.number) === bare(raw.poNumber) || (/^PO/i.test(raw.poNumber) && digits(o.number) === digits(raw.poNumber))))?.number ?? quoting(orders.filter((o) => distinctive(o.number)), (o) => o.number)(text)[0]?.number ?? null;
     if (raw.poNumber && !po && raw.kind === 'invoice') problems.push(`Order ${raw.poNumber} was not found for ${s.name}.`);

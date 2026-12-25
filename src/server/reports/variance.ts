@@ -20,7 +20,7 @@ export async function againstBudget(ctx: Ctx, from: Day, to: Day, o: { departmen
       b as (select b.account_id, ${o.byDepartment ? 'b.department_id' : 'null::uuid as department_id'}, 0::numeric as v, sum(b.amount) as b from budgets b join periods p on p.org_id = b.org_id and p.fy = b.fy and p.number = b.period_no where b.org_id = $1 and p.start_date >= $2 and p.end_date <= $3 and ($4::uuid is null or b.department_id = $4) group by 1, 2)
      select x.account_id as id, c.code, c.name, c.type, x.department_id, d.name as department, sum(x.v) as actual, sum(x.b) as budget
      from (select * from a union all select * from b) x join accounts c on c.id = x.account_id left join departments d on d.id = x.department_id
-     group by x.account_id, c.code, c.name, c.type, x.department_id, d.name having sum(x.v) <> 0 or sum(x.b) <> 0 order by c.code, d.name nulls first`, [ctx.org.id, from, to, o.departmentId ?? null]);
+     group by x.account_id, c.code, c.name, c.type, x.department_id, d.name having sum(x.v) <> 0 or sum(x.b) <> 0 order by c.code, d.name nulls first, x.department_id`, [ctx.org.id, from, to, o.departmentId ?? null]);
   return rows.map((r) => ({ accountId: r.id, code: r.code, name: r.name, type: r.type, departmentId: r.department_id, department: r.department, actual: r.actual, budget: r.budget, variance: r.actual - r.budget, worse: r.type === 'income' ? r.actual < r.budget : r.actual > r.budget }));
 }
 
@@ -57,7 +57,7 @@ export async function explainAccount(ctx: Ctx, accountId: string, from: Day, to:
   const entries = (await ctx.db.q<Entry>(
     `select l.id, l.journal_id, l.number, l.date, l.amount, l.source, l.source_id, s.name as supplier, l.supplier_id, c.name as customer, c.id as customer_id, coalesce(l.description, l.journal_description) as description, l.journal_description, ${DOC}
      from ledger_lines l left join suppliers s on s.id = l.supplier_id ${DOC_FROM} left join customers c on c.id = coalesce(l.customer_id, sale.customer_id)
-     where l.org_id = $1 and l.account_id = $2 and ($3::uuid is null or l.department_id = $3) and l.date between $4 and $5 and l.source not in ('opening','opening_item') order by l.date, l.number`, [o, accountId, dept, months ? start : from, to])).map((e) => ({ ...e, amount: sign * e.amount }));
+     where l.org_id = $1 and l.account_id = $2 and ($3::uuid is null or l.department_id = $3) and l.date between $4 and $5 and l.source not in ('opening','opening_item') order by l.date, l.number, l.line_no`, [o, accountId, dept, months ? start : from, to])).map((e) => ({ ...e, amount: sign * e.amount }));
   const key = (e: Entry) => e.supplier_id ?? e.customer_id ?? kindOf(e.source === 'bank' || e.source === 'depreciation' || !e.description ? e.journal_description : e.journal_description || e.description);
   const groups = new Map<string, { name: string; party: boolean; now: Entry[]; then: Entry[] }>();
   for (const e of entries) {
@@ -105,7 +105,7 @@ async function itemPrices(ctx: Ctx, accountId: string, dept: string | null, from
   // What one of them really cost, which includes any VAT that can't be reclaimed.
   const rows = await ctx.db.q<{ supplier_id: string; description: string; date: Day; qty: number; price: number; kept: boolean; po_id: string; number: string }>(
     `select o.supplier_id, l.description, g.date, gl.qty, (l.unit_price * (10000 + l.cost_vat_rate) / 10000.0)::float8 as price, l.cost_vat_rate > 0 as kept, o.id as po_id, o.number from grn_lines gl join grns g on g.id = gl.grn_id join po_lines l on l.id = gl.po_line_id join purchase_orders o on o.id = l.po_id
-     where gl.org_id = $1 and l.account_id = $2 and ($3::uuid is null or o.department_id = $3) and g.date between $4 and $5`, [ctx.org.id, accountId, dept, from, to]);
+     where gl.org_id = $1 and l.account_id = $2 and ($3::uuid is null or o.department_id = $3) and g.date between $4 and $5 order by g.date, g.number, l.line_no`, [ctx.org.id, accountId, dept, from, to]);
   const by = new Map<string, { supplier_id: string; description: string; lines: typeof rows }>();
   for (const r of rows) { const k = `${r.supplier_id}|${r.description.toLowerCase()}`, v = by.get(k) ?? { supplier_id: r.supplier_id, description: r.description, lines: [] }; v.lines.push(r); by.set(k, v); }
   return [...by.values()];
@@ -160,7 +160,7 @@ export async function explainMovement(ctx: Ctx, accountId: string, from: Day, to
   const es = await ctx.db.q<Entry & { reversed: string | null }>(
     `select l.id, l.journal_id, l.number, l.date, l.amount, l.source, l.source_id, s.name as supplier, l.supplier_id, coalesce(l.description, l.journal_description) as description, l.journal_description, ${DOC}, r.source as reversed
      from ledger_lines l left join suppliers s on s.id = l.supplier_id ${DOC_FROM} left join journals j on j.id = l.journal_id left join journals r on r.id = j.reversal_of
-     where l.org_id = $1 and l.account_id = $2 and l.date between $3 and $4 order by l.date, l.number`, [ctx.org.id, accountId, from, to]);
+     where l.org_id = $1 and l.account_id = $2 and l.date between $3 and $4 order by l.date, l.number, l.line_no`, [ctx.org.id, accountId, from, to]);
   const by = new Map<string, { what: string; amount: number; count: number; all: Entry[] }>();
   for (const e of es) {
     const kind = e.source === 'reversal' ? `${SOURCE[e.reversed ?? ''] ?? 'Entries'}, reversed` : SOURCE[e.source] ?? e.source;

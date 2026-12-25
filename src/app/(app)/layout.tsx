@@ -27,7 +27,7 @@ export default async function Shell({ children }: { children: ReactNode }) {
   const c = await me({ first: true }), said = (await cookies()).get(SAID)?.value;
   const [[n], orgs] = await Promise.all([
     c.db.q<{ work: number; drafts: number }>("select (select count(*) from tasks where org_id = $1 and status = 'open' and (assignee_id = $2 or (assignee_id is null and assignee_role = any($3::text[])))) as work, (select count(*) from messages where org_id = $1 and direction = 'out' and status in ('draft','failed')) as drafts", [c.org.id, c.userId, await rolesOf(c)]),
-    c.db.q<{ id: string; name: string }>('select o.id, o.name from memberships m join organisations o on o.id = m.org_id where m.user_id = $1 and m.active order by o.name', [c.userId]),
+    c.db.q<{ id: string; name: string }>('select o.id, o.name from memberships m join organisations o on o.id = m.org_id where m.user_id = $1 and m.active order by o.name, o.id', [c.userId]),
   ]);
   const nav: NavGroup[] = c.temporary ? [] : c.role === 'supplier' ? [{ name: '', links: [{ href: '/portal', label: 'Your invoices' }, { href: '/portal/orders', label: 'Your orders' }] }] : groups(c, n.work, n.drafts);
   return <div className="shell">

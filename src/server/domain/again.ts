@@ -56,7 +56,7 @@ const live = (ctx: Ctx, from: Day, to: Day): Promise<Before[]> =>
 export interface Regular { what: string; last: Before }
 /** What has been entered by hand more than once in the last year, with the latest of each. */
 export const oftenEntered = async (ctx: Ctx, most = 6): Promise<Regular[]> =>
-  byKind(await live(ctx, addMonths(ctx.today, -12), addMonths(ctx.today, 12))).filter((g) => g.length > 1).map((g) => ({ what: plain(g.at(-1)!.description), last: g.at(-1)! })).sort((a, b) => (a.last.date < b.last.date ? 1 : -1)).slice(0, most);
+  byKind(await live(ctx, addMonths(ctx.today, -12), addMonths(ctx.today, 12))).filter((g) => g.length > 1).map((g) => ({ what: plain(g.at(-1)!.description), last: g.at(-1)! })).sort((a, b) => b.last.date.localeCompare(a.last.date) || b.last.number.localeCompare(a.last.number)).slice(0, most);
 /** The kinds of journal entered in each of the three months before this one, and whether this month has its own yet. */
 export async function everyMonth(ctx: Ctx, p: Pick<Period, 'start_date' | 'end_date'>): Promise<(Regular & { here: boolean })[]> {
   return byKind(await live(ctx, addMonths(p.start_date, -3), p.end_date)).flatMap((g) => {

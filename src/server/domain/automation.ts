@@ -20,7 +20,7 @@ export async function sweep(ctx: Ctx): Promise<Sweep> {
     const r = { reminders: 0, escalations: 0, chased: 0, notices: 0, matched: 0 };
     const late = await c.db.q(
       `select t.*, u.name, u.email from tasks t join users u on u.id = t.assignee_id
-       where t.org_id = $1 and t.status = 'open' and t.kind in ('confirm_receipt','approve_requisition','approve_invoice') and (t.due_on < $2 or (t.priority = 'high' and t.created_on < $2)) for update of t`, [c.org.id, c.today]);
+       where t.org_id = $1 and t.status = 'open' and t.kind in ('confirm_receipt','approve_requisition','approve_invoice') and (t.due_on < $2 or (t.priority = 'high' and t.created_on < $2)) order by t.due_on, t.created_on, t.title, t.id for update of t`, [c.org.id, c.today]);
     for (const t of late) {
       // Someone who can't be emailed can't be reminded either, so after the same time it goes to somebody who can ask them.
       const not = noEmail(c, t.name, t.email);
@@ -54,7 +54,7 @@ const london = (at: Date, o: Intl.DateTimeFormatOptions): string => new Intl.Dat
 export async function rounds(d: Db, only: 'all' | 'due' = 'all'): Promise<{ done: number; failed: number; totals: Sweep }> {
   const totals: Sweep = { reminders: 0, escalations: 0, chased: 0, notices: 0, matched: 0, sent: 0 }, now = today();
   let done = 0, failed = 0;
-  for (const o of await d.q<Org & { swept_at: string | null }>('select * from organisations order by created_at')) {
+  for (const o of await d.q<Org & { swept_at: string | null }>('select * from organisations order by created_at, id')) {
     // Whoever changes the time first does the work, so two copies of NewBooks can't both do it.
     if (only === 'due' && !(await d.q("update organisations set swept_at = now() where id = $1 and (swept_at is null or (swept_at at time zone 'Europe/London')::date < $2::date) returning id", [o.id, now])).length) continue;
     try { const s = await sweep(systemCtx(d, o, now)); done++; for (const k of Object.keys(totals) as (keyof Sweep)[]) totals[k] += s[k]; } catch (e) {

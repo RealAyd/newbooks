@@ -24,14 +24,14 @@ export interface Quotes { id: string; rows: Quote[]; withVat: boolean; needed: n
 
 /** A company that has become a supplier since it gave its price. */
 const same = (s: string) => `regexp_replace(lower(${s}), '\\m(ltd|limited|plc|llp)\\M|[^a-z0-9]', '', 'g')`;
-const LINKED = `left join lateral (select s.id from suppliers s where q.supplier_id is null and s.org_id = q.org_id and s.active and ${same('s.name')} = ${same('q.company')} limit 1) k on true`;
+const LINKED = `left join lateral (select s.id from suppliers s where q.supplier_id is null and s.org_id = q.org_id and s.active and ${same('s.name')} = ${same('q.company')} order by s.name, s.id limit 1) k on true`;
 /** Whether the last email that asked them is one that didn't go. */
-const UNSENT = "coalesce((select m.status in ('draft','failed') from messages m where m.org_id = q.org_id and m.kind = 'quote_request' and m.entity_id = q.requisition_id and m.supplier_id = q.supplier_id order by m.created_at desc limit 1), false)";
+const UNSENT = "coalesce((select m.status in ('draft','failed') from messages m where m.org_id = q.org_id and m.kind = 'quote_request' and m.entity_id = q.requisition_id and m.supplier_id = q.supplier_id order by m.created_at desc, m.id limit 1), false)";
 /** The prices for each of these requests, set against the one that was asked for. */
 export async function quotesOf(ctx: Ctx, ids: string[]): Promise<Map<string, Quotes>> {
   const rs = await ctx.db.q('select r.id, r.date, r.supplier_id, r.quotes_needed, r.quotes_reason, s.name as supplier, u.name as by from requisitions r join suppliers s on s.id = r.supplier_id left join users u on u.id = r.quotes_reason_by where r.org_id = $1 and r.id = any($2::uuid[])', [ctx.org.id, ids]);
   const lines = await ctx.db.q('select requisition_id as r, qty, unit_price, tax_code from requisition_lines where org_id = $1 and requisition_id = any($2::uuid[])', [ctx.org.id, ids]);
-  const quotes = await ctx.db.q(`select q.*, coalesce(q.supplier_id, k.id) as supplier_id, d.filename, ${UNSENT} as unsent from quotes q ${LINKED} left join documents d on d.id = q.document_id where q.org_id = $1 and q.requisition_id = any($2::uuid[]) order by q.created_at, q.company`, [ctx.org.id, ids]);
+  const quotes = await ctx.db.q(`select q.*, coalesce(q.supplier_id, k.id) as supplier_id, d.filename, ${UNSENT} as unsent from quotes q ${LINKED} left join documents d on d.id = q.document_id where q.org_id = $1 and q.requisition_id = any($2::uuid[]) order by q.created_at, q.company, q.id`, [ctx.org.id, ids]);
   return new Map(rs.map((r) => {
     const withVat = !reclaims(ctx.org, r.date), mine = lines.filter((l) => l.r === r.id).map((l) => ({ net: lineTotal(l.qty, l.unit_price), code: l.tax_code })), asked = sum(mine, (l) => l.net + (withVat ? vatOn(l.net, l.code) : 0));
     const row = (q: any): Quote => { const price = q.net === null ? null : q.net + (withVat ? q.vat ?? 0 : 0); return { id: q.id, company: q.company, supplierId: q.supplier_id, chosen: false, price, more: price === null ? null : price - asked, says: null, state: price !== null ? 'priced' : q.declined ? 'declined' : q.received_on ? 'unread' : q.unsent ? 'unsent' : 'waiting', note: q.note, documentId: q.document_id, filename: q.filename, askedOn: q.asked_on, receivedOn: q.received_on }; };
@@ -221,5 +221,5 @@ export interface Suggested { id: string; name: string; before: boolean }
 /** Who else could be asked. Anyone who has billed for the same kind of thing in the last two years comes first. */
 export async function whoCouldQuote(ctx: Ctx, requisitionId: string): Promise<Suggested[]> {
   return ctx.db.q<Suggested>(`with used as (select distinct i.supplier_id from ap_invoice_lines l join ap_invoices i on i.id = l.invoice_id where l.org_id = $1 and l.account_id in (select account_id from requisition_lines where org_id = $1 and requisition_id = $2) and i.status in ('posted','paid') and i.invoice_date > $3)
-    select s.id, s.name, s.id in (select supplier_id from used) as before from suppliers s where s.org_id = $1 and s.active and s.email <> '' and s.id <> (select supplier_id from requisitions where org_id = $1 and id = $2) and not exists (select 1 from quotes q where q.requisition_id = $2 and q.supplier_id = s.id and (q.net is not null or (q.asked_on is not null and q.received_on is null and not ${UNSENT}))) order by 3 desc, s.name`, [ctx.org.id, requisitionId, addDays(ctx.today, -730)]);
+    select s.id, s.name, s.id in (select supplier_id from used) as before from suppliers s where s.org_id = $1 and s.active and s.email <> '' and s.id <> (select supplier_id from requisitions where org_id = $1 and id = $2) and not exists (select 1 from quotes q where q.requisition_id = $2 and q.supplier_id = s.id and (q.net is not null or (q.asked_on is not null and q.received_on is null and not ${UNSENT}))) order by 3 desc, s.name, s.id`, [ctx.org.id, requisitionId, addDays(ctx.today, -730)]);
 }

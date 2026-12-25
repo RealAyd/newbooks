@@ -41,10 +41,10 @@ export async function ask(ctx: Ctx, question: string, step: (what: string) => vo
   return { id: row.id, question: q, answer: trimmed(answer), engine, at: row.at };
 }
 /** The last few questions of this sitting, so that "and in October?" makes sense. */
-const recent = async (ctx: Ctx): Promise<Turn[]> => (await ctx.db.q<Turn>("select * from assistant_turns where org_id = $1 and user_id = $2 and at > now() - interval '2 hours' order by at desc limit 5", [ctx.org.id, ctx.userId])).reverse();
+const recent = async (ctx: Ctx): Promise<Turn[]> => (await ctx.db.q<Turn>("select * from assistant_turns where org_id = $1 and user_id = $2 and at > now() - interval '2 hours' order by at desc, id limit 5", [ctx.org.id, ctx.userId])).reverse();
 
 /** A person's own questions. Nobody else can see them. */
-export const turns = async (ctx: Ctx, limit = 12): Promise<Turn[]> => { need(ctx, 'assistant.use'); return ctx.db.q<Turn>('select * from assistant_turns where org_id = $1 and user_id = $2 order by at desc limit $3', [ctx.org.id, ctx.userId, limit]); };
+export const turns = async (ctx: Ctx, limit = 12): Promise<Turn[]> => { need(ctx, 'assistant.use'); return ctx.db.q<Turn>('select * from assistant_turns where org_id = $1 and user_id = $2 order by at desc, id limit $3', [ctx.org.id, ctx.userId, limit]); };
 
 /** Questions worth asking, for what this person does and what this organisation has switched on. */
 export function suggestions(ctx: Ctx): string[] {

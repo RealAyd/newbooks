@@ -14,7 +14,7 @@ export async function names(ctx: Ctx, kind: Kind): Promise<Named[]> {
   if (kind === 'fund' && !(allowed(ctx, 'education.view') && hasModule(ctx.org, 'education'))) return [];
   if (kind === 'customer' && !(allowed(ctx, 'ar.view') && hasModule(ctx.org, 'receivables'))) return [];
   const table = { supplier: 'suppliers', customer: 'customers', department: 'departments', bank: 'bank_accounts', fund: 'funds' }[kind], code = kind === 'bank' ? 'account_number' : 'code';
-  return ctx.db.q<Named>(`select id, ${code} as code, name from ${table} where org_id = $1 order by name`, [ctx.org.id]);
+  return ctx.db.q<Named>(`select id, ${code} as code, name from ${table} where org_id = $1 order by name, id`, [ctx.org.id]);
 }
 
 /** Words every name of that kind can share, which don't help to tell one from another. */

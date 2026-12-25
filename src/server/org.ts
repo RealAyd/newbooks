@@ -62,7 +62,7 @@ export async function signUp(db: Db, p: { name: string; email: string; password:
 // People -----------------------------------------------------------------------------------------
 
 export interface Member { user_id: string; name: string; email: string; role: Role; department_id: string | null; department: string | null; supplier_id: string | null; approval_limit: number; active: boolean }
-export const members = (ctx: Ctx): Promise<Member[]> => ctx.db.q<Member>('select m.*, u.name, u.email, d.name as department from memberships m join users u on u.id = m.user_id left join departments d on d.id = m.department_id where m.org_id = $1 order by u.name', [ctx.org.id]);
+export const members = (ctx: Ctx): Promise<Member[]> => ctx.db.q<Member>('select m.*, u.name, u.email, d.name as department from memberships m join users u on u.id = m.user_id left join departments d on d.id = m.department_id where m.org_id = $1 order by u.name, u.email', [ctx.org.id]);
 
 export interface MemberIn { name: string; email: string; role: Role; departmentId?: string | null; supplierId?: string | null; approvalLimit?: number; password?: string }
 /** Only a finance director can hand out more authority than their own, or touch the access of the people at the top. */
@@ -218,7 +218,7 @@ export async function saveBank(ctx: Ctx, id: string | null, b: { name: string; s
   });
 }
 export interface Department { id: string; code: string; name: string; manager_user_id: string | null; manager?: string | null }
-export const departments = (ctx: Ctx): Promise<Department[]> => ctx.db.q<Department>('select d.*, u.name as manager from departments d left join users u on u.id = d.manager_user_id where d.org_id = $1 order by d.name', [ctx.org.id]);
+export const departments = (ctx: Ctx): Promise<Department[]> => ctx.db.q<Department>('select d.*, u.name as manager from departments d left join users u on u.id = d.manager_user_id where d.org_id = $1 order by d.name, d.id', [ctx.org.id]);
 export async function saveDepartment(ctx: Ctx, d: { code: string; name: string; managerId?: string | null }, id?: string): Promise<string> {
   need(ctx, 'settings.manage');
   if (!d.code.trim() || !d.name.trim()) throw new UserError('Enter a code and a name.');

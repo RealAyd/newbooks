@@ -19,8 +19,8 @@ export default async function Message({ params }: { params: Promise<{ id: string
   const incoming = m.direction === 'in', party = m.supplier ?? m.customer;
   const [before, replies, invoices, tasks, files] = await Promise.all([
     m.in_reply_to ? c.db.q('select * from messages where org_id = $1 and id = $2', [c.org.id, m.in_reply_to]) : [],
-    c.db.q("select * from messages where org_id = $1 and in_reply_to = $2 and status <> 'discarded' order by created_at", [c.org.id, id]),
-    incoming ? c.db.q("select distinct i.id, i.supplier_ref, i.status from document_links a join document_links b on b.document_id = a.document_id and b.entity_type = 'ap_invoice' join ap_invoices i on i.id = b.entity_id where a.org_id = $1 and a.entity_type = 'message' and a.entity_id = $2", [c.org.id, id]) : [],
+    c.db.q("select * from messages where org_id = $1 and in_reply_to = $2 and status <> 'discarded' order by created_at, subject, id", [c.org.id, id]),
+    incoming ? c.db.q("select distinct i.id, i.supplier_ref, i.status from document_links a join document_links b on b.document_id = a.document_id and b.entity_type = 'ap_invoice' join ap_invoices i on i.id = b.entity_id where a.org_id = $1 and a.entity_type = 'message' and a.entity_id = $2 order by i.supplier_ref, i.id", [c.org.id, id]) : [],
     c.db.q("select id from tasks where org_id = $1 and entity_id = $2 and kind = 'read_message' and status = 'open'", [c.org.id, id]),
     c.db.q("select 1 from document_links where org_id = $1 and entity_type = 'message' and entity_id = $2 limit 1", [c.org.id, id])]);
   const still = !incoming && ['draft', 'failed'].includes(m.status), not = still ? noEmail(c, party ?? 'This person', m.to_addr) : null, about = recordLink(m.entity_type, m.entity_id), holder = m.supplier_id ? `/payables/suppliers/${m.supplier_id}` : m.customer_id && `/receivables/customers/${m.customer_id}`;

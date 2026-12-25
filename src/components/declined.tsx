@@ -8,7 +8,7 @@ import type { Earlier } from '@/server/domain/again';
 import { money } from '@/lib/money';
 import { full } from '@/lib/words';
 
-const mine = (c: Ctx, entity: string, id?: string) => c.db.q<{ id: string; title: string; detail: string }>("select entity_id as id, title, detail from tasks where org_id = $1 and kind = 'turned_down' and entity_type = $2 and assignee_id = $3 and status = 'open' and ($4::uuid is null or entity_id = $4) order by created_on desc, title", [c.org.id, entity, c.userId, id ?? null]);
+const mine = (c: Ctx, entity: string, id?: string) => c.db.q<{ id: string; title: string; detail: string }>("select entity_id as id, title, detail from tasks where org_id = $1 and kind = 'turned_down' and entity_type = $2 and assignee_id = $3 and status = 'open' and ($4::uuid is null or entity_id = $4) order by created_on desc, title, entity_id", [c.org.id, entity, c.userId, id ?? null]);
 export const LetGo = ({ id, quiet }: { id: string; quiet?: boolean }) => <Form act={letItGo} className="plain-form"><input type="hidden" name="id" value={id} /><Send kind={quiet ? 'link' : 'plain'}>Take it off my list</Send></Form>;
 
 /** On the record itself: who said no, why, and what can be done about it. */

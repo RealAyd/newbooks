@@ -78,15 +78,15 @@ input, select, textarea, button { font: inherit; color: inherit; }
 /* Slips: the parts of one transaction, laid out like the leaves of a multi-part form */
 .slips { display: flex; flex-wrap: wrap; row-gap: 16px; padding-left: 12px; }
 .slip { flex: 1 1 148px; max-width: 210px; min-width: 148px; margin-left: -12px; box-shadow: 0 0 0 1px rgba(22, 35, 58, .16), -3px 2px 5px rgba(22, 35, 58, .1); display: flex; }
-.slip > a, .slip > div { display: flex; flex-direction: column; gap: 6px; width: 100%; padding: 10px 24px 10px 15px; min-height: 142px; color: var(--ink); text-decoration: none; font-size: 13.5px; line-height: 1.38; }
+.slip > a, .slip > div { display: flex; flex-direction: column; gap: 6px; width: 100%; padding: 10px 21px 10px 15px; min-height: 142px; color: var(--ink); text-decoration: none; font-size: 13.5px; line-height: 1.38; }
 .slip > a:hover b { text-decoration: underline; }
 .slip-top { display: flex; flex-direction: column; border-bottom: 1px dotted rgba(22, 35, 58, .4); padding-bottom: 5px; font-size: 14.5px; }
 .slip-top .serial { font-size: 13px; }
 .slip-body { display: grid; gap: 1px; }
 .slip-body > span { overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .slip-who { color: var(--ink-2); }
-.slip-foot { margin-top: auto; display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-.slip:last-child > * { padding-right: 15px; }
+.slip-foot { margin-top: auto; display: flex; justify-content: space-between; gap: 1px 8px; flex-wrap: wrap; } .slip-foot > * + * { margin-left: auto; }
+.slip:last-child > *, .slip.here > *, .slip.is-held > *, .slip:has(+ .blank) > * { padding-right: 15px; }
 .slip.is-held { box-shadow: 0 0 0 2px #B97A00, -3px 2px 5px rgba(22, 35, 58, .12); }
 .slip.here { box-shadow: 0 0 0 2px var(--ink), -3px 3px 8px rgba(22, 35, 58, .2); }
 .slip.here + .slip, .slip.is-held + .slip { margin-left: 3px; }
