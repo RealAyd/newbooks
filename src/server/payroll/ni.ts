@@ -58,6 +58,7 @@ export const partYear = (y: TaxYear, weeks: number): Limits => (weeks >= 52 ? ye
 /** To the nearest penny by looking only at the next figure: five or less is dropped. */
 const near = (amount: number, rate: number, more = 0, moreRate = 0): number => { const t = (BigInt(amount) * BigInt(rate) + BigInt(more) * BigInt(moreRate)) / 1000n; return Number(t / 10n) + (t % 10n >= 6n ? 1 : 0); };
 export interface Nic { employee: number; employer: number; /** Earnings in the bands HMRC asks for. All nothing when the lower limit isn't reached. */ atLel: number; toPt: number; toUel: number }
+export interface NicPart { amount: number; rate: number; ni: number }
 export const NO_NIC: Nic = { employee: 0, employer: 0, atLel: 0, toPt: 0, toUel: 0 };
 export function nicOn(y: TaxYear, letter: Letter, earned: number, l: Limits): Nic {
   if (letter === 'X' || earned <= 0) return { ...NO_NIC };
@@ -67,4 +68,10 @@ export function nicOn(y: TaxYear, letter: Letter, earned: number, l: Limits): Ni
     employer: near(between(l.st, l.fust), s === 'none' ? full : 0, between(l.fust, l.uel), s === 'upper' ? 0 : full) + near(over, full),
     atLel: earned >= l.lel ? l.lel : 0, toPt: between(l.lel, l.pt), toUel: between(l.pt, l.uel),
   };
+}
+/** The same sums in their parts, to show how they were reached. `from` is where the employer starts to pay. */
+export function nicParts(y: TaxYear, letter: Letter, earned: number, l: Limits): { employee: NicPart[]; employer: NicPart[]; from: number } {
+  const between = (lo: number, hi: number) => Math.max(0, Math.min(earned, hi) - lo), over = Math.max(0, earned - l.uel), e = EMPLOYEE[letter], full = y.ni.employer, from = letter === 'X' ? Infinity : { none: l.st, zone: l.fust, upper: l.uel }[SPARED[letter]];
+  const part = (amount: number, rate: number): NicPart => ({ amount, rate, ni: near(amount, rate) });
+  return { employee: e ? [part(between(l.pt, l.uel), y.ni[e]), part(over, y.ni.upper)] : [part(0, 0), part(0, 0)], employer: letter === 'X' ? [part(0, 0), part(0, 0)] : [part(from < l.uel ? between(from, l.uel) : 0, full), part(over, full)], from };
 }

@@ -434,11 +434,11 @@ export async function paperwork(c: Ctx): Promise<void> {
 
 // Somebody's own ----------------------------------------------------------------------------------------------
 
-export interface Mine { name: string; number: string; slips: { id: string; pay_day: Day; what: string; gross: number; net: number; paid: boolean }[]; forms: Form[] }
+export interface Mine { name: string; number: string; slips: { id: string; pay_day: Day; /** The day it reached them, or is due to. */ paid_on: Day; what: string; gross: number; net: number; paid: boolean }[]; forms: Form[] }
 /** What the person who is signed in has been given. Nobody sees anything until the pay run has been approved. */
 export async function mine(ctx: Ctx): Promise<Mine | null> {
   const p = await maybe<EmployeeRow>(ctx, 'select * from employees where org_id = $1 and user_id = $2', [ctx.org.id, ctx.userId]);
   if (!p) return null;
   const rows = await ctx.db.q<{ id: string; run: Run; frequency: Frequency; gross: number; net: number }>(`select s.id, to_jsonb(r) as run, k.frequency, s.gross, s.net from payslips s join pay_runs r on r.id = s.run_id join pay_schedules k on k.id = r.schedule_id where s.org_id = $1 and s.employee_id = $2 and r.status in ${STANDS} order by r.pay_day desc, r.number desc`, [ctx.org.id, p.id]);
-  return { name: fullName(p), number: p.number, slips: rows.map((r) => ({ id: r.id, pay_day: r.run.pay_day, what: upper(runName(r.run, r)), gross: r.gross, net: r.net, paid: r.run.status === 'paid' })), forms: await formsOf(ctx, p.id) };
+  return { name: fullName(p), number: p.number, slips: rows.map((r) => ({ id: r.id, pay_day: r.run.pay_day, paid_on: r.run.paid_on ?? r.run.bank_day, what: upper(runName(r.run, r)), gross: r.gross, net: r.net, paid: r.run.status === 'paid' })), forms: await formsOf(ctx, p.id) };
 }

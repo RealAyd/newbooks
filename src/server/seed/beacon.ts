@@ -1,5 +1,5 @@
 import type { Db } from '../db/client';
-import { UserError } from '../context';
+import { MODULES, Module, UserError } from '../context';
 import { createOrganisation, departments, saveBank, saveDepartment, systemCtx } from '../org';
 import { addFile, commitMigration, createProject, rehearse, saveMapping } from '../domain/migration';
 import { decideJournal, periodFor, submitJournal } from '../domain/ledger';
@@ -37,7 +37,9 @@ export async function beacon(db: Db, today: Day, people: People): Promise<void> 
   const S0 = fyStart(fyOf(addMonths(today, -3), 9), 9), cut = addDays(S0, -1), book: Record<S, Sup> = structuredClone(SUPPLIERS);
   const months = (+today.slice(0, 4) - +S0.slice(0, 4)) * 12 + +today.slice(5, 7) - +S0.slice(5, 7);
   await db.q("select set_config('newbooks.now', $1, true)", [`${S0} 08:00:00+00`]);
-  const org = await createOrganisation(db, { name: 'Beacon Learning Trust', sector: 'academy', yearStartMonth: 9, vatNumber: 'GB 900 0200 20', companyNumber: '99023456', address: 'Beacon Hill\nEastmere EM5 2BT', email: 'finance@beacontrust.example', settings: { demo: true, hourlyCost: 2200 } }, S0);
+  const org = await createOrganisation(db, { name: 'Beacon Learning Trust', sector: 'academy', yearStartMonth: 9, vatNumber: 'GB 900 0200 20', companyNumber: '99023456', address: 'Beacon Hill\nEastmere EM5 2BT', email: 'finance@beacontrust.example', settings: { demo: true, hourlyCost: 2200 },
+    // Teachers' Pensions and local government pensions go by salary bands that NewBooks doesn't hold, so a payroll bureau pays the staff and the trust posts its journal.
+    modules: (Object.keys(MODULES) as Module[]).filter((m) => m !== 'payroll') }, S0);
   const s = new Story(db, org, S0, today, people), sys = systemCtx(db, org, S0);
   const gen = (await departments(sys))[0].id;
   await saveDepartment(sys, { code: 'CEN', name: 'Central services' }, gen);

@@ -171,7 +171,7 @@ textarea { min-height: 84px; resize: vertical; line-height: 1.45; }
 input.n { text-align: right; } .field > input.n { max-width: 200px; }
 input[type=checkbox], input[type=radio] { width: 17px; height: 17px; accent-color: var(--pen); margin: 3px 0 0; flex: none; }
 .tick { display: flex; gap: 9px; align-items: flex-start; }
-.tick small { display: block; }
+.tick small { display: block; } .tick[hidden] { display: none; } .who .field.search { max-width: 420px; } .who .buttons { align-items: center; margin-top: 8px; }
 .buttons { display: flex; gap: 9px; flex-wrap: wrap; align-items: center; }
 .buttons > .open { margin-top: 0; } .open.on { width: 100%; } .open-box { margin-top: 14px; padding: 16px 18px 18px; border: 1px solid var(--line-2); background: #FAFBFC; }
 .actions .open.on { flex-basis: 100%; }

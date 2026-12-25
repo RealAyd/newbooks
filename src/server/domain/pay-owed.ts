@@ -93,6 +93,16 @@ export async function payOwed(ctx: Ctx, o: { kind: Owes; whose?: string; amount:
     return { id: r.id, journalId: j.id };
   });
 }
+/** Several deductions sent on together, such as every child maintenance payment for a month. All of them are recorded, or none. */
+export async function payEach(ctx: Ctx, each: { whose: string; amount: number }[], o: { date: Day; bankAccountId?: string | null }): Promise<number> {
+  need(ctx, 'payroll.run');
+  if (!each.length) throw new UserError('Choose what was paid.');
+  await inTx(ctx, async (c) => { for (const x of each) await payOwed(c, { kind: 'pay_other', ...x, ...o }); });
+  return sum(each, (x) => x.amount);
+}
+/** Where HMRC and the Department for Work and Pensions are paid. docs/uk-rules.md says where these were read. */
+export const HMRC_BANK = { name: 'HMRC Cumbernauld', sort: '08 32 10', account: '12001039' };
+export const DWP_BANK = { sort: '60 70 80', account: '10025634' };
 /** Takes back a payment that was recorded by mistake, so it is owed again. */
 export async function undoOwed(ctx: Ctx, id: string, why: string): Promise<void> {
   need(ctx, 'payroll.run');

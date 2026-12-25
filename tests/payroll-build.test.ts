@@ -164,7 +164,22 @@ describe('what a person is asked to look at', () => {
     expect(said(p.see('2026-05-10'))).toBe('');
     expect(said(p.see('2026-05-10', [own('bonus', 100_000)]))).toContain('£1,000.00 more than last time: a line entered by hand.');
     p.is({ items: [{ id: 'i', kind: 'other', name: 'Car allowance', amount: 60_000, from: '2026-05-01', to: null, stopAt: null, accountId: null }] });
-    expect(said(p.see('2026-05-10'))).toContain('£600.00 more than last time');
+    expect(said(p.see('2026-05-10'))).toContain('£600.00 more than last time: Car allowance started.');
+    p.pay('2026-05-10'); p.is({ items: [{ ...p.p.items[0], to: '2026-05-31' }] });
+    expect(said(p.see('2026-06-10'))).toContain('£600.00 less than last time: Car allowance ended.');
+  });
+  it('says why pay went back to normal', () => {
+    const p = new Payroll(nobody); p.pay('2026-04-10'); p.pay('2026-05-10', [own('bonus', 100_000)]);
+    expect(said(p.see('2026-06-10'))).toBe('look: Pay before deductions is £3,000.00, £1,000.00 less than last time: last time included £1,000.00 entered by hand.');
+    p.pay('2026-06-10');
+    p.is({ absences: [{ id: 's', kind: 'unpaid', start: '2026-07-06', end: '2026-07-17', entitled: false, awe: null, fullPay: false, weeks: null, had: 0, linkedTo: null, settledTo: null, void: false }] });
+    p.pay('2026-07-10');
+    expect(said(p.see('2026-08-10'))).toContain('more than last time: they were away last time.');
+  });
+  it('waits for the hours before it compares pay with last time', () => {
+    const p = new Payroll({ ...nobody, pay: [{ ...nobody.pay[0], basis: 'hourly', amount: 1_600, hours: null }] });
+    p.pay('2026-04-10', [{ ...own('hours', 160_000), key: `pay:${nobody.pay[0].from}`, quantity: 100, rate: 1_600 }]);
+    expect(said(p.see('2026-05-10'))).toBe('stop: Enter the hours they worked. Enter 0 if there were none.');
   });
   it('compares bank details with the last payslip, so a change on the same day is still seen', () => {
     const p = new Payroll(nobody); p.pay('2026-04-10');

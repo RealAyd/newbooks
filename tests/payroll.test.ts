@@ -4,7 +4,7 @@ import { Different, addStaff, openTasks, passPay, soundBooks, startPayroll } fro
 import { NewPerson, addItem, addOrder, addPerson, choosePension, dropAbsence, people, person, recordAbsence, saveBefore, saveDetails, saveEmployer, savePayee, savePension, saveSchedule, setLeaving, setPay, useSchedule } from '@/server/domain/employees';
 import { schedules } from '@/server/domain/pay-records';
 import { sweep } from '@/server/domain/automation';
-import { approvePay, cancelPay, clearLine, prepareExtra, prepareRun, recordPaid, sendBack, submitPay, totals, typeHours, typeLine, undoPaid, wageList } from '@/server/domain/payroll';
+import { ahead, approvePay, bringHours, cancelPay, clearLine, hourly, prepareExtra, prepareRun, recordPaid, sendBack, submitPay, totals, typeHours, typeLine, undoPaid, wageList } from '@/server/domain/payroll';
 import type { Flag } from '@/server/payroll/build';
 import type { Day } from '@/lib/dates';
 
@@ -110,6 +110,62 @@ describe('a month of pay', () => {
     expect((await tasks('pay_people')).length).toBe(1);
     await recordPaid(w.as('accountant'), april, { date: '2026-04-28' });
     await sound();
+  });
+});
+
+describe('hours that vary', () => {
+  let anna: string, ben: string, dee: string, eli: string, fay: string, july: string;
+  const now = async (id: string) => (await hourly(w.as('accountant'), july)).find((h) => h.id === id)!, file = (csv: string, times?: number) => bringHours(w.as('accountant'), july, csv, times);
+  beforeAll(async () => {
+    w = await world({ today: '2026-07-20' });
+    await setUp('2026-07-28');
+    const byHour = (amount: number, hours: number | null) => ({ pay: { basis: 'hourly' as const, amount, hours, departmentId: w.dept('OPS') } });
+    anna = await add('Anna');
+    ben = await add('Ben', { ...byHour(1_350, null) });
+    dee = await add('Dee', { ...byHour(1_400, null) });
+    eli = await add('Eli', { ...byHour(1_500, 20) });
+    fay = await add('Fay', { ...byHour(1_300, null) });
+    await setPay(w.as('accountant'), fay, { from: '2026-07-13', basis: 'hourly', amount: 1_450, hours: null, departmentId: w.dept('OPS') });
+    july = await month('2026-07-20');
+  });
+  it('are unknown until somebody says, unless the contract does', async () => {
+    expect((await hourly(w.as('accountant'), july)).map((h) => [h.name, h.rate, h.hours, h.rates])).toEqual([['Ben Tester', 1_350, null, 1], ['Dee Tester', 1_400, null, 1], ['Eli Tester', 1_500, (await now(eli)).hours, 1], ['Fay Tester', 1_300, null, 2]]);
+    expect((await now(eli)).hours).toBeGreaterThan(80);
+    await expect(hourly(w.as('assistant'), july)).rejects.toThrow('doesn\'t allow this');
+  });
+  it('come from a file, by payroll number, with several rows for one person added up', async () => {
+    const number = async (id: string) => (await now(id)).number;
+    expect(await file(`Payroll no,Employee,Total hours,OT hours\n${await number(ben)},Ben,37.5,2\n${await number(ben)},Ben,37:30,\n`)).toEqual({ people: 1, salaried: [], split: [], missing: ['Dee Tester', 'Fay Tester'] });
+    expect(await now(ben)).toMatchObject({ hours: 75, overtime: 2, overtimeRate: 2_025 });
+    expect(await slip(july, ben)).toMatchObject({ gross: 75 * 1_350 + 2 * 2_025, hours: 77 });
+  });
+  it('come by name when there is no number, whichever way round it is written', async () => {
+    expect(await file('Name,Hours\n"Tester, Dee",10\nBEN TESTER,80\nAnna Tester,40\nFay Tester,12\n', 2)).toEqual({ people: 2, salaried: ['Anna Tester'], split: ['Fay Tester'], missing: [] });
+    // There was no overtime column, so what was there before stays.
+    expect(await now(ben)).toMatchObject({ hours: 80, overtime: 2 });
+    expect(await now(dee)).toMatchObject({ hours: 10, overtime: null });
+    expect((await now(fay)).hours).toBeNull();
+    await file('Name,Hours,Overtime\nBen Tester,80,0\nDee Tester,10,1\n', 2);
+    expect(await now(ben)).toMatchObject({ hours: 80, overtime: null });
+    expect(await now(dee)).toMatchObject({ overtime: 1, overtimeRate: 2_800 });
+  });
+  it('change nothing when any row can\'t be read', async () => {
+    const before = await hourly(w.as('accountant'), july);
+    await expect(file('Name,Hours\nBen Tester,5\nBen Nobody,6\nDee Tester,lots\n,4\n')).rejects.toThrow("Line 3: Ben Nobody isn't in this pay run. Line 4: Dee Tester needs a number of hours, such as 37.5 or 37:30. Line 5 doesn't say who it is for. Nothing has been changed.");
+    await expect(file('Name,Weekly total\nBen Tester,5\n')).rejects.toThrow('The file needs a column headed "Payroll number" or "Name", and one headed "Hours".');
+    await expect(file('Name,Hours\n')).rejects.toThrow('no rows');
+    await expect(file('Name,Hours\nAnna Tester,5\n')).rejects.toThrow('Nobody in that file is paid by the hour');
+    await expect(file('Name,Hours\nFay Tester,5\n')).rejects.toThrow('Fay Tester had more than one rate in this time.');
+    expect(await hourly(w.as('accountant'), july)).toEqual(before);
+  });
+  it('say which pay comes next, and when it will be worked out', async () => {
+    const [next] = await ahead(w.as('accountant'));
+    expect(next).toMatchObject({ name: 'August 2026', works: '2026-08-18', people: 5, known: true, draft: (await run(july)).number });
+    await setLeaving(w.as('accountant'), eli, '2026-07-31');
+    expect((await ahead(w.as('accountant')))[0]).toMatchObject({ name: 'August 2026', people: 4 });
+    // A draft that has been cancelled leaves its own month to be done.
+    await cancelPay(w.as('accountant'), july, '');
+    expect((await ahead(w.as('accountant')))[0]).toMatchObject({ name: 'July 2026', works: '2026-07-18', people: 5, draft: null });
   });
 });
 

@@ -6,13 +6,16 @@ import { onPaper, paperwork, sendSlips, takeBack } from './pay-papers';
 import { EmployeeRow, EmployerRow, STANDS, ScheduleRow, asEmployer, cameWithPay, decideAll, employer, fullName, load, payAccounts, schedules, theEmployer, yearFor } from './pay-records';
 import { Built, Flag, Person, Typed, build, firstPeriod, periodName } from '../payroll/build';
 import { Period, Schedule, nextPeriod, periodOn, taxMonth, taxPeriod, taxYear, taxYearName, workingDay } from '../payroll/calendar';
+import { STANDING } from '../payroll/deductions';
+import { Working, explain } from '../payroll/explain';
 import { LEAVE, Leave, isFamily } from '../payroll/leave';
 import { LINES, LineKind, STATUTORY } from '../payroll/slip';
 import { LAST } from '../payroll/years';
 import type { Scheme } from '../payroll/deductions';
 import { Day, addDays, addMonths, isDay, showDate } from '@/lib/dates';
-import { bp, lineTotal, money, mulDiv, sum } from '@/lib/money';
-import { linesOf, listed } from '@/lib/words';
+import { parseCsv } from '@/lib/csv';
+import { bp, lineTotal, money, mulDiv, parseHours, sum } from '@/lib/money';
+import { linesOf, listed, plain } from '@/lib/words';
 
 export interface Run {
   id: string; number: string; schedule_id: string; kind: 'regular' | 'extra'; starts_on: Day; ends_on: Day; pay_day: Day; bank_day: Day; tax_year: number; tax_month: number;
@@ -59,7 +62,7 @@ const figures = ({ p, b }: Worked['made'][number]) => ({
 });
 export interface Workings {
   tax: { due: number; free: number; taxable: number; bands: { amount: number; rate: number; tax: number }[]; cumulative: boolean; limited: boolean }; before: { taxable: number; tax: number }; number: number; limits: Built['slip']['limits'];
-  director: { weeks: number; way: string } | null; standing: string; scheme: Scheme | null; attachable: number; sortCode: string | null; account: string | null; accountName: string | null; refund: boolean; /** Who and where they were on the day, so a payslip never changes. */ who: { name: string; lines: string[]; nino: string | null }; /** What their pension was before they were put back in it. */ out: { from: Day | null; left: Day | null; refund: boolean; why: string | null } | null;
+  director: { weeks: number; way: string } | null; standing: string; scheme: Scheme | null; attachable: number; sortCode: string | null; account: string | null; accountName: string | null; refund: boolean; /** Who and where they were on the day, so a payslip never changes. */ who: { name: string; lines: string[]; nino: string | null }; /** How each deduction was worked out, for anybody who opens the payslip. */ steps: Working[]; /** What their pension was before they were put back in it. */ out: { from: Day | null; left: Day | null; refund: boolean; why: string | null } | null;
 }
 async function save(c: Ctx, r: Run, w: Worked): Promise<void> {
   const people = new Map((await c.db.q<{ id: string; by: string; key: string }>('select s.employee_id as id, l.by_hand as by, l.key from payslip_lines l join payslips s on s.id = l.payslip_id where l.org_id = $1 and s.run_id = $2 and l.by_hand is not null', [c.org.id, r.id])).map((x) => [`${x.id} ${x.key}`, x.by]));
@@ -69,6 +72,7 @@ async function save(c: Ctx, r: Run, w: Worked): Promise<void> {
   await insertAll(c, 'payslips', SLIP_COLS, slips.map(({ id, p, b }) => ({
     id, run_id: r.id, ...figures({ p, b }), flags: b.flags,
     workings: { tax: { due: b.slip.tax.due, free: b.slip.tax.free, taxable: b.slip.tax.taxable, bands: b.slip.tax.bands, cumulative: b.slip.tax.cumulative, limited: b.slip.tax.limited }, before: { taxable: b.in.before.taxable, tax: b.in.before.tax }, number: b.after ? 1 : taxPeriod(b.in.pays, b.in.frequency).told, limits: b.slip.limits, director: b.in.director ? { weeks: b.in.director.weeks, way: b.in.director.way } : null, standing: b.standing, scheme: b.in.scheme, attachable: b.slip.attachable, sortCode: p.row.sort_code, account: p.row.account_number, accountName: p.row.account_name, refund: !!b.in.refund, who: { name: p.name, lines: linesOf(p.row.address, p.row.postcode, p.row.country), nino: p.nino },
+      steps: explain(b.in, b.slip, { orders: new Map(p.orders.map((o) => [o.id, o])), noPension: p.pension === 'out' ? `They left the pension${p.pensionLeft ? ` on ${showDate(p.pensionLeft)}` : ''}.` : p.pension === 'none' ? 'They aren\'t assessed for the pension.' : b.after ? 'Nothing is due after they have left.' : `${STANDING[b.standing]}.` }),
       out: b.enrolled && p.pension === 'out' ? { from: p.pensionFrom, left: p.pensionLeft, refund: p.refund, why: p.row.pension_why } : null } satisfies Workings,
   })));
   await insertAll(c, 'payslip_lines', LINE_COLS, slips.flatMap(({ id, p, b }) => b.lines.map((l, i) => ({ id: randomUUID(), payslip_id: id, line_no: i + 1, key: l.key, kind: l.kind, name: l.name, amount: l.amount, quantity: l.quantity ?? null, rate: l.rate ?? null, item_id: l.itemId ?? null, absence_id: l.absenceId ?? null, account_id: l.accountId ?? null, by_hand: l.by ? people.get(`${p.id} ${l.key}`) : null, was: l.by ? l.was ?? null : null, note: l.by ? l.note ?? null : null }))));
@@ -112,7 +116,7 @@ export async function prepareRun(ctx: Ctx, scheduleId: string): Promise<{ id: st
     const before = await maybe<{ number: string }>(c, "select number from pay_runs where org_id = $1 and schedule_id = $2 and kind = 'regular' and status = 'draft' order by pay_day limit 1", [c.org.id, s.id]);
     if (before) throw new UserError(`${before.number} is still being checked. Finish that one first.`);
     if (p.start > addMonths(c.today, 2)) throw new UserError(`The next pay is for ${periodName(s, p)}, which is too far ahead.`);
-    if (!(await maybe(c, `select 1 from employees e where e.org_id = $1 and e.schedule_id = $2 and e.started_on <= $3 and ${HERE('$4::date', '$3::date')} limit 1`, [c.org.id, s.id, p.end, p.start]))) throw new UserError(`Nobody is paid ${s.name.toLowerCase()} for ${periodName(s, p)}.`);
+    if (!(await due(c, s, p))[0].n) throw new UserError(`Nobody is paid ${s.name.toLowerCase()} for ${periodName(s, p)}.`);
     const id = await addRun(c, s, p, 'regular');
     await refresh(c, id);
     const r = await getRun(c, id), n = await c.db.q<{ id: string }>('select id from payslips where run_id = $1', [id]);
@@ -220,6 +224,37 @@ export async function typeHours(ctx: Ctx, runId: string, rows: { employeeId: str
     await audit(c, 'pay_run', r.id, 'changed', `${r.number}: hours entered for ${n} ${n === 1 ? 'person' : 'people'}`);
     return n;
   });
+}
+
+export interface Hourly { id: string; slipId: string; number: string; name: string; rate: number; /** What stands now, or null when nobody has said yet. */ hours: number | null; overtime: number | null; overtimeRate: number | null; /** More than one rate in the same period, so each is entered on the payslip. */ rates: number }
+/** Everybody in a pay run who is paid by the hour. */
+export async function hourly(ctx: Ctx, runId: string): Promise<Hourly[]> {
+  need(ctx, 'payroll.view');
+  return (await ctx.db.q<any>(`select e.id, s.id as slip, e.number, e.first_names, e.last_name, min(l.rate) as rate, count(*) as rates, sum(l.quantity) as hours, bool_or(l.by_hand is null and exists (select 1 from employee_pay p where p.employee_id = e.id and p.hours is null and 'pay:' || p.from_date::text = l.key)) as unsaid, max(o.quantity) as overtime, max(o.rate) as over_rate
+    from payslips s join employees e on e.id = s.employee_id join payslip_lines l on l.payslip_id = s.id and l.kind = 'hours' and l.key like 'pay:%' left join payslip_lines o on o.payslip_id = s.id and o.key = 'own:overtime'
+    where s.org_id = $1 and s.run_id = $2 group by e.id, s.id order by lower(e.last_name), lower(e.first_names), e.number`, [ctx.org.id, runId])).map((x) => ({ id: x.id, slipId: x.slip, number: x.number, name: fullName(x), rate: x.rate, hours: x.unsaid ? null : x.hours, overtime: x.overtime, overtimeRate: x.over_rate, rates: x.rates }));
+}
+/** Hours from a file, such as a time clock or a rota makes. People are found by payroll number, or by name when there is none. Several rows for one person are added up. */
+export async function bringHours(ctx: Ctx, runId: string, csv: string, times = 1.5): Promise<{ people: number; /** Paid a salary, so their hours aren't needed. */ salaried: string[]; /** Paid at more than one rate in this time, so each has to be entered on the payslip. */ split: string[]; /** Paid by the hour and not in the file. */ missing: string[] }> {
+  need(ctx, 'payroll.run');
+  const rows = parseCsv(csv), head = Object.keys(rows[0] ?? {}), col = (...names: string[]) => head.find((h) => names.includes(h)), is = (s: string) => plain(s).toLowerCase().replace(/[^a-z]+/g, ' ').trim();
+  const at = { number: col('payroll_number', 'number', 'payroll_no', 'payroll_id', 'employee_number', 'employee_no', 'employee_id', 'staff_number', 'works_number'), name: col('name', 'employee', 'employee_name', 'full_name', 'staff_name'), hours: col('hours', 'hours_worked', 'total_hours', 'basic_hours', 'normal_hours', 'standard_hours'), over: col('overtime', 'overtime_hours', 'ot', 'ot_hours') };
+  if (!rows.length) throw new UserError('That file has no rows in it.');
+  if (!at.hours || (!at.number && !at.name)) throw new UserError('The file needs a column headed "Payroll number" or "Name", and one headed "Hours".');
+  const paid = await hourly(ctx, runId), all = await ctx.db.q<{ id: string; number: string; first_names: string; last_name: string }>('select e.id, e.number, e.first_names, e.last_name from payslips s join employees e on e.id = s.employee_id where s.org_id = $1 and s.run_id = $2 order by e.number', [ctx.org.id, runId]), sums = new Map<string, { hours: number; overtime: number }>(), wrong: string[] = [], salaried = new Set<string>(), split = new Set<string>();
+  for (const [i, r] of rows.entries()) {
+    const number = at.number ? r[at.number].toLowerCase() : '', name = at.name ? r[at.name] : '', found = all.filter((e) => (number ? e.number.toLowerCase() === number : is(fullName(e)) === is(name) || is(`${e.last_name} ${e.first_names}`) === is(name))), who = name || (at.number ? r[at.number] : ''), line = `Line ${i + 2}`;
+    const read = (v: string | undefined): number | null => (v ? parseHours(v) : 0), h = read(r[at.hours]), o = at.over ? read(r[at.over]) : 0;
+    if (found.length !== 1) wrong.push(who ? `${line}: ${found.length ? `more than one person here is called ${who}. Use payroll numbers` : `${who} isn't in this pay run`}.` : `${line} doesn't say who it is for.`);
+    else if (h === null || o === null) wrong.push(`${line}: ${who} needs a number of hours, such as 37.5 or 37:30.`);
+    else if (!paid.some((p) => p.id === found[0].id)) salaried.add(fullName(found[0]));
+    else if (paid.find((p) => p.id === found[0].id)!.rates > 1) split.add(fullName(found[0]));
+    else { const s = sums.get(found[0].id) ?? { hours: 0, overtime: 0 }; sums.set(found[0].id, { hours: s.hours + h, overtime: s.overtime + o }); }
+  }
+  if (wrong.length) throw new UserError(`${wrong.slice(0, 5).join(' ')}${wrong.length > 5 ? ` ${wrong.length - 5} more rows have something wrong.` : ''} Nothing has been changed.`);
+  if (!sums.size) throw new UserError(split.size ? `${listed([...split])} had more than one rate in this time. Enter the hours at each rate on the payslip.` : 'Nobody in that file is paid by the hour in this pay run.');
+  const n = await typeHours(ctx, runId, [...sums].map(([employeeId, s]) => ({ employeeId, hours: Math.round(s.hours * 1000) / 1000, overtime: at.over ? Math.round(s.overtime * 1000) / 1000 : undefined })), times);
+  return { people: n, salaried: [...salaried], split: [...split], missing: paid.filter((p) => !sums.has(p.id) && !split.has(p.name) && p.hours === null).map((p) => p.name) };
 }
 
 export interface Totals { people: number; gross: number; tax: number; ni_employee: number; ni_employer: number; pension_employee: number; pension_employer: number; loans: number; taken: number; deducted: number; class1a: number; net: number }
@@ -481,6 +516,20 @@ export async function undoPayment(c: Ctx, j: { id: string; date: Day }, why: str
   await c.db.q('update pay_payments set cancelled_on = $2, cancel_journal_id = $3, cancel_reason = $4 where org_id = $5 and journal_id = $1', [j.id, c.today, back.id, why, c.org.id]);
 }
 
+/** The day NewBooks works a pay out by itself: far enough ahead for the hours to go in and a second person to look. */
+const startsOn = (s: Schedule, p: Period): Day => addDays(p.bank, s.frequency === 'month' ? -10 : -4);
+const due = (c: Ctx, s: ScheduleRow, p: Period): Promise<{ n: number }[]> => c.db.q<{ n: number }>(`select count(*) as n from employees e where e.org_id = $1 and e.schedule_id = $2 and e.started_on <= $3 and ${HERE('$4::date', '$3::date')}`, [c.org.id, s.id, p.end, p.start]);
+export interface Ahead { schedule: ScheduleRow; period: Period; name: string; /** When NewBooks works it out by itself. */ works: Day; people: number; /** The rates for its tax year are held. */ known: boolean; /** A pay on the same days that is still being checked, which has to be finished first. */ draft: string | null }
+/** The next pay on each pay day in use that nobody has started yet. */
+export async function ahead(ctx: Ctx): Promise<Ahead[]> {
+  const e = await employer(ctx);
+  if (!e) return [];
+  return Promise.all((await schedules(ctx)).filter((s) => s.active).map(async (s): Promise<Ahead> => {
+    const p = await nextUnpaid(ctx, s, e), [[{ n }], d] = await Promise.all([due(ctx, s, p), maybe<{ number: string }>(ctx, "select number from pay_runs where org_id = $1 and schedule_id = $2 and kind = 'regular' and status = 'draft' order by pay_day limit 1", [ctx.org.id, s.id])]);
+    return { schedule: s, period: p, name: periodName(s, p), works: startsOn(s, p), people: n, known: taxYear(p.pays) <= LAST, draft: d?.number ?? null };
+  }));
+}
+
 /** The daily round: works out each pay in good time, and warns before the rates run out. */
 export async function preparePay(c: Ctx): Promise<number> {
   const e = await employer(c);
@@ -489,9 +538,8 @@ export async function preparePay(c: Ctx): Promise<number> {
   for (const s of (await schedules(c)).filter((x) => x.active)) {
     const p = await nextUnpaid(c, s, e);
     if (taxYear(p.pays) > LAST) { if (addMonths(c.today, 1) >= `${LAST}-04-06`) await raiseTask(c, { kind: 'pay_rates', title: `Get HMRC's rates for ${taxYearName(LAST + 1)}`, detail: `NewBooks can work out pay up to 5 April ${LAST}. Install the version that has the new year's rates before ${showDate(p.pays)}, or nobody can be paid.`, entity: 'pay_schedule', entityId: s.id, role: 'management_accountant', due: addDays(p.bank, -10), high: true }); continue; }
-    const early = s.frequency === 'month' ? 10 : 4;
-    if (addDays(p.bank, -early) > c.today || (await maybe(c, "select 1 from pay_runs where org_id = $1 and schedule_id = $2 and kind = 'regular' and status = 'draft'", [c.org.id, s.id]))) continue;
-    if (!(await maybe(c, `select 1 from employees e where e.org_id = $1 and e.schedule_id = $2 and e.started_on <= $3 and ${HERE('$4::date', '$3::date')} limit 1`, [c.org.id, s.id, p.end, p.start]))) continue;
+    if (startsOn(s, p) > c.today || (await maybe(c, "select 1 from pay_runs where org_id = $1 and schedule_id = $2 and kind = 'regular' and status = 'draft'", [c.org.id, s.id]))) continue;
+    if (!(await due(c, s, p))[0].n) continue;
     await prepareRun(c, s.id); n++;
   }
   return n;

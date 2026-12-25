@@ -18,6 +18,7 @@ import { closePeriod, postAccrual, suggestAccruals } from '../domain/close';
 import { finaliseVat, nextVatPeriod } from '../domain/tax';
 import { answerRequest, closeRequest, createRequest } from '../domain/auditing';
 import { Bill, BillLine as L, People, Sup, csv, nextRef, plus, pounds, Story, sup, supplierBill, supplierQuote } from './story';
+import { ratesKnown, staff } from './staff';
 import { paper } from '@/lib/pdf';
 import { addDays, addMonths, Day, daysBetween, showDate, showMonth, startOfMonth } from '@/lib/dates';
 import { bp, lineTotal, money, spread, sum } from '@/lib/money';
@@ -349,21 +350,23 @@ export async function calder(db: Db, today: Day, people: People): Promise<void> 
   });
   for (const [k, r, n, v] of OPEN_AR) pay(plus(addDays(old(n), CUSTOMERS[k].terms + CUSTOMERS[k].lag), 0 + 1), `${CUSTOMERS[k].bank} ${r}`, v * P);
 
-  // Payroll: drafted by one person and approved by another, then paid through the bank ----------------------
+  // Payroll runs here while HMRC's rates are known for every month. Otherwise it is a journal, drafted by one person and approved by another ----------------------
+  const own = ratesKnown(S0);
+  if (own) staff(s, { acc, dept, bank: current, line: pay });
   const GROSS: Record<string, number> = { PRJ: 24_600, DES: 13_900, OPS: 4_250, FIN: 9_900 };
   pay(day(0, 22), 'HMRC PAYE', -14_860_00); pay(day(0, 19), 'WORKPLACE PENSION', -3_790_00);
   for (let i = 0; i <= 8; i++) {
     const gross = Object.fromEntries(Object.entries(GROSS).map(([d, g]) => [d, (d === 'DES' && i >= 5 ? g + 2_900 : d === 'PRJ' && i === 7 ? g + 1_860 : g) * P]));
-    const total = sum(Object.values(gross), (g) => g), own = bp(total, 500), taxed = bp(total, 1_800), net = total - own - taxed;
+    const total = sum(Object.values(gross), (g) => g), mine = bp(total, 500), taxed = bp(total, 1_800), net = total - mine - taxed;
     const ni = Object.fromEntries(Object.entries(gross).map(([d, g]) => [d, bp(g, 1_160)])), pen = Object.fromEntries(Object.entries(gross).map(([d, g]) => [d, bp(g, 300)]));
     const er = sum(Object.values(ni), (g) => g), pn = sum(Object.values(pen), (g) => g);
-    s.on(day(i, 24), '10:30', async () => {
+    if (!own) s.on(day(i, 24), '10:30', async () => {
       const j = await submitJournal(s.as('tom'), { date: s.day, description: `Payroll for ${showMonth(s.day)}`, lines: [
         ...Object.entries(gross).map(([d, v]) => ({ accountId: acc['6000'], departmentId: dept[d], debit: v })), ...Object.entries(ni).map(([d, v]) => ({ accountId: acc['6010'], departmentId: dept[d], debit: v })), ...Object.entries(pen).map(([d, v]) => ({ accountId: acc['6020'], departmentId: dept[d], debit: v })),
-        { accountId: acc['2230'], credit: net }, { accountId: acc['2210'], credit: taxed + er }, { accountId: acc['2220'], credit: own + pn }] });
+        { accountId: acc['2230'], credit: net }, { accountId: acc['2210'], credit: taxed + er }, { accountId: acc['2220'], credit: mine + pn }] });
       s.on(plus(s.day, 1), '09:40', () => decideJournal(s.as('grace'), j.id, true));
     });
-    pay(day(i, 27), 'SALARIES BACS', -net); pay(day(i + 1, 22), 'HMRC PAYE', -(taxed + er)); pay(day(i + 1, 19), 'WORKPLACE PENSION', -(own + pn));
+    if (!own) { pay(day(i, 27), 'SALARIES BACS', -net); pay(day(i + 1, 22), 'HMRC PAYE', -(taxed + er)); pay(day(i + 1, 19), 'WORKPLACE PENSION', -(mine + pn)); }
     // Direct debits, card spending and interest. The first of each is coded by a person and the rest follow the rule.
     pay(day(i, 5), 'TARNWICK DISTRICT COUNCIL RATES', -1_480_00); pay(day(i, 15), 'LOAN 55120 REPAYMENT', -1_000_00); pay(day(i, 15), 'LOAN 55120 INTEREST', -(187_50 - i * 4_69)); pay(day(i, 28), 'MONTHLY ACCOUNT CHARGE', -38_50);
     pay(day(i, 13), 'RAIL TICKETS CARD 4471', -[214_60, 186_20, 341_80, 228_40, 297_10, 263_90, 402_30, 517_70, 244_40][i]); pay(day(i, 20), 'FUEL CARD 0093', -[142_18, 156_40, 161_75, 138_92, 170_06, 149_33, 163_87, 211_54, 158_21][i]);

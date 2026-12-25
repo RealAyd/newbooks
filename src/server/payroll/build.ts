@@ -8,6 +8,7 @@ import { readCode } from './paye';
 import type { Plan } from './years';
 import { Day, addDays, addMonths, daysBetween, showDate, showMonth, showDay, weekday } from '@/lib/dates';
 import { lineTotal, money, mulDiv, qtyText, sum } from '@/lib/money';
+import { listed } from '@/lib/words';
 
 /** Turns what is known about somebody into the lines of one payslip, and says what a person should look at. No database here. */
 export interface PayRow { from: Day; basis: 'salary' | 'hourly'; amount: number; /** A week. None for somebody whose hours vary. */ hours: number | null; works: number[]; departmentId: string | null; fundId: string | null; /** Who entered it. */ by?: string | null }
@@ -202,7 +203,8 @@ export function build(p: Person, r: RunIn, e: Employer, typed: Typed[]): Built {
 
   // What a person should look at before this is approved.
   const last = p.past.filter((x) => x.regular).at(-1);
-  for (const l of lines) if (l.kind === 'hours' && l.key.startsWith('pay:') && !l.by && rows.find((x) => `pay:${x.from}` === l.key)?.hours === null) flag('stop', 'Enter the hours they worked. Enter 0 if there were none.');
+  const unsaid = lines.some((l) => l.kind === 'hours' && l.key.startsWith('pay:') && !l.by && rows.find((x) => `pay:${x.from}` === l.key)?.hours === null);
+  if (unsaid) flag('stop', 'Enter the hours they worked. Enter 0 if there were none.');
   if (slip.net < 0) flag('stop', `Deductions are ${money(-slip.net)} more than their pay.`);
   if (!p.payee) flag('look', 'No bank details, so they can\'t be paid with everybody else.');
   else if (last && last.payee !== p.payee) flag('look', `Bank details were ${last.payee ? 'changed' : 'added'} on ${showDate(p.bankOn)}${p.bankBy ? ` by ${p.bankBy}` : ''}. Check with them in person or on a number you already hold.`);
@@ -213,8 +215,10 @@ export function build(p: Person, r: RunIn, e: Employer, typed: Typed[]): Built {
   const going = (after || final) && regular && !p.died ? familyUntil(p, per.end) : null;
   if (going) flag('note', `Their ${going.pay} goes on until ${showDate(going.until)}, unless they start work for somebody else first.`);
   if (last && regular) {
-    const more = slip.gross - last.gross, why = [rows.some((x) => x.from > last.end && x.from <= per.end) && 'their rate of pay changed', lines.some((l) => l.key.startsWith('back:')) && 'an earlier period was put right', lines.some((l) => l.absenceId) && 'time away', lines.some((l) => l.kind === 'hours') && 'different hours', lines.some((l) => l.by && l.kind !== 'hours') && 'a line entered by hand', (final || last.start < p.started) && 'part of a period'].filter(Boolean);
-    if (Math.abs(more) > 5_000 && Math.abs(more) * 10 > last.gross) flag('look', `Pay before deductions is ${money(slip.gross)}, ${money(Math.abs(more))} ${more > 0 ? 'more' : 'less'} than last time${why.length ? `: ${why.join(', ')}` : ', and nothing on their record says why'}.`);
+    const more = slip.gross - last.gross, extra = sum(last.lines, (l) => (l.byHand && l.kind !== 'hours' && LINES[l.kind].cash ? l.amount : 0));
+    const began = lines.filter((l) => l.itemId && !last.lines.some((x) => x.itemId === l.itemId)).map((l) => l.name), ended = p.items.filter((i) => last.lines.some((x) => x.itemId === i.id) && !lines.some((l) => l.itemId === i.id)).map((i) => i.name), why = [rows.some((x) => x.from > last.end && x.from <= per.end) && 'their rate of pay changed', lines.some((l) => l.key.startsWith('back:')) && 'an earlier period was put right', lines.some((l) => l.absenceId) && 'time away', lines.some((l) => l.kind === 'hours') && 'different hours', lines.some((l) => l.by && l.kind !== 'hours') && 'a line entered by hand', (final || last.start < p.started) && 'part of a period',
+      began.length && `${listed(began)} started`, ended.length && `${listed(ended)} ended`, last.lines.some((l) => l.absenceId) && !lines.some((l) => l.absenceId) && 'they were away last time', extra && `last time included ${money(extra)} entered by hand`].filter(Boolean);
+    if (!unsaid && Math.abs(more) > 5_000 && Math.abs(more) * 10 > last.gross) flag('look', `Pay before deductions is ${money(slip.gross)}, ${money(Math.abs(more))} ${more > 0 ? 'more' : 'less'} than last time${why.length ? `: ${why.join(', ')}` : ', and nothing on their record says why'}.`);
     for (const [i, x] of rows.entries()) if (i && x.from > last.start && x.from <= per.end && !p.past.some((q) => q.regular && q.lines.some((l) => l.key === `pay:${x.from}`)) && (x.amount !== rows[i - 1].amount || x.basis !== rows[i - 1].basis)) flag('look', `Pay changed on ${showDate(x.from)} from ${money(rows[i - 1].amount)} ${PER[rows[i - 1].basis]} to ${money(x.amount)} ${PER[x.basis]}${x.by ? `, entered by ${x.by}` : ''}.`);
     if (last.letter !== letter) flag('look', `Their National Insurance letter is now ${letter}: ${LETTERS[letter].charAt(0).toLowerCase()}${LETTERS[letter].slice(1)}.`);
     if (last.code !== code && !after) flag('note', `Their tax code changed from ${last.code} to ${code}.`);

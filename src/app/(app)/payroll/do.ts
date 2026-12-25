@@ -2,11 +2,11 @@
 import { Fields, act, inWords, send, type Said } from '@/server/act';
 import { UserError } from '@/server/context';
 import * as staff from '@/server/domain/employees';
-import { type Owes, payOwed, undoOwed } from '@/server/domain/pay-owed';
+import { type Owes, payEach, payOwed, undoOwed } from '@/server/domain/pay-owed';
 import { dropP45, gaveForms, gaveSsp1, makeP45, makeP60s, sendPension, toldPension } from '@/server/domain/pay-papers';
 import { type Imported, importPeople } from '@/server/domain/pay-import';
 import { employer } from '@/server/domain/pay-records';
-import { approvePay, cancelPay, clearLine, prepareExtra, prepareRun, recordPaid, returnPay, sendBack, submitPay, typeHours, typeLine, undoPaid } from '@/server/domain/payroll';
+import { approvePay, bringHours, cancelPay, clearLine, prepareExtra, prepareRun, recordPaid, returnPay, sendBack, submitPay, typeHours, typeLine, undoPaid } from '@/server/domain/payroll';
 import type { OrderKind, PensionOn, Relief } from '@/server/payroll/deductions';
 import type { Frequency } from '@/server/payroll/calendar';
 import { LEAVE, type Leave } from '@/server/payroll/leave';
@@ -17,6 +17,7 @@ import { isId, me } from '@/server/session';
 import { textOf } from '@/lib/csv';
 import { showDate } from '@/lib/dates';
 import { money, parseHours } from '@/lib/money';
+import { listed } from '@/lib/words';
 
 const hours = (v: Fields, k: string, label: string): number | null => { const t = v.text(k); if (!t) return null; const n = parseHours(t); if (n === null) throw new UserError(`${label} needs a number of hours, such as 37.5 or 37:30.`); return n; };
 const percent = (v: Fields, k: string, label: string): number => { const n = Number(v.text(k).replace(/[%\s]/g, '')); if (!v.text(k) || !Number.isFinite(n)) throw new UserError(`${label} needs a percentage, such as 5.`); return n; };
@@ -183,10 +184,19 @@ export async function line(f: FormData): Promise<Said> {
 }
 export async function hoursForm(f: FormData): Promise<Said> {
   return act(f, async (c, v) => {
-    const rows = v.all('person').filter(isId).filter((p) => v.text(`hours_${p}`) !== '').map((p) => ({ employeeId: p, hours: hours(v, `hours_${p}`, 'Hours')!, overtime: hours(v, `over_${p}`, 'Overtime') ?? 0 }));
-    if (!rows.length) throw new UserError('Enter somebody\'s hours. Enter 0 for anybody who didn\'t work.');
+    const all = v.all('person').filter(isId).filter((p) => v.text(`hours_${p}`) !== ''), rows = all.map((p) => ({ employeeId: p, hours: hours(v, `hours_${p}`, 'Hours')!, overtime: hours(v, `over_${p}`, 'Overtime') ?? 0, was: v.text(`was_${p}`) })).filter((r) => r.was !== `${r.hours} ${r.overtime} ${v.text('times')}`);
+    if (!all.length) throw new UserError('Enter somebody\'s hours. Enter 0 for anybody who didn\'t work.');
+    if (!rows.length) return 'Nothing has been changed.';
     const n = await typeHours(c, v.id('run'), rows, Number(v.text('times')) || 1.5);
     return `Hours saved for ${count(n, 'person', 'people')}, and their pay worked out again.`;
+  });
+}
+export async function hoursFile(f: FormData): Promise<Said> {
+  return act(f, async (c, v) => {
+    const [file] = await v.files('file');
+    if (!file) throw new UserError('Choose a file.');
+    const r = await bringHours(c, v.id('run'), textOf(file.bytes), Number(v.text('times')) || 1.5), names = (xs: string[]) => (xs.length > 5 ? `${xs.slice(0, 5).join(', ')} and ${xs.length - 5} more` : listed(xs));
+    return [`Hours read for ${count(r.people, 'person', 'people')}, and their pay worked out again.`, r.missing.length && `${names(r.missing)} ${r.missing.length === 1 ? 'isn\'t' : 'aren\'t'} in the file, so their hours still have to be entered.`, r.split.length && `${names(r.split)} had more than one rate in this time, so enter those hours on the payslip.`, r.salaried.length && `${names(r.salaried)} ${r.salaried.length === 1 ? 'is' : 'are'} paid a salary, so those hours weren't used.`].filter(Boolean).join(' ');
   });
 }
 export async function submit(f: FormData): Promise<Said> { return act(f, async (c, v) => { await submitPay(c, v.id()); return 'Sent for approval.'; }); }
@@ -215,5 +225,9 @@ export async function cameBack(f: FormData): Promise<Said> {
 
 export async function sentOn(f: FormData): Promise<Said> {
   return act(f, async (c, v) => { const amount = v.money('amount', 'What was paid'); await payOwed(c, { kind: v.text('kind') as Owes, whose: v.text('whose') || undefined, amount, date: v.day('date', 'The day it was paid'), bankAccountId: v.idOrNone('bank'), reference: v.maybe('reference') }); return `${money(amount)} recorded as paid.`; });
+}
+/** Each one ticked is recorded as paid in full. */
+export async function sentAll(f: FormData): Promise<Said> {
+  return act(f, async (c, v) => { const each = v.all('pick').map((n) => ({ whose: v.text(`whose_${n}`), amount: Number(v.text(`amount_${n}`)) })).filter((x) => x.whose && Number.isSafeInteger(x.amount)), paid = await payEach(c, each, { date: v.day('date', 'The day they were paid'), bankAccountId: v.idOrNone('bank') }); return `${count(each.length, 'payment')} recorded, ${money(paid)} in all.`; });
 }
 export async function notSent(f: FormData): Promise<Said> { return act(f, async (c, v) => { await undoOwed(c, v.id(), v.text('why')); return 'It is owed again.'; }); }
