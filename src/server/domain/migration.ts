@@ -7,6 +7,7 @@ import { controlChecks } from './close';
 import { store } from './documents';
 import { addDays, Day, isDay, parseDate, showDate } from '@/lib/dates';
 import { parseCsv } from '@/lib/csv';
+import { xlsx } from '@/lib/xlsx';
 import { lineTotal, money, parseMoney, qtyText, sum } from '@/lib/money';
 
 /**
@@ -44,11 +45,36 @@ export async function createProject(ctx: Ctx, p: { name: string; source: string;
 const project = (ctx: Ctx, id: string, lock = false) => one<Project>(ctx, `select * from migrations_in where org_id = $1 and id = $2${lock ? ' for update' : ''}`, [ctx.org.id, id]);
 const ALIAS: Record<string, string> = { account_code: 'code', nominal_code: 'code', nominal: 'code', account_name: 'name', invoice_number: 'reference', invoice_no: 'reference', ref: 'reference', invoice_date: 'date', due: 'due_date', outstanding: 'amount', balance_due: 'amount', order_number: 'order', po_number: 'order', order_no: 'order', qty_ordered: 'ordered', qty_received: 'received', qty_invoiced: 'invoiced', price: 'unit_price', start_date: 'start', end_date: 'end', accumulated_depreciation: 'depreciation', purchase_date: 'acquired', supplier_name: 'supplier', customer_name: 'customer', notice: 'notice_days', vat_no: 'vat_number', payment_terms: 'terms_days' };
 
+const rowsOf = (csv: string): Row[] => parseCsv(csv).map((r) => { const out: Row = {}; for (const [k, v] of Object.entries(r)) { const to = ALIAS[k] ?? k; if (!(to in out) || !out[to]) out[to] = v; } return out; });
+const has = (kind: FileKind, cols: Row): boolean => FILES[kind].need.every((n) => n in cols) && (kind !== 'trial_balance' || 'balance' in cols || ('debit' in cols && 'credit' in cols));
+const OWED = '(unpaid|open|outstanding|aged|invoices?|items?)', HINTS: [RegExp, FileKind][] = [
+  [/\btrial|\btb\b|\bnominal/i, 'trial_balance'], [/histor|transactions?\b|archive|\bpast\b/i, 'history'], [/unclear|unpresent|not cleared|reconcil/i, 'uncleared'], [/\bassets?\b/i, 'assets'], [/contract|agreement/i, 'contracts'], [/\borders?\b/i, 'open_orders'],
+  [new RegExp(`${OWED}.*(supplier|creditor|payable|purchase)|(supplier|creditor|payable|purchase).*${OWED}|\\b${OWED} ap\\b`, 'i'), 'open_ap'], [new RegExp(`${OWED}.*(customer|debtor|receivable|sales)|(customer|debtor|receivable|sales).*${OWED}|\\b${OWED} ar\\b`, 'i'), 'open_ar'],
+  [/supplier|creditor|vendor/i, 'suppliers'], [/customer|debtor|client/i, 'customers'],
+];
+/** Works out what a file holds from its columns, and from its name where two kinds look alike. Null means a person has to say. */
+export function recognise(filename: string, csv: string): FileKind | null {
+  const cols = rowsOf(csv.split(/\r?\n/).slice(0, 40).join('\n'))[0];
+  if (!cols) return null;
+  const name = filename.replace(/\.[^.]*$/, '').replace(/[^A-Za-z0-9]+/g, ' '), fits = (Object.keys(FILES) as FileKind[]).filter((k) => has(k, cols)), hint = HINTS.find(([re, k]) => fits.includes(k) && re.test(name));
+  if (hint) return hint[1];
+  if (fits.includes('trial_balance') && 'debit' in cols) return 'trial_balance';
+  // Only the columns are left to go on. The more of them a kind needs, the surer the match.
+  const most = Math.max(...fits.map((k) => FILES[k].need.length)), best = fits.filter((k) => FILES[k].need.length === most);
+  if (best.length === 1 && most > 2) return best[0];
+  const owed = best.find((k) => k === 'open_ap' || k === 'open_ar');
+  if (owed) return owed;
+  if (best.includes('history')) return 'party' in cols || 'description' in cols ? 'history' : null;
+  return best.includes('suppliers') && ('sort_code' in cols || 'account_number' in cols) ? 'suppliers' : null;
+}
+/** Every column a file can have, for an empty copy to fill in. */
+export const headings = (kind: FileKind): string[] => (kind === 'trial_balance' ? ['code', 'name', 'debit', 'credit'] : FILES[kind].use.replace(/\([^)]*\)/g, '').split(',').map((x) => x.trim()));
+
 export async function addFile(ctx: Ctx, id: string, kind: FileKind, filename: string, csv: string): Promise<number> {
   need(ctx, 'migration.run');
   const def = FILES[kind];
   if (!def) throw new UserError('Choose what the file contains.');
-  const rows = parseCsv(csv).map((r) => { const out: Row = {}; for (const [k, v] of Object.entries(r)) { const to = ALIAS[k] ?? k; if (!(to in out) || !out[to]) out[to] = v; } return out; });
+  const rows = rowsOf(csv);
   if (!rows.length) throw new UserError(`${filename} has no rows in it.`);
   if (rows.length > 200_000) throw new UserError('Split files with more than 200,000 rows.');
   const missing = def.need.filter((n) => !(n in rows[0]));
@@ -64,7 +90,8 @@ export async function addFile(ctx: Ctx, id: string, kind: FileKind, filename: st
   });
   return rows.length;
 }
-export async function files(ctx: Ctx, id: string): Promise<Partial<Record<FileKind, { filename: string; rows: Row[] }>>> {
+type Files = Partial<Record<FileKind, { filename: string; rows: Row[] }>>;
+export async function files(ctx: Ctx, id: string): Promise<Files> {
   return Object.fromEntries((await ctx.db.q('select kind, filename, rows from migration_files where org_id = $1 and migration_id = $2', [ctx.org.id, id])).map((f) => [f.kind, { filename: f.filename, rows: f.rows }]));
 }
 
@@ -146,8 +173,8 @@ const key = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
 const list = (xs: string[]) => [...new Set(xs)];
 
 /** Every reason the move would not be right, found before anything is loaded. */
-export async function inspect(ctx: Ctx, m: Project): Promise<{ data: Data; checks: MigrationCheck[] }> {
-  const d = read(await files(ctx, m.id), m.cutover);
+export async function inspect(ctx: Ctx, m: Project, from?: Files): Promise<{ data: Data; checks: MigrationCheck[] }> {
+  const d = read(from ?? await files(ctx, m.id), m.cutover);
   const out: MigrationCheck[] = [];
   const say = (k: string, title: string, bad: string[], good: string, state: 'fail' | 'note' = 'fail') => out.push({ key: k, title, state: bad.length ? state : 'pass', detail: bad.length ? `${bad.length} to look at.` : good, rows: bad.slice(0, 50) });
   say('read', 'Every row can be read', d.bad, 'All dates, amounts and names were read.');
@@ -283,7 +310,7 @@ async function load(ctx: Ctx, m: Project, d: Data): Promise<MigrationReport['loa
   ].filter((x) => x.count);
 }
 
-const fingerprint = async (ctx: Ctx, m: Project) => createHash('sha256').update(JSON.stringify([m.cutover, m.mapping, (await files(ctx, m.id))])).digest('hex');
+const fingerprint = async (ctx: Ctx, m: Project, from?: Files) => createHash('sha256').update(JSON.stringify([m.cutover, m.mapping, from ?? (await files(ctx, m.id))])).digest('hex');
 class Undo extends Error {}
 /**
  * The rehearsal is the real thing. It loads everything, compares the resulting ledger with the old one,
@@ -291,7 +318,8 @@ class Undo extends Error {}
  */
 async function run(ctx: Ctx, m: Project, keep: boolean): Promise<MigrationReport> {
   const { data, checks } = await inspect(ctx, m);
-  const report: MigrationReport = { at: new Date().toISOString(), passed: false, fingerprint: await fingerprint(ctx, m), checks, compared: [], loaded: [] };
+  const [{ at }] = await ctx.db.q<{ at: string }>('select nb_now() as at');
+  const report: MigrationReport = { at: new Date(at).toISOString(), passed: false, fingerprint: await fingerprint(ctx, m), checks, compared: [], loaded: [] };
   if (checks.some((c) => c.state === 'fail')) return report;
   const work = async (c: Ctx) => {
     report.loaded = await load(c, m, data);
@@ -325,7 +353,7 @@ export async function rehearse(ctx: Ctx, id: string): Promise<MigrationReport> {
     if (m.status === 'committed') throw new UserError('This move is finished.');
     const r = await run(c, m, false);
     await c.db.q('update migrations_in set last_report = $2, status = $3, rehearsals = rehearsals + 1 where id = $1', [id, JSON.stringify(r), r.passed ? 'rehearsed' : 'preparing']);
-    await audit(c, 'migration', id, 'rehearsed', `Rehearsal ${m.rehearsals + 1} ${r.passed ? 'passed. Nothing was kept.' : `found ${r.checks.filter((k) => k.state === 'fail').length} problems. Nothing was kept.`}`);
+    await audit(c, 'migration', id, 'rehearsed', `Rehearsal ${m.rehearsals + 1} ${r.passed ? 'passed. Nothing was kept.' : `found ${((n) => (n === 1 ? 'one problem' : `${n} problems`))(r.checks.filter((k) => k.state === 'fail').length)}. Nothing was kept.`}`);
     return r;
   });
 }
@@ -371,6 +399,28 @@ export async function searchArchive(ctx: Ctx, text: string, limit = 200) {
 export const projects = (ctx: Ctx): Promise<Project[]> => ctx.db.q<Project>('select * from migrations_in where org_id = $1 order by cutover desc', [ctx.org.id]);
 export const getProject = (ctx: Ctx, id: string): Promise<Project> => project(ctx, id);
 export const migrationMaybe = (ctx: Ctx) => maybe<Project>(ctx, "select * from migrations_in where org_id = $1 and status = 'committed' limit 1", [ctx.org.id]);
+
+export interface MoveState { move: Project; files: Partial<Record<FileKind, { filename: string; rows: number }>>; accounts: { code: string; name: string; balance: number; to: string }[]; checks: MigrationCheck[]; /** The last rehearsal still describes these files and this mapping. */ current: boolean; /** Opening balances only go into empty books. */ taken: boolean }
+/** Where a move has got to. The checks are run again each time, so they always describe the files as they are now. */
+export async function moveState(ctx: Ctx, id: string): Promise<MoveState> {
+  need(ctx, 'migration.run');
+  const m = await project(ctx, id), f = await files(ctx, id), counts = Object.fromEntries(Object.entries(f).map(([k, v]) => [k, { filename: v!.filename, rows: v!.rows.length }]));
+  if (m.status === 'committed') return { move: m, files: counts, accounts: [], checks: m.last_report?.checks ?? [], current: true, taken: false };
+  const { data, checks } = await inspect(ctx, m, f), current = !!m.last_report && m.last_report.fingerprint === (await fingerprint(ctx, m, f)), [{ n }] = await ctx.db.q<{ n: number }>('select count(*) as n from journals where org_id = $1', [ctx.org.id]);
+  return { move: m, files: counts, accounts: data.tb.map((t) => ({ ...t, to: m.mapping[t.code] ?? '' })), checks: current ? m.last_report!.checks : checks, current, taken: n > 0 };
+}
+/** The last rehearsal as a workbook to keep, or to show whoever has to agree the move. */
+export async function rehearsalBook(ctx: Ctx, id: string): Promise<{ name: string; data: Buffer }> {
+  need(ctx, 'migration.run');
+  const m = await project(ctx, id), r = m.last_report;
+  if (!r) throw new UserError('Rehearse the move first, so there is a result to download.');
+  const about = [ctx.org.name, `Balances at ${showDate(m.cutover)} from ${m.source_system}`, `${m.status === 'committed' ? 'Loaded' : `Rehearsal ${m.rehearsals}`} on ${showDate(r.at.slice(0, 10))}. ${r.passed ? 'Every check passed.' : 'Some checks did not pass.'}`];
+  return { name: `Move from ${m.source_system} ${m.cutover}.xlsx`.replace(/[^\w .-]+/g, ' '), data: xlsx([
+    { name: 'Checks', title: 'Checks', about, cols: [{ label: 'Check', width: 44 }, { label: 'Result', width: 14 }, { label: 'Detail', width: 90 }], rows: r.checks.flatMap((c) => [{ cells: [c.title, { pass: 'Passed', fail: 'Put right', note: 'Note' }[c.state], c.detail], bold: c.state === 'fail' }, ...(c.state === 'pass' ? [] : c.rows ?? []).map((x) => ({ cells: ['', '', x] }))]) },
+    ...(r.compared.length ? [{ name: 'Accounts compared', title: 'Every account, before and after', about, cols: [{ label: 'Code', width: 10 }, { label: 'Account', width: 44 }, { label: m.source_system, kind: 'money' as const, width: 18 }, { label: 'NewBooks', kind: 'money' as const, width: 18 }, { label: 'Difference', kind: 'money' as const, width: 18 }], rows: r.compared.map((x) => ({ cells: [x.code, x.name, x.source, x.result, x.result - x.source] })) }] : []),
+    ...(r.loaded.length ? [{ name: 'What was loaded', title: m.status === 'committed' ? 'What was loaded' : 'What would be loaded', about, cols: [{ label: 'Records', width: 34 }, { label: 'How many', kind: 'number' as const, width: 14 }, { label: 'Worth', kind: 'money' as const, width: 18 }], rows: r.loaded.map((x) => ({ cells: [x.what, x.count, x.value] })) }] : []),
+  ]) };
+}
 
 /** A second organisation holding the same verified balances, to try NewBooks with real figures before moving. */
 export async function trialCopy(ctx: Ctx, id: string): Promise<string> {

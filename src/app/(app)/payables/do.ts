@@ -1,4 +1,5 @@
 'use server';
+import type { Taken } from '@/components/drop';
 import { act, Fields, inWords, linesFrom, type Said } from '@/server/act';
 import { UserError } from '@/server/context';
 import type { InvoiceIn } from '@/server/domain/payables';
@@ -8,11 +9,9 @@ import { isId, me } from '@/server/session';
 import { money } from '@/lib/money';
 
 const landed = (r: { number: string; status: string }) => `${r.number} entered. ${r.status === 'posted' ? 'It matched its order and is ready to pay.' : r.status === 'on_hold' ? 'It is on hold until it matches its order.' : r.status === 'approval' ? 'It has gone to be approved, because there is no order.' : ''}`.trim();
-export interface Read { name: string; documentId: string | null; invoiceId: string | null; said: string }
-/** Reads a few files at a time, so progress shows and one bad file never loses the others. */
-export async function readFiles(f: FormData): Promise<{ error?: string; read?: Read[] }> {
+export async function readFiles(f: FormData): Promise<{ error?: string; read?: Taken[] }> {
   const c = await me();
-  try { return { read: await upload(c, await new Fields(f).files()) }; } catch (e) { return { error: inWords(e) }; }
+  try { return { read: (await upload(c, await new Fields(f).files())).map((r) => ({ name: r.name, said: r.said, tone: r.invoiceId ? 'good' : r.documentId ? 'hold' : 'bad', href: r.invoiceId ? `/payables/${r.invoiceId}` : r.documentId && `/documents/${r.documentId}` })) }; } catch (e) { return { error: inWords(e) }; }
 }
 const typed = (v: Fields): Omit<InvoiceIn, 'documentId' | 'source'> => ({
   kind: v.text('kind') === 'credit_note' ? 'credit_note' : 'invoice', supplierId: v.id('supplier', 'a supplier'), supplierRef: v.text('ref'), invoiceDate: v.day('date', 'The invoice date'), dueDate: v.dayOr('due'),

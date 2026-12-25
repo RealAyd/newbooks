@@ -18,6 +18,7 @@ export function Form({ act, children, className, keep, sure, label }: { act: Act
     start(async () => {
       let r: Said | undefined;
       try { r = await act(data); } catch (x) { if (String((x as { digest?: string })?.digest ?? '').startsWith('NEXT_')) throw x; r = { error: 'NewBooks couldn\'t be reached, so nothing was saved. Check your connection and try again.' }; }
+      if (r?.leave) { window.location.assign(r.leave); return new Promise<void>(() => undefined); }
       if (r?.error) setError(r.error);
       else if (r) { if (r.done) tell(r.done); if (!keep) form.reset(); form.dispatchEvent(new Event('sent', { bubbles: true })); }
     });

@@ -31,7 +31,7 @@ export default async function Shell({ children }: { children: ReactNode }) {
   const nav: NavGroup[] = c.role === 'supplier' ? [{ name: '', links: [{ href: '/portal', label: 'Your invoices' }, { href: '/portal/orders', label: 'Your orders' }] }] : groups(c, n.work, n.drafts);
   return <div className="shell">
     <a className="skip" href="#main">Skip to the page</a>
-    <Side groups={nav} orgs={orgs} org={{ id: c.org.id, name: c.org.name }} name={c.userName} role={ROLES[c.role]} />
+    <Side groups={nav} orgs={orgs} org={{ id: c.org.id, name: c.org.name }} name={c.userName} role={ROLES[c.role]} note={c.org.settings.trial ? 'Trial copy. No email leaves it.' : c.org.settings.demo ? 'Invented records. No email leaves it.' : undefined} />
     <main id="main" className="sheet" tabIndex={-1}>{children}</main>
     <Notices first={said ? decodeURIComponent(said) : undefined} />
   </div>;

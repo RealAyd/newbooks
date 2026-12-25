@@ -4,13 +4,14 @@ import { UserError } from '@/server/context';
 import { codeLine, forgetRule, importStatement, matchTo, readStatement, receiveLine, unmatch } from '@/server/domain/banking';
 import { undoPayment } from '@/server/domain/payables';
 import { undoReceipt } from '@/server/domain/receivables';
+import { textOf } from '@/lib/csv';
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 export async function bring(f: FormData): Promise<Said> {
   return act(f, async (c, v) => {
     const bank = v.id('bank', 'the bank account'), [file] = await v.files('file');
     if (!file) throw new UserError('Choose the statement file from your bank.');
-    const r = await importStatement(c, bank, readStatement(new TextDecoder().decode(file.bytes)));
+    const r = await importStatement(c, bank, readStatement(textOf(file.bytes)));
     const left = r.added - r.matched;
     return { go: `/banking?account=${bank}`, said: r.added ? `${plural(r.added, 'line')} added and ${r.matched} matched.${left ? ` ${plural(left, 'line needs', 'lines need')} explaining.` : ''}${r.skipped ? ` ${r.skipped} were already here.` : ''}` : 'Every line in that file was already here.' };
   });

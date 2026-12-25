@@ -49,5 +49,5 @@ export function Chart({ chart, height = 240 }: { chart: ChartData; height?: numb
 /** One bar for each cause, with its name and amount written beside it, so nothing depends on hovering. */
 function Bars({ chart }: { chart: ChartData }) {
   const v = chart.series[0].values, most = Math.max(...v.map(Math.abs), 1), both = !!chart.signed && v.some((x) => x < 0) && v.some((x) => x > 0), fill = (x: number) => (chart.signed && x < 0 ? HUES[1] : HUES[0]), size = (x: number) => `${(Math.abs(x) / most) * (both ? 50 : 100)}%`;
-  return <ul className={both ? 'bars both' : 'bars'}>{chart.labels.map((l, i) => <li key={i}><span className="bar-name">{l}</span><span className="bar-track"><i className={v[i] < 0 && both ? 'back' : undefined} style={{ width: size(v[i]), background: fill(v[i]) }} /></span><b>{pounds(chart.signed ? v[i] : Math.abs(v[i]))}</b></li>)}</ul>;
+  return <ul className={both ? 'bars both' : 'bars'}>{chart.labels.map((l, i) => <li key={i}><span className="bar-name">{l}</span><span className="bar-track"><i className={v[i] < 0 && both ? 'minus' : undefined} style={{ width: size(v[i]), background: fill(v[i]) }} /></span><b>{pounds(chart.signed ? v[i] : Math.abs(v[i]))}</b></li>)}</ul>;
 }

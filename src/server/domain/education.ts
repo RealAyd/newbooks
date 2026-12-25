@@ -1,7 +1,7 @@
 import { Ctx, UserError, asSystem, inTx, need } from '../context';
 import { audit, finishTasks, maybe, nextNumber, one, raiseTask } from '../core';
 import { post } from './ledger';
-import { addDays, Day } from '@/lib/dates';
+import { addDays, Day, fyLabel, fyOf } from '@/lib/dates';
 import { money, sum } from '@/lib/money';
 
 /**
@@ -10,6 +10,9 @@ import { money, sum } from '@/lib/money';
  * never automatic. Anything above it has to come from the discretionary fund or the institution's own money.
  */
 export const VULNERABLE_CAP = 120_000;
+
+/** Academic years run from September, and are written 2026/27. */
+export const academicYear = (d: Day): string => fyLabel(fyOf(d, 9), 9);
 
 export interface FundPosition { id: string; code: string; name: string; restricted: boolean; purpose: string | null; opening: number; income: number; spent: number; balance: number }
 export const fundPositions = async (ctx: Ctx, from: Day, to: Day): Promise<FundPosition[]> =>

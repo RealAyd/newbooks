@@ -1,3 +1,8 @@
+/** Text from a file as the other system wrote it. Many accounting exports aren't UTF-8, and a pound sign would be lost. */
+export function textOf(bytes: Uint8Array): string {
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder('utf-16le').decode(bytes);
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { return new TextDecoder('windows-1252').decode(bytes); }
+}
 /** RFC 4180 parsing: quoted fields, escaped quotes, embedded newlines, BOM. */
 export function parseCsv(text: string): Record<string, string>[] {
   const rows = parseRows(text.replace(/^\uFEFF/, ''));

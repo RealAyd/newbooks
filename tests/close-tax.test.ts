@@ -4,7 +4,7 @@ import { activity, decideJournal, periodFor, reverseManual, submitJournal, trial
 import { showMonth } from '@/lib/dates';
 import { closeChecks, closePeriod, postAccrual, reopenPeriod, suggestAccruals } from '@/server/domain/close';
 import { addAsset, chargeFor, disposeAsset, runDepreciation } from '@/server/domain/assets';
-import { ctEstimate, ctOn, finaliseVat, provideTax, saveCtInputs, vatReturn, wdaRate } from '@/server/domain/tax';
+import { ctEstimate, ctOn, declared, finaliseVat, pastReturns, provideTax, saveCtInputs, vatReturn, wdaRate } from '@/server/domain/tax';
 import { captureInvoice, decideInvoice } from '@/server/domain/payables';
 import { createSale } from '@/server/domain/receivables';
 import { saveContract } from '@/server/domain/contracts';
@@ -115,6 +115,10 @@ describe('month end, assets and VAT', () => {
     await captureInvoice(w.as('assistant'), { supplierId: w.supplier.clean, supplierRef: 'BW-09X', invoiceDate: '2026-09-29', departmentId: w.dept('OPS'), lines: [{ description: 'Cleaning', qty: 1, unitPrice: 80_000, taxCode: 'S', accountId: w.acc('7040') }] });
     w.at('2027-01-05');
     expect(await vatReturn(w.as('manager'), '2026-10-01', '2026-12-31')).toMatchObject({ box1: 0, box4: 16_000, difference: 0 });
+    // The finished return still shows what was on it, and only that.
+    const [p, ...rest] = await pastReturns(w.as('manager')), on = await declared(w.as('manager'), p), add = (t: string) => on.filter((d) => d.type === t).reduce((a, d) => a + d.vat, 0);
+    expect(rest).toEqual([]); expect([p.start_date, p.end_date, p.by, p.boxes.box5]).toEqual(['2026-07-01', '2026-09-30', 'manager', 136_000]);
+    expect([add('sale'), add('purchase')]).toEqual([p.boxes.box1, p.boxes.box4]); expect(on.some((d) => d.number.includes('BW-09X'))).toBe(false);
     const tb = await trialBalance(w.as('manager'), '2026-12-31'); expect(tb.find((x) => x.code === '2202')!.balance).toBe(-136_000); await ok();
   });
   it('reopens in reverse order, with a reason on record', async () => {

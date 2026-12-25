@@ -22,7 +22,7 @@ export async function signOut(): Promise<Said> {
   const t = await token();
   if (t) await endSession(await db(), t);
   (await cookies()).delete(COOKIE);
-  redirect('/login');
+  return { leave: '/login' };
 }
 export async function setUp(f: FormData): Promise<Said> {
   const v = new Fields(f), here = await signedIn();
@@ -31,12 +31,12 @@ export async function setUp(f: FormData): Promise<Said> {
     const r = await signUp(d, here ? { userId: here.userId! } : { name: v.text('name'), email: v.text('email'), password: String(f.get('password') ?? '') }, org);
     if (here) await switchOrg(d, (await token())!, r.userId, r.orgId); else await keepToken(await startSession(d, r.userId, r.orgId));
   } catch (e) { return { error: inWords(e) }; }
-  redirect('/');
+  return { leave: '/' };
 }
 export async function changeOrg(f: FormData): Promise<Said> {
   const v = new Fields(f), c = await me();
   try { await switchOrg(c.db, (await token())!, c.userId!, v.id('org', 'an organisation')); } catch (e) { return { error: inWords(e) }; }
-  redirect(inside(v.text('next') || '/'));
+  return { leave: inside(v.text('next') || '/') };
 }
 export async function runNow(f: FormData): Promise<Said> {
   return act(f, async (ctx) => {

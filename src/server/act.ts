@@ -7,7 +7,7 @@ import { Day, isDay, parseDate } from '@/lib/dates';
 import { Pence, parseMoney } from '@/lib/money';
 
 /** What a form hears back. An error keeps the person's typing in place. */
-export interface Said { error?: string; done?: string }
+export interface Said { error?: string; done?: string; /** Loads this address afresh. Used when the person or organisation changes, so nothing kept from before is shown. */ leave?: string }
 /** A sentence to confirm with, or somewhere to go next. */
 type Outcome = string | void | { go: string; said?: string };
 

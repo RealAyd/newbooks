@@ -173,11 +173,13 @@ export async function discardDraft(ctx: Ctx, id: string): Promise<void> {
   });
 }
 
+/** Organisations whose email never leaves NewBooks. */
+export const keepsMail = (org: Ctx['org']): boolean => !!(org.settings.demo || org.settings.trial);
 type Transport = { sendMail(m: { from: string; to: string; subject: string; text: string; attachments?: { filename: string; content: Buffer }[] }): Promise<unknown> };
 /** Sends whatever is queued. Without SMTP settings nothing is sent and messages stay queued. */
 export async function deliver(ctx: Ctx, only?: string[], transport?: Transport): Promise<number> {
-  // The demonstration's people are invented, so its messages are only ever marked as sent, even with a mail server connected.
-  const pretend: Transport | null = ctx.org.settings.demo ? { sendMail: async () => undefined } : null;
+  // Messages from the demonstration, or from a trial copy that holds real customers' addresses, are only ever marked as sent, even with a mail server connected.
+  const pretend: Transport | null = keepsMail(ctx.org) ? { sendMail: async () => undefined } : null;
   if (!transport && !pretend && !mailReady()) return 0;
   const t = pretend ?? transport ?? ((await import('nodemailer')).default.createTransport(process.env.SMTP_URL!) as unknown as Transport);
   // Claimed one at a time under a lock, so two runs at once can't send the same message twice.

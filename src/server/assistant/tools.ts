@@ -76,10 +76,11 @@ export async function invoices(ctx: Ctx, a: { about: string; from?: string; to?:
 }
 
 /** Any record or document that mentions something. */
+const newest = (hits: { title: string; date: string | null }[]): string => { const h = hits.find((x) => x.date); return h ? ` The newest is ${h.title}, dated ${showDate(h.date!)}.` : ''; };
 export async function look(ctx: Ctx, a: { text: string }): Promise<Found> {
   const words = [...tokens(a.text)].join(' '), hits = await search(ctx, words || a.text, 40);
   return {
-    title: `Records that mention "${a.text.trim()}"`, covers: `As it stands on ${showDate(ctx.today)}`, said: hits.length ? `${hits.length}${hits.length === 40 ? ' or more' : ''} record${hits.length === 1 ? ' mentions' : 's mention'} "${a.text.trim()}". The newest is ${hits[0].title}, dated ${showDate(hits[0].date)}.` : `Nothing in the records mentions "${a.text.trim()}".`,
+    title: `Records that mention "${a.text.trim()}"`, covers: `As it stands on ${showDate(ctx.today)}`, said: hits.length ? `${hits.length}${hits.length === 40 ? ' or more' : ''} record${hits.length === 1 ? ' mentions' : 's mention'} "${a.text.trim()}".${newest(hits)}` : `Nothing in the records mentions "${a.text.trim()}".`,
     result: { cols: [col('type', 'Type'), col('title', 'Record'), col('detail', 'Detail'), col('date', 'Date', 'date'), col('amount', 'Amount', 'money')], rows: hits.map((h) => ({ cells: { type: h.type, title: h.title, detail: h.detail, date: h.date, amount: h.amount }, href: h.href })) },
     more: { label: 'Open the search', href: `/documents?q=${encodeURIComponent(a.text.trim())}` }, basis: ['Searches suppliers, customers, invoices, orders, payments, contracts, journals and the words inside stored documents.'],
   };

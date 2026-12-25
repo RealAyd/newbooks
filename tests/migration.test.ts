@@ -1,7 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { World, freshDb, invariants, world } from './world';
 import { createOrganisation, ctxFor, addMember, systemCtx } from '@/server/org';
-import { addFile, attachEvidence, commitMigration, createProject, getProject, rehearse, saveMapping, searchArchive, trialCopy } from '@/server/domain/migration';
+import { addFile, attachEvidence, commitMigration, createProject, getProject, headings, moveState, recognise, rehearsalBook, rehearse, saveMapping, searchArchive, trialCopy } from '@/server/domain/migration';
+import { deliver, keepsMail } from '@/server/domain/mail';
+import { sendMessage } from '@/server/core';
+import { unzip } from './unzip';
 import { trialBalance } from '@/server/domain/ledger';
 import { captureInvoice } from '@/server/domain/payables';
 import { recordReceipt as receiveGoods } from '@/server/domain/purchasing';
@@ -53,6 +56,13 @@ describe('moving from another system', () => {
   afterAll(() => db.close());
   const counts = async () => (await db.q('select (select count(*) from journals where org_id = $1) as j, (select count(*) from suppliers where org_id = $1) as s, (select count(*) from ap_invoices where org_id = $1) as i, (select count(*) from archive_lines where org_id = $1) as a', [c.org.id]))[0];
 
+  it('recognises each file, by its columns when its name says nothing', () => {
+    for (const [kind, csv] of FILES) expect([kind, recognise(`${kind.replace('open_ap', 'unpaid supplier invoices').replace('open_ar', 'unpaid customer invoices')}.csv`, csv)]).toEqual([kind, kind]);
+    const by = (kind: string) => recognise('export (3).csv', FILES.find(([k]) => k === kind)![1]);
+    expect(['trial_balance', 'open_ap', 'open_orders', 'assets', 'contracts', 'suppliers'].map(by)).toEqual(['trial_balance', 'open_ap', 'open_orders', 'assets', 'contracts', 'suppliers']);
+    expect(recognise('notes.csv', 'Colour,Size\nRed,4')).toBeNull(); expect(recognise('empty.csv', '')).toBeNull();
+    for (const [kind] of FILES) expect(recognise(`${kind.replaceAll('_', ' ')}.csv`, `${headings(kind).join(',')}\n${headings(kind).map(() => '1').join(',')}`), kind).not.toBeNull();
+  });
   it('says exactly which column is missing', async () => {
     await expect(addFile(c, id, 'open_ap', 'ap.csv', 'Supplier,Date\nx,01/01/2026')).rejects.toThrow(/column called reference, amount/);
   });
@@ -75,17 +85,28 @@ describe('moving from another system', () => {
     expect(r.compared.every((x) => x.source === x.result)).toBe(true); expect(r.compared).toHaveLength(11);
     expect(r.checks.find((k) => k.key === 'profit')!.detail).toContain('a profit of £3,500.00 and net assets of £24,600.00');
     expect(await counts()).toEqual(before); expect(before).toEqual({ j: 0, s: 0, i: 0, a: 0 });
+    expect(r.at.slice(0, 4)).toMatch(/^\d{4}$/);
+    const s = await moveState(c, id); expect([s.current, s.taken, s.accounts.length, s.files.open_ap]).toEqual([true, false, 11, { filename: 'open_ap.csv', rows: 3 }]);
+    const book = await rehearsalBook(c, id), sheets = [...unzip(book.data).get('xl/workbook.xml')!.toString('utf8').matchAll(/<sheet name="([^"]+)"/g)].map((m) => m[1]);
+    expect(book.name).toBe('Move from LedgerPro 2026-09-30.xlsx'); expect(sheets).toEqual(['Checks', 'Accounts compared', 'What was loaded']);
   });
   it('rejects a trial balance that is a penny out', async () => {
     await addFile(c, id, 'trial_balance', 'tb.csv', TB.replace('18,500.00', '18,500.01'));
     const r = await rehearse(c, id);
     expect(r.checks.find((k) => k.key === 'tb')).toMatchObject({ state: 'fail', detail: 'Debits and credits differ by £0.01.' });
+    // Putting the file right leaves the old result behind, so the screen has to say it no longer counts.
+    await addFile(c, id, 'trial_balance', 'tb.csv', TB); expect((await moveState(c, id)).current).toBe(false);
     await addFile(c, id, 'trial_balance', 'tb.csv', TB); await rehearse(c, id);
   });
   it('lets a trial copy be explored without touching the real organisation', async () => {
     const t = (await ctxFor(db, await trialCopy(c, id), c.userId!, c.today))!;
     expect(t.org.name).toBe('Mover Ltd trial'); expect((await trialBalance(t, '2026-09-30')).find((a) => a.code === '1200')!.balance).toBe(2_540_000);
     expect((await counts()).j).toBe(0);
+    // It holds real customers' addresses, so nothing may leave it even when the server can send.
+    expect([keepsMail(t.org), keepsMail(c.org)]).toEqual([true, false]);
+    const out: string[] = [], transport = { sendMail: async (m: { to: string }) => { out.push(m.to); } }, mail = { kind: 'chase', to: 'pay@harbour.example', subject: 'Overdue', body: 'Please pay', status: 'queued' as const };
+    await sendMessage(t, mail); await deliver(t, undefined, transport as never); expect(out).toEqual([]);
+    await sendMessage(c, mail); await deliver(c, undefined, transport as never); expect(out).toEqual(['pay@harbour.example']);
   });
   it('commits only what was rehearsed, once', async () => {
     await saveMapping(c, id, { '4000': '4010' });

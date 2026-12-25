@@ -1,6 +1,8 @@
 import { Ctx, UserError, asSystem, inTx, need } from '../context';
 import { audit, automated, finishTasks, nextNumber, one, raiseTask } from '../core';
-import { trail, Trail } from './trail';
+import { docsFor } from './documents';
+import { yearOf } from './ledger';
+import { eventsFor, trail, Trail } from './trail';
 import { addDays, Day, isDay, showDate } from '@/lib/dates';
 import { money } from '@/lib/money';
 import { zip } from '@/lib/zip';
@@ -18,6 +20,7 @@ export async function findRecord(ctx: Ctx, ref: string): Promise<{ type: string;
     `select * from (select 'ap_invoice' as type, i.id, s.name || ' ' || i.supplier_ref as label from ap_invoices i join suppliers s on s.id = i.supplier_id where i.org_id = $1 and i.status <> 'rejected' and (${norm('i.supplier_ref')} or ${norm('i.number')})
       union all select 'po', id, number from purchase_orders where org_id = $1 and ${norm('number')} union all select 'requisition', id, number from requisitions where org_id = $1 and ${norm('number')}
       union all select 'payment', id, number from payments where org_id = $1 and ${norm('number')} union all select 'ar_invoice', id, number from ar_invoices where org_id = $1 and ${norm('number')}
+      union all select 'grn', id, number from grns where org_id = $1 and ${norm('number')} union all select 'receipt', id, number from receipts where org_id = $1 and ${norm('number')}
       union all select 'journal', id, number from journals where org_id = $1 and ${norm('number')}) x limit 1`, [ctx.org.id, r]);
   return hit ?? null;
 }
@@ -79,11 +82,21 @@ export interface Sample { population: Population; from: Day; to: Day; method: 'l
 
 /** mulberry32. The seed is shown with the sample, so the same selection can be drawn again by anyone. */
 function random(seed: number) { let a = seed >>> 0; return () => { a = (a + 0x6d2b79f5) >>> 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
-export async function sample(ctx: Ctx, s: { population: Population; from: Day; to: Day; method: 'largest' | 'random'; size: number; seed: number }): Promise<Sample> {
+export interface SampleChoice { population: Population; from: Day; to: Day; method: 'largest' | 'random'; size: number; seed: number }
+/** Reads a choice from a web address. Whatever is missing gets a sensible answer, so the first view already shows a sample. */
+export function sampleChoice(ctx: Ctx, q: Record<string, string | undefined>): SampleChoice {
+  const whole = (v: string | undefined, none: number) => (v?.trim() ? Number(v) : none);
+  return {
+    population: q.of && q.of in POPULATIONS ? (q.of as Population) : 'purchases', method: q.by === 'random' ? 'random' : 'largest',
+    from: q.from?.trim() || yearOf(ctx, ctx.today).start, to: q.to?.trim() || ctx.today, size: whole(q.size, 10), seed: whole(q.seed, Number(ctx.today.replaceAll('-', ''))),
+  };
+}
+export async function sample(ctx: Ctx, s: SampleChoice): Promise<Sample> {
   need(ctx, 'audit.view');
   if (!(s.population in POPULATIONS)) throw new UserError('Choose what to sample.');
   if (!isDay(s.from) || !isDay(s.to) || s.to < s.from) throw new UserError('Choose a valid date range.');
   if (!Number.isInteger(s.size) || s.size < 1 || s.size > 100) throw new UserError('Choose between 1 and 100 items.');
+  if (!Number.isInteger(s.seed) || s.seed < 0) throw new UserError('The starting number needs to be a whole number.');
   const sql = {
     purchases: "select i.id, 'ap_invoice' as type, i.supplier_ref as number, s.name as party, i.invoice_date as date, i.gross as amount, '/payables/' || i.id as href from ap_invoices i join suppliers s on s.id = i.supplier_id where i.org_id = $1 and i.status in ('posted','paid') and not i.opening and i.kind = 'invoice' and i.invoice_date between $2 and $3",
     payments: "select p.id, 'payment' as type, p.number, s.name as party, p.date, p.amount, '/trail/payment/' || p.id as href from payments p join suppliers s on s.id = p.supplier_id where p.org_id = $1 and p.date between $2 and $3",
@@ -107,17 +120,71 @@ export async function sample(ctx: Ctx, s: { population: Population; from: Day; t
   return { ...s, count: all.length, value: v(all), covered: v(items), items };
 }
 
+// Evidence ---------------------------------------------------------------------------------------
+
+interface Gathered { title: string; files: { name: string; data: string }[]; docs: { id: string; name: string; size: number }[] }
+/** Everything held about one record. A journal that stands alone has no trail, so its own entries are the evidence. */
+async function gather(ctx: Ctx, type: string, id: string): Promise<Gathered> {
+  const t = await trail(ctx, type, id).catch((e) => { if (e instanceof UserError && type === 'journal') return null; throw e; });
+  if (!t) return lone(ctx, id);
+  const docs = [...new Map(t.slips.flatMap((s) => s.docs.map((d) => [d.id, { id: d.id, name: `${s.title} ${d.filename}` }] as const))).values()];
+  return { title: `${t.title} ${t.party}`, docs: await sized(ctx, docs), files: [
+    { name: 'Summary.txt', data: `${ctx.org.name}\nEvidence prepared by NewBooks on ${showDate(ctx.today)}\n\n${summary(t)}\n\nChecks\n${t.evidence.map((e) => `${e.ok ? 'Yes' : 'No '}  ${e.what}: ${e.detail}`).join('\n')}\n` },
+    { name: 'Records.csv', data: toCsv([['Stage', 'Number', 'Date', 'Amount', 'Who', 'Ledger entry', 'Detail'], ...t.slips.filter((s) => s.entity).map((s) => [s.title, s.number, s.date, s.amount === null ? null : s.amount / 100, s.who, s.journal?.number, s.lines.join('; ')])]) },
+    { name: 'History.csv', data: history(t.events) },
+  ] };
+}
+const history = (events: Trail['events']): string => toCsv([['When', 'Who', 'Action', 'What happened'], ...events.map((e) => [e.at, e.actor_name, e.action, e.summary])]);
+async function lone(ctx: Ctx, id: string): Promise<Gathered> {
+  const j = await one(ctx, 'select j.*, u.name as prepared, w.name as approved from journals j left join users u on u.id = j.created_by left join users w on w.id = j.posted_by where j.org_id = $1 and j.id = $2', [ctx.org.id, id]);
+  const [lines, events, docs] = await Promise.all([
+    ctx.db.q('select l.*, a.code, a.name as account, d.name as department from journal_lines l join accounts a on a.id = l.account_id left join departments d on d.id = l.department_id where l.org_id = $1 and l.journal_id = $2 order by l.line_no', [ctx.org.id, id]),
+    eventsFor(ctx, [id]), docsFor(ctx, 'journal', id),
+  ]);
+  return { title: `${j.number} ${j.description}`, docs: docs.map((d) => ({ id: d.id, name: d.filename, size: d.size })), files: [
+    { name: 'Summary.txt', data: `${ctx.org.name}\nEvidence prepared by NewBooks on ${showDate(ctx.today)}\n\n${j.number}: ${j.description}\nDated ${showDate(j.date)}, ${j.status}\nPrepared by ${j.prepared ?? 'NewBooks'}\nApproved by ${j.approved ?? 'NewBooks'}\nFiles attached: ${docs.length}\n` },
+    { name: 'Entries.csv', data: toCsv([['Account', 'Name', 'Department', 'Description', 'Debit', 'Credit'], ...lines.map((l) => [l.code, l.account, l.department, l.description, l.debit / 100, l.credit / 100])]) },
+    { name: 'History.csv', data: history(events) },
+  ] };
+}
+async function sized(ctx: Ctx, docs: { id: string; name: string }[]): Promise<Gathered['docs']> {
+  if (!docs.length) return [];
+  const sizes = new Map((await ctx.db.q<{ id: string; size: number }>('select id, size from documents where org_id = $1 and id = any($2::uuid[])', [ctx.org.id, docs.map((d) => d.id)])).map((d) => [d.id, d.size]));
+  return docs.map((d) => ({ ...d, size: sizes.get(d.id) ?? 0 }));
+}
+/** The files themselves, read one at a time so a large pack never holds two copies. */
+async function withFiles(ctx: Ctx, g: Gathered, folder = ''): Promise<{ name: string; data: Uint8Array | string }[]> {
+  const out: { name: string; data: Uint8Array | string }[] = g.files.map((f) => ({ ...f, name: folder + f.name }));
+  for (const d of g.docs) { const [r] = await ctx.db.q<{ content: Uint8Array }>('select content from documents where org_id = $1 and id = $2', [ctx.org.id, d.id]); if (r) out.push({ name: `${folder}Documents/${d.name}`, data: r.content }); }
+  return out;
+}
+const named = (s: string): string => `${s.replace(/[^\w .-]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80)}.zip`;
+
 /** One download with the trail, the approvals, the audit log and every attached document. */
 export async function evidencePack(ctx: Ctx, type: string, id: string): Promise<{ name: string; data: Buffer }> {
   need(ctx, 'audit.view');
-  const t = await trail(ctx, type, id);
-  const files: { name: string; data: Uint8Array | string }[] = [
-    { name: 'Summary.txt', data: `${ctx.org.name}\nEvidence pack prepared by NewBooks on ${showDate(ctx.today)}\n\n${summary(t)}\n\nChecks\n${t.evidence.map((e) => `${e.ok ? 'Yes' : 'No '}  ${e.what}: ${e.detail}`).join('\n')}\n` },
-    { name: 'Records.csv', data: toCsv([['Stage', 'Number', 'Date', 'Amount', 'Who', 'Ledger entry', 'Detail'], ...t.slips.filter((s) => s.entity).map((s) => [s.title, s.number, s.date, s.amount === null ? null : s.amount / 100, s.who, s.journal?.number, s.lines.join('; ')])]) },
-    { name: 'History.csv', data: toCsv([['When', 'Who', 'Action', 'What happened'], ...t.events.map((e) => [e.at, e.actor_name, e.action, e.summary])]) },
-  ];
-  const docs = [...new Map(t.slips.flatMap((s) => s.docs.map((d) => [d.id, { d, stage: s.title }] as const))).values()];
-  for (const { d, stage } of docs) { const [r] = await ctx.db.q<{ content: Uint8Array }>('select content from documents where org_id = $1 and id = $2', [ctx.org.id, d.id]); files.push({ name: `Documents/${stage} ${d.filename}`, data: r.content }); }
-  await audit(ctx, type, id, 'evidence_pack', `Evidence pack downloaded by ${ctx.userName}`);
-  return { name: `Evidence ${t.title} ${t.party}`.replace(/[^\w .-]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) + '.zip', data: zip(files) };
+  const g = await gather(ctx, type, id), files = await withFiles(ctx, g);
+  await audit(ctx, type, id, 'evidence_pack', `Evidence downloaded by ${ctx.userName}`);
+  return { name: named(`Evidence ${g.title}`), data: zip(files) };
 }
+
+/** A download stays small enough to open. Anything larger is better asked for in two halves. */
+const MOST = 150e6;
+/** The evidence for every item in a sample, a folder each, with the selection itself on top. */
+export async function samplePack(ctx: Ctx, choice: SampleChoice): Promise<{ name: string; data: Buffer }> {
+  const s = await sample(ctx, choice);
+  if (!s.items.length) throw new UserError('Nothing was recorded between these dates, so there is no evidence to download.');
+  const all: { g: Gathered; folder: string; item: SampleItem }[] = [];
+  for (const [i, item] of s.items.entries()) all.push({ item, g: await gather(ctx, item.type, item.id), folder: `${String(i + 1).padStart(3, '0')} ${item.number.replace(/[/\\]+/g, '-')} ${item.party.replace(/[/\\]+/g, '-')}`.slice(0, 70).trim() + '/' });
+  const size = all.reduce((a, x) => a + x.g.docs.reduce((b, d) => b + d.size, 0), 0);
+  if (size > MOST) throw new UserError(`The files for these ${all.length} items come to ${Math.round(size / 1e6)} MB. Choose a smaller sample, or shorter dates.`);
+  const files: { name: string; data: Uint8Array | string }[] = [
+    { name: 'Sample.csv', data: toCsv([['Item', 'Reference', s.population === 'manual' ? 'Description' : 'Party', 'Date', 'Amount', 'Evidence', 'What is missing'], ...s.items.map((x, i) => [i + 1, x.number, x.party, x.date, x.amount / 100, x.complete ? 'Complete' : 'Not complete', x.gaps.join('; ')])]) },
+    { name: 'How it was selected.txt', data: `${ctx.org.name}\nSelected by ${ctx.userName} on ${showDate(ctx.today)}\n\n${howSelected(s)}\n` },
+  ];
+  for (const x of all) files.push(...await withFiles(ctx, x.g, x.folder));
+  await inTx(ctx, async (c) => { for (const x of all) await audit(c, x.item.type, x.item.id, 'evidence_pack', `Evidence downloaded by ${ctx.userName}, as part of a sample`); });
+  return { name: named(`Sample of ${POPULATIONS[s.population].toLowerCase()} ${s.from} to ${s.to}`), data: zip(files) };
+}
+/** Enough for someone else to draw the same sample and check it. */
+export const howSelected = (s: Sample): string => `${s.items.length} of ${s.count} ${POPULATIONS[s.population].toLowerCase()} dated ${showDate(s.from)} to ${showDate(s.to)}, worth ${money(s.covered)} of ${money(s.value)}. ${s.method === 'largest' ? 'They are the largest by value.' : `They were chosen at random from the number ${s.seed}. The same dates, number of items and starting number always choose the same items.`}`;

@@ -125,7 +125,7 @@ export async function pack(ctx: Ctx, periodId?: string): Promise<Pack> {
       { text: `${whole(sum(ahead.weeks, (w) => w.in))} is expected in and ${whole(-sum(ahead.weeks, (w) => w.out))} is due out over the 13 weeks.`, href: '/banking/forecast' },
       { text: `Adding the sales and costs still in the budget, the lowest point is ${whole(ahead.lowestPlanned.amount)} in the week of ${showDay(ahead.lowestPlanned.week)}.`, href: '/banking/forecast', tone: ahead.lowestPlanned.amount < 0 ? 'bad' : undefined },
     ],
-    chart: { kind: 'line', title: 'Cash at the end of each week', labels: ahead.weeks.map((w) => showDay(w.end)), series: [{ name: 'Known so far', values: ahead.weeks.map((w) => w.close) }, { name: 'With the rest of the budget', values: ahead.weeks.map((w) => w.planned) }] },
+    chart: { kind: 'line', title: 'Cash at the end of each week', labels: ahead.weeks.map((w) => showDay(w.end)), series: [{ name: 'Known so far', values: ahead.weeks.map((w) => w.close) }, { name: 'With the rest of the budget', values: ahead.weeks.map((w) => w.planned), muted: true }] },
     more: { label: 'Every expected payment and receipt', href: '/banking/forecast' }, sources: ahead.assumptions,
   });
 

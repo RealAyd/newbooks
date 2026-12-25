@@ -13,7 +13,7 @@ import { saveContract } from '../domain/contracts';
 import { runDepreciation } from '../domain/assets';
 import { closePeriod, postAccrual, suggestAccruals } from '../domain/close';
 import { finaliseVat, nextVatPeriod } from '../domain/tax';
-import { assessBursary, decideBursary, saveFund } from '../domain/education';
+import { academicYear, assessBursary, decideBursary, saveFund } from '../domain/education';
 import { sweep } from '../domain/automation';
 import { BillLine, csv, nextRef, People, plus, pounds, Story, sup, Sup, supplierBill } from './story';
 import { addDays, addMonths, Day, daysBetween, fyLabel, fyOf, fyStart, showDate, showMonth, startOfMonth } from '@/lib/dates';
@@ -60,7 +60,6 @@ export async function beacon(db: Db, today: Day, people: People): Promise<void> 
   fund.BUR = await saveFund(sys, { code: 'BUR', name: '16 to 19 bursary fund', restricted: true, purpose: 'Helping students aged 16 to 19 with the costs of staying in education' });
   fund.OWN = await saveFund(sys, { code: 'OWN', name: 'Unrestricted funds', restricted: false, purpose: 'Lettings and other income the trust raises itself' });
   const ready = plus(s.month(0, 1), 2), day = (i: number, d: number) => { const x = s.month(i, d); return i === 0 && d > 1 && x < ready ? ready : x; };
-  const academic = (d: Day) => fyLabel(fyOf(d, 9), 9);
 
   // Budgets
   const grossBy: Record<string, number> = { SCI: 51_400, HUM: 57_900, SIX: 21_600, EST: 9_300, CEN: 16_800 };
@@ -179,7 +178,7 @@ export async function beacon(db: Db, today: Day, people: People): Promise<void> 
 
   // Bursaries: need first, then an award, then a second person's approval
   const award = (when: Day, student: string, category: 'vulnerable' | 'discretionary', needs: [string, number][], amount: number, why: string, decide: boolean | null) => s.on(when, '13:30', async () => {
-    const id = await assessBursary(s.as('kwame'), { studentRef: student, category, year: academic(s.day), assessment: why, needs: needs.map(([what, v]) => ({ what, amount: v * P })), award: amount * P, fundId: fund.BUR });
+    const id = await assessBursary(s.as('kwame'), { studentRef: student, category, year: academicYear(s.day), assessment: why, needs: needs.map(([what, v]) => ({ what, amount: v * P })), award: amount * P, fundId: fund.BUR });
     if (decide === null) return;
     s.on(plus(s.day, 2), '15:00', () => decideBursary(s.as('naomi'), id, decide));
     if (decide) pay(plus(s.day, 5), 'BURSARY PAYMENTS', -amount * P);

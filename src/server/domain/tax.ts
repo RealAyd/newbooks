@@ -19,27 +19,32 @@ export async function nextVatPeriod(ctx: Ctx): Promise<{ start: Day; end: Day }>
   return { start, end: endOfMonth(addMonths(start, 2)) };
 }
 
+/** Sales, purchases and other VAT entries up to a date. They are the ones not declared yet, or the ones on a finished return. */
+async function vatDocs(ctx: Ctx, start: Day, end: Day, on: string | null = null): Promise<{ sales: VatDoc[]; buys: VatDoc[]; other: (VatDoc & { control: string })[] }> {
+  const inside = (Object.keys(TAX) as TaxCode[]).filter((k) => TAX[k].inVat);
+  const sales = await ctx.db.q<VatDoc>(
+    `select i.id, 'sale' as type, i.number, c.name as party, i.invoice_date as date, i.invoice_date < $4 as late, '/receivables/' || i.id as href,
+       (case when i.kind = 'credit_note' then -1 else 1 end) * coalesce((select sum(l.net) from ar_invoice_lines l where l.invoice_id = i.id and l.tax_code = any($3::text[])),0) as net,
+       (case when i.kind = 'credit_note' then -1 else 1 end) * i.vat as vat
+     from ar_invoices i join customers c on c.id = i.customer_id where i.org_id = $1 and i.status <> 'draft' and not i.opening and i.vat_return_id is not distinct from $5 and i.invoice_date <= $2 order by i.invoice_date, i.number`, [ctx.org.id, end, inside, start, on]);
+  const buys = await ctx.db.q<VatDoc>(
+    `select i.id, 'purchase' as type, i.supplier_ref as number, s.name as party, i.invoice_date as date, i.invoice_date < $4 as late, '/payables/' || i.id as href,
+       (case when i.kind = 'credit_note' then -1 else 1 end) * coalesce((select sum(l.net) from ap_invoice_lines l where l.invoice_id = i.id and l.tax_code = any($3::text[])),0) as net,
+       (case when i.kind = 'credit_note' then -1 else 1 end) * coalesce((select sum(l.vat) from ap_invoice_lines l join accounts a on a.id = l.account_id where l.invoice_id = i.id and not a.vat_blocked),0) as vat
+     from ap_invoices i join suppliers s on s.id = i.supplier_id where i.org_id = $1 and i.status in ('posted','paid') and not i.opening and i.vat_return_id is not distinct from $5 and i.invoice_date <= $2 order by i.invoice_date, i.number`, [ctx.org.id, end, inside, start, on]);
+  const other = await ctx.db.q<VatDoc & { control: string }>(
+    `select l.id, 'entry' as type, l.number, l.journal_description as party, l.date, l.date < $3 as late, l.control, 0 as net, case when l.control = 'vat_out' then -l.amount else l.amount end as vat, '/ledger/journals/' || l.journal_id as href
+     from ledger_lines l where l.org_id = $1 and l.control in ('vat_out','vat_in') and l.source not in ('ar_invoice','ar_credit','ap_invoice','ap_credit','opening','vat_return') and l.date <= $2
+       and (select v.vat_return_id from vat_return_lines v where v.journal_line_id = l.id) is not distinct from $4 order by l.date`, [ctx.org.id, end, start, on]);
+  return { sales, buys, other };
+}
 /**
  * Everything with a tax point up to the end date that has not been on a return before. An invoice that
  * arrives after its quarter was filed is therefore picked up by the next return, and never twice.
  */
 export async function vatReturn(ctx: Ctx, start: Day, end: Day): Promise<VatReturn> {
   if (!isDay(end) || !isDay(start) || end < start) throw new UserError('Choose a valid VAT period.');
-  const inside = (Object.keys(TAX) as TaxCode[]).filter((k) => TAX[k].inVat);
-  const sales = await ctx.db.q<VatDoc>(
-    `select i.id, 'sale' as type, i.number, c.name as party, i.invoice_date as date, i.invoice_date < $4 as late, '/receivables/' || i.id as href,
-       (case when i.kind = 'credit_note' then -1 else 1 end) * coalesce((select sum(l.net) from ar_invoice_lines l where l.invoice_id = i.id and l.tax_code = any($3::text[])),0) as net,
-       (case when i.kind = 'credit_note' then -1 else 1 end) * i.vat as vat
-     from ar_invoices i join customers c on c.id = i.customer_id where i.org_id = $1 and i.status <> 'draft' and not i.opening and i.vat_return_id is null and i.invoice_date <= $2 order by i.invoice_date, i.number`, [ctx.org.id, end, inside, start]);
-  const buys = await ctx.db.q<VatDoc>(
-    `select i.id, 'purchase' as type, i.supplier_ref as number, s.name as party, i.invoice_date as date, i.invoice_date < $4 as late, '/payables/' || i.id as href,
-       (case when i.kind = 'credit_note' then -1 else 1 end) * coalesce((select sum(l.net) from ap_invoice_lines l where l.invoice_id = i.id and l.tax_code = any($3::text[])),0) as net,
-       (case when i.kind = 'credit_note' then -1 else 1 end) * coalesce((select sum(l.vat) from ap_invoice_lines l join accounts a on a.id = l.account_id where l.invoice_id = i.id and not a.vat_blocked),0) as vat
-     from ap_invoices i join suppliers s on s.id = i.supplier_id where i.org_id = $1 and i.status in ('posted','paid') and not i.opening and i.vat_return_id is null and i.invoice_date <= $2 order by i.invoice_date, i.number`, [ctx.org.id, end, inside, start]);
-  const other = await ctx.db.q<VatDoc & { control: string }>(
-    `select l.id, 'entry' as type, l.number, l.journal_description as party, l.date, l.date < $3 as late, l.control, 0 as net, case when l.control = 'vat_out' then -l.amount else l.amount end as vat, '/ledger/journals/' || l.journal_id as href
-     from ledger_lines l where l.org_id = $1 and l.control in ('vat_out','vat_in') and l.source not in ('ar_invoice','ar_credit','ap_invoice','ap_credit','opening','vat_return') and l.date <= $2
-       and not exists (select 1 from vat_return_lines v where v.journal_line_id = l.id) order by l.date`, [ctx.org.id, end, start]);
+  const { sales, buys, other } = await vatDocs(ctx, start, end);
   const box1 = sum(sales, (d) => d.vat) + sum(other.filter((o) => o.control === 'vat_out'), (o) => o.vat);
   const box4 = sum(buys, (d) => d.vat) + sum(other.filter((o) => o.control === 'vat_in'), (o) => o.vat);
   const docs = [...sales, ...buys, ...other];
@@ -60,6 +65,11 @@ export async function vatReturn(ctx: Ctx, start: Day, end: Day): Promise<VatRetu
   if (end > ctx.today) warnings.push('This period has not ended yet.');
   return { start, end, box1, box2: 0, box3, box4, box5, box6: sum(sales, (d) => d.net), box7: sum(buys, (d) => d.net), box8: 0, box9: 0, docs, ledger, difference: box5 - ledger, due: addDays(addMonths(addDays(end, 1), 1), 6), warnings };
 }
+
+export interface PastReturn { id: string; start_date: Day; end_date: Day; boxes: Omit<VatReturn, 'docs'>; journal_id: string | null; journal: string | null; finalised_at: string; by: string | null }
+export const pastReturns = (ctx: Ctx): Promise<PastReturn[]> => { need(ctx, 'tax.view'); return ctx.db.q<PastReturn>('select r.*, u.name as by, j.number as journal from vat_returns r left join users u on u.id = r.finalised_by left join journals j on j.id = r.journal_id where r.org_id = $1 order by r.end_date desc', [ctx.org.id]); };
+/** What was on a return that has been finalised. */
+export async function declared(ctx: Ctx, r: PastReturn): Promise<VatDoc[]> { need(ctx, 'tax.view'); const d = await vatDocs(ctx, r.start_date, r.end_date, r.id); return [...d.sales, ...d.buys, ...d.other]; }
 
 /** Freezes the figures, marks every document as declared, and moves the balance to the HMRC account. It does not file anything. */
 export async function finaliseVat(ctx: Ctx, start: Day, end: Day): Promise<string> {

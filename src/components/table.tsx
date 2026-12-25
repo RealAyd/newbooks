@@ -1,17 +1,10 @@
 import Link from 'next/link';
 import type { ReactNode } from 'react';
-import type { Col, Kind, Result, Value } from '@/server/reports/types';
-import { showDate } from '@/lib/dates';
-import { acc, qtyText } from '@/lib/money';
+import { type Col, type Kind, type Result, shown } from '@/server/reports/types';
 
 const NUMBER = new Set<Kind>(['money', 'qty', 'pct', 'count']);
 /** A document number such as JNL-00564 is kept on one line. */
 const isCode = (v: unknown): boolean => typeof v === 'string' && /^[A-Z]{2,4}-\d+$/.test(v);
-export function shown(v: Value | undefined, kind?: Kind): string {
-  if (v === null || v === undefined || v === '') return '';
-  if (typeof v === 'string') return kind === 'date' ? showDate(v) : v;
-  return kind === 'money' ? acc(v) : kind === 'pct' ? `${v.toFixed(1)}%` : kind === 'qty' ? qtyText(v) : v.toLocaleString('en-GB');
-}
 
 export interface Column<T> { key: string; label: string; kind?: Kind; cell?: (r: T) => ReactNode; wide?: boolean }
 interface Props<T> { cols: Column<T>[]; rows: T[]; href?: (r: T) => string | null | undefined; total?: Record<string, ReactNode>; caption: string; keyOf?: (r: T, i: number) => string; tone?: (r: T) => string | undefined; empty?: ReactNode }
@@ -31,14 +24,14 @@ export function Table<T extends Record<string, any>>({ cols, rows, href, total, 
 }
 
 /** Any report, or any answer from the assistant. The first column with words in it opens the record. */
-export function ResultTable({ result, caption, limit }: { result: Result; caption: string; limit?: number }) {
+export function ResultTable({ result, caption, limit, sort }: { result: Result; caption: string; limit?: number; sort?: { by: string; to: (key: string) => string } }) {
   const { cols, rows, total } = result, first = cols.findIndex((c) => !c.kind || c.kind === 'text' || c.kind === 'date'), at = first < 0 ? 0 : first;
   const num = (c: Col) => (c.kind && NUMBER.has(c.kind) ? 'n' : c.kind === 'date' ? 'date' : undefined), some = limit && rows.length > limit ? rows.slice(0, limit) : rows;
   if (!rows.length) return <p className="empty">Nothing to show for these choices.</p>;
   return <div className="scroll"><table className="figures">
     <caption className="unseen">{caption}</caption>
-    <thead><tr>{cols.map((c) => <th key={c.key} scope="col" className={num(c)}>{c.label}</th>)}</tr></thead>
+    <thead><tr>{cols.map((c) => { const up = sort?.by === c.key, down = sort?.by === `-${c.key}`; return <th key={c.key} scope="col" className={num(c)} aria-sort={up ? 'ascending' : down ? 'descending' : undefined}>{sort && c.label ? <Link href={sort.to(down ? c.key : up || !num(c) ? (up ? `-${c.key}` : c.key) : `-${c.key}`)} scroll={false} className="sorts" rel="nofollow">{c.label}{(up || down) && <svg viewBox="0 0 10 10" aria-hidden="true"><path d={up ? 'M2 6.5l3-3.5 3 3.5' : 'M2 3.5l3 3.5 3-3.5'} /></svg>}</Link> : c.label}</th>; })}</tr></thead>
     <tbody>{some.map((r, i) => <tr key={i} className={r.style}>{cols.map((c, j) => { const v = shown(r.cells[c.key], c.kind); return <td key={c.key} className={isCode(v) ? 'code' : num(c)}>{r.href && j === at && v ? <Link href={r.href}>{v}</Link> : v}</td>; })}</tr>)}</tbody>
     {total && <tfoot><tr>{cols.map((c) => <td key={c.key} className={num(c)}>{shown(total[c.key], c.kind)}</td>)}</tr></tfoot>}
-  </table>{some.length < rows.length && <p className="more">{`${rows.length - some.length} more rows are in the full report.`}</p>}</div>;
+  </table>{some.length < rows.length && !sort && <p className="more">{`${rows.length - some.length} more rows are in the full report.`}</p>}</div>;
 }
