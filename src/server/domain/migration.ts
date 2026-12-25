@@ -364,7 +364,7 @@ async function run(ctx: Ctx, m: Project, keep: boolean): Promise<MigrationReport
     await c.db.q("update periods set status = 'closed', closed_at = nb_now(), closed_by = $3 where org_id = $1 and end_date <= $2", [c.org.id, m.cutover, c.userId]);
     await audit(asSystem(c), 'period', last.id, 'closed', `Months up to ${showDate(m.cutover)} closed, because their detail is in ${m.source_system}`);
   };
-  try { await ctx.db.tx((db) => work({ ...ctx, db })); } catch (e) { if (!(e instanceof Undo)) throw e; }
+  try { await inTx(ctx, work); } catch (e) { if (!(e instanceof Undo)) throw e; }
   return report;
 }
 

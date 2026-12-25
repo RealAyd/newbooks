@@ -118,6 +118,43 @@ describe('receivables and banking', () => {
     const paid = (await trail(w.as('auditor'), 'ar_invoice', one)).slips.find((s) => s.stage === 'payment')!;
     expect(paid).toMatchObject({ amount: 36_000, lines: ['£120.00 of it was for this invoice', 'both'], href: `/receivables/receipts/${r.id}` });
   });
+  it('tells entries for the same amount apart by the number quoted, then by name, and never matches somebody else\'s', async () => {
+    const o = await world({ name: 'Same Again Ltd' }), a = o.as('assistant'), day = '2026-10-10';
+    const sale = async (who: string) => (await createSale(a, { customerId: o.customer[who], date: '2026-10-01', lines: [{ description: 'Retainer', qty: 1, unitPrice: 100_000, taxCode: 'S', accountId: o.acc('4000') }] })).number;
+    const one = await sale('harbour'), two = await sale('harbour'), three = await sale('council');
+    for (const [who, reference] of [['harbour', one], ['harbour', two], ['council', three]]) await recordReceipt(a, { customerId: o.customer[who], date: day, amount: 120_000, bankAccountId: o.bank, reference });
+    const lines = (...text: string[]) => importStatement(a, o.bank, text.map((description) => ({ date: day, description, amount: 120_000 })));
+    const got = async () => Object.fromEntries((await o.db.q("select t.description as d, coalesce(j.description, t.suggestion ->> 'text') as said from bank_transactions t left join journals j on j.id = t.journal_id where t.org_id = $1", [o.org.id])).map((r) => [r.d, r.said]));
+    // The second of Harbour's two payments, and Eastmere's only one. A line that fits both of Harbour's waits for a person.
+    expect((await lines(`BGC RETAINER ${two}`, 'EASTMERE COUNCI REF 88', 'HARBOUR HOTELS')).matched).toBe(3);
+    expect(await got()).toEqual({ [`BGC RETAINER ${two}`]: 'Receipt REC-00002 from Harbour Hotels Ltd', 'EASTMERE COUNCI REF 88': 'Receipt REC-00003 from Eastmere Council', 'HARBOUR HOTELS': 'Receipt REC-00001 from Harbour Hotels Ltd' });
+    // One entry has the right amount, but it is Harbour's and the bank names Eastmere.
+    await recordReceipt(a, { customerId: o.customer.harbour, date: day, amount: 50_000, bankAccountId: o.bank });
+    expect((await importStatement(a, o.bank, [{ date: day, description: 'EASTMERE COUNCIL', amount: 50_000 }])).matched).toBe(0);
+    expect((await got())['EASTMERE COUNCIL']).toBe('JNL-00007, Receipt REC-00004 from Harbour Hotels Ltd, is for this amount, but the bank names someone else.');
+    expect((await importStatement(a, o.bank, [{ date: day, description: 'HARBOUR HOTELS LTD BGC', amount: 50_000 }])).matched).toBe(1);
+  });
+  it('takes a number for what it is, and leaves evidence that disagrees to a person', async () => {
+    const o = await world({ name: 'Old Numbers Ltd' }), a = o.as('assistant'), day = '2026-10-10';
+    // Invoices brought from another system keep its numbers, which can be short or start like each other.
+    const sale = async (who: string, number: string, price: number) => { const s = await createSale(a, { customerId: o.customer[who], date: '2026-10-01', lines: [{ description: 'Retainer', qty: 1, unitPrice: price, taxCode: 'Z', accountId: o.acc('4000') }] }); await o.db.q('update ar_invoices set number = $2 where id = $1', [s.id, number]); };
+    for (const [who, number, price] of [['council', '104', 90_000], ['harbour', 'VSI-1045', 70_000], ['council', 'VSI-104', 60_000], ['council', 'VSI-1049', 60_000]] as const) await sale(who, number, price);
+    const paid = async () => Object.fromEntries((await o.db.q("select number, paid from ar_invoices where org_id = $1 order by number", [o.org.id])).map((r) => [r.number, r.paid]));
+    const said = async (d: string) => (await o.db.q("select coalesce(match_note, suggestion ->> 'text') as t from bank_transactions where org_id = $1 and description = $2", [o.org.id, d]))[0].t;
+    const line = async (description: string, amount: number) => (await importStatement(a, o.bank, [{ date: day, description, amount }])).matched;
+    expect(await line('BACS VSI-1045', 70_000)).toBe(1);
+    expect(await paid()).toEqual({ 104: 0, 'VSI-104': 0, 'VSI-1045': 70_000, 'VSI-1049': 0 });
+    // 104 is also a house number. The amount or the name has to agree before money is put against it.
+    expect(await line('BGC 104 HIGH STREET', 5_000)).toBe(0); expect((await paid())[104]).toBe(0);
+    expect(await line('BGC 104', 90_000)).toBe(1); expect((await paid())[104]).toBe(90_000);
+    // The customer's own money goes to the invoice they quote, not to an older one with a similar number.
+    expect(await line('EASTMERE VSI1049', 60_000)).toBe(1); expect(await paid()).toMatchObject({ 'VSI-104': 0, 'VSI-1049': 60_000 });
+    expect(await line('HARBOUR HOTELS VSI-104', 60_000)).toBe(0);
+    expect(await said('HARBOUR HOTELS VSI-104')).toBe('The bank names Harbour Hotels Ltd but quotes VSI-104, which belongs to Eastmere Council.');
+    expect(await paid()).toMatchObject({ 'VSI-104': 0 });
+    expect(await line('HARBOUR HOTELS DEPOSIT', 1_234)).toBe(0); expect(await said('HARBOUR HOTELS DEPOSIT')).toBe('This looks like Harbour Hotels Ltd, who owes nothing at the moment.');
+    await o.db.close();
+  });
   it('forecasts cash from what is already known', async () => {
     const f = await cashForecast(w.as('manager'), '2026-12-05');
     expect(f.weeks).toHaveLength(13);

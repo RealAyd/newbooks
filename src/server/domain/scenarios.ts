@@ -15,7 +15,7 @@ export interface Outlook { fy: number; label: string; months: { number: number; 
  */
 export async function outlook(ctx: Ctx, base: Scenario['base'] = 'budget', changes: Change[] = [], at: Day = ctx.today): Promise<Outlook> {
   const y = yearOf(ctx, at), ps = (await periods(ctx)).filter((p) => p.fy === y.fy), done = ps.filter((p) => p.end_date < at).length;
-  const acts = await ctx.db.q<Account & { n: number; v: number }>("select a.*, l.period_no as n, sum(case when a.type = 'income' then -l.amount else l.amount end) as v from accounts a join ledger_lines l on l.account_id = a.id where a.org_id = $1 and l.fy = $2 and a.type in ('income','expense') group by a.id, l.period_no", [ctx.org.id, y.fy]);
+  const acts = await ctx.db.q<Account & { n: number; v: number }>("select a.*, l.period_no as n, sum(case when a.type = 'income' then -l.amount else l.amount end) as v from accounts a join ledger_totals l on l.account_id = a.id where a.org_id = $1 and l.org_id = $1 and l.fy = $2 and a.type in ('income','expense') group by a.id, l.period_no", [ctx.org.id, y.fy]);
   const plan = await ctx.db.q<{ account_id: string; n: number; v: number }>('select account_id, period_no as n, sum(amount) as v from budgets where org_id = $1 and fy = $2 group by 1, 2', [ctx.org.id, y.fy]);
   const all = await ctx.db.q<Account>("select * from accounts where org_id = $1 and type in ('income','expense') order by code", [ctx.org.id]);
   const act = new Map(acts.map((a) => [`${a.id}:${a.n}`, a.v])), bud = new Map(plan.map((b) => [`${b.account_id}:${b.n}`, b.v]));

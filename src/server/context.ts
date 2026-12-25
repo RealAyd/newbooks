@@ -35,6 +35,8 @@ export interface Ctx {
   temporary?: boolean;
   /** Set when NewBooks acts by itself. The audit log then names NewBooks, not the person whose click set it off. */
   system?: boolean;
+  /** Set inside inTx, where this organisation's other changes are already waiting. */
+  changing?: boolean;
 }
 
 /** A problem the user can understand and fix. Anything else is a bug and is not shown to them. */
@@ -45,9 +47,18 @@ export function need(ctx: Ctx, p: Permission): void {
   if (!can(ctx.role, p)) throw new Forbidden(`Your role (${ROLES[ctx.role]}) doesn't allow this.`);
 }
 export const allowed = (ctx: Ctx, p: Permission): boolean => can(ctx.role, p);
-export const withDb = (ctx: Ctx, db: Db): Ctx => ({ ...ctx, db });
 export const asSystem = (ctx: Ctx): Ctx => ({ ...ctx, system: true });
-export const inTx = <T>(ctx: Ctx, fn: (c: Ctx) => Promise<T>): Promise<T> => ctx.db.tx((d) => fn(withDb(ctx, d)));
+/**
+ * Makes a change that is saved completely or not at all. One organisation's changes happen one after another, so two people can never
+ * match, approve or pay the same thing at the same moment, and no two changes can each wait for the other. Reading is not held up.
+ */
+export const inTx = <T>(ctx: Ctx, fn: (c: Ctx) => Promise<T>): Promise<T> => ctx.db.tx(async (d) => {
+  if (!ctx.changing) await d.q('select pg_advisory_xact_lock(hashtextextended($1, 0))', [ctx.org.id]);
+  return fn({ ...ctx, db: d, changing: true });
+});
+
+/** Reads a whole report from one moment, so its totals agree with its detail even while other people are posting. */
+export const still = <T>(ctx: Ctx, fn: (c: Ctx) => Promise<T>): Promise<T> => ctx.db.snapshot((d) => fn({ ...ctx, db: d }));
 
 export const MODULES = {
   purchasing: { name: 'Purchasing', what: 'Requisitions, approvals, purchase orders, goods received and commitments' },

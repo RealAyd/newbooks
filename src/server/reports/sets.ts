@@ -1,4 +1,4 @@
-import { Ctx, UserError } from '../context';
+import { Ctx, UserError, still } from '../context';
 import { yearOf } from '../domain/ledger';
 import { bankAccounts } from '../domain/banking';
 import { LONG, available, run, sheet } from './index';
@@ -23,14 +23,17 @@ export function sets(ctx: Ctx): SetOf[] {
   const may = new Map(available(ctx).map((r) => [r.id, r]));
   return SETS.filter((s) => s.id !== 'funds' || may.has('fund-statement')).map((s) => ({ ...s, reports: s.reports.map((r) => may.get(r)).filter((r): r is Report => !!r) })).filter((s) => s.reports.length > 1);
 }
-export async function runSet(ctx: Ctx, id: string, month: { start: Day; end: Day }): Promise<{ title: string; data: Buffer }> {
-  const s = sets(ctx).find((x) => x.id === id);
+export async function runSet(reader: Ctx, id: string, month: { start: Day; end: Day }): Promise<{ title: string; data: Buffer }> {
+  const s = sets(reader).find((x) => x.id === id);
   if (!s) throw new UserError('That set of reports was not found, or your role doesn\'t include it.');
-  const out: Sheet[] = [], year = yearOf(ctx, month.end).start;
-  for (const r of s.reports) {
-    const q = { ...(r.usual ? {} : { from: LONG.includes(r.id) ? year : month.start, to: month.end }), at: month.end };
-    if (!r.needs.includes('bank')) { const x = await run(ctx, r.id, q); out.push(sheet(ctx, x.report, x.params, x.result)); continue; }
-    for (const b of await bankAccounts(ctx)) { const x = await run(ctx, r.id, { ...q, bank: b.id }); out.push({ ...sheet(ctx, x.report, x.params, x.result), name: b.name, title: `${ctx.org.name}: ${r.title}, ${b.name}` }); }
-  }
+  const out: Sheet[] = [], year = yearOf(reader, month.end).start;
+  // All from one moment, so the sheets agree with each other.
+  await still(reader, async (ctx) => {
+    for (const r of s.reports) {
+      const q = { ...(r.usual ? {} : { from: LONG.includes(r.id) ? year : month.start, to: month.end }), at: month.end };
+      if (!r.needs.includes('bank')) { const x = await run(ctx, r.id, q); out.push(sheet(ctx, x.report, x.params, x.result)); continue; }
+      for (const b of await bankAccounts(ctx)) { const x = await run(ctx, r.id, { ...q, bank: b.id }); out.push({ ...sheet(ctx, x.report, x.params, x.result), name: b.name, title: `${ctx.org.name}: ${r.title}, ${b.name}` }); }
+    }
+  });
   return { title: s.title, data: xlsx(out) };
 }

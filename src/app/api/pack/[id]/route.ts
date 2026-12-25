@@ -1,5 +1,5 @@
 import type { NextRequest } from 'next/server';
-import { UserError } from '@/server/context';
+import { UserError, still } from '@/server/context';
 import { pack, packTaken } from '@/server/reports/pack';
 import { asPowerPoint, asWorkbook } from '@/server/reports/slides';
 import { file, forMe } from '@/server/serve';
@@ -11,8 +11,9 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
   return forMe(async (c) => {
     if (!isId(id)) return null;
     if (as !== 'pptx' && as !== 'xlsx') throw new UserError('Choose pptx or xlsx.');
-    const p = await pack(c, id), host = req.headers.get('x-forwarded-host') ?? req.headers.get('host'), way = req.headers.get('x-forwarded-proto')?.split(',')[0] ?? req.nextUrl.protocol.replace(':', '');
-    const data = as === 'pptx' ? await asPowerPoint(p, host ? `${way}://${host}` : undefined) : await asWorkbook(c, p);
+    // A workbook adds whole reports to the pack, so both are read from the same moment.
+    const { p, book } = await still(c, async (s) => { const p = await pack(s, id); return { p, book: as === 'xlsx' ? await asWorkbook(s, p) : null }; }), host = req.headers.get('x-forwarded-host') ?? req.headers.get('host'), way = req.headers.get('x-forwarded-proto')?.split(',')[0] ?? req.nextUrl.protocol.replace(':', '');
+    const data = book ?? await asPowerPoint(p, host ? `${way}://${host}` : undefined);
     await packTaken(c, p.period, as === 'pptx' ? 'a presentation' : 'a workbook');
     return file(`${p.organisation}, ${p.name}.${as}`, as === 'pptx' ? 'application/vnd.openxmlformats-officedocument.presentationml.presentation' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', data);
   });

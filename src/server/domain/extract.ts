@@ -4,6 +4,7 @@ import { FALLBACK, MODEL, aiOn } from '../ai';
 import { vatOn } from './tax-codes';
 import { Day, parseDate } from '@/lib/dates';
 import { lineTotal, money, parseMoney, sum } from '@/lib/money';
+import { bare, distinctive, quoting } from '@/lib/words';
 
 export interface ReadLine { description: string; qty: number; unitPrice: number; net: number; vat: number; taxCode: string }
 export interface Reading { kind: 'invoice' | 'credit_note'; supplierId: string | null; supplierName: string | null; ref: string | null; date: Day | null; due: Day | null; poNumber: string | null; creditsRef: string | null; lines: ReadLine[]; net: number | null; vat: number | null; gross: number | null; problems: string[]; readBy: 'rules' | 'claude' }
@@ -13,7 +14,6 @@ export interface Raw { kind: 'invoice' | 'credit_note'; supplierName: string | n
 
 export interface Transcript { raw: Raw; readBy: Reading['readBy'] }
 
-const flat = (s: string) => s.toUpperCase().replace(/[^A-Z0-9]/g, '');
 const DATE = String.raw`(\d{1,2}[/.\-]\d{1,2}[/.\-]\d{2,4}|\d{4}-\d{2}-\d{2}|\d{1,2}(?:st|nd|rd|th)?\s+[A-Za-z]{3,9}\.?,?\s+\d{4})`;
 const AMT = String.raw`£?\s?(-?\(?[\d,]+\.\d{2}\)?)`;
 
@@ -80,10 +80,10 @@ export async function transcribe(ctx: Ctx, d: { bytes: Uint8Array; mime: string;
 
 export async function check(ctx: Ctx, raw: Raw, text: string, readBy: Reading['readBy'], hint: string | null): Promise<Reading> {
   const problems: string[] = [];
-  const body = flat(text), mine = await ctx.db.q<{ id: string; name: string; vat_number: string | null }>('select id, name, vat_number from suppliers where org_id = $1 and active order by length(name) desc', [ctx.org.id]);
-  const vatNo = raw.vatNumber ? flat(raw.vatNumber).replace(/^GB/, '') : null;
-  const core = (n: string) => flat(n.replace(/\b(ltd|limited|plc|llp)\b/gi, ''));
-  const s = (vatNo && mine.find((x) => x.vat_number && flat(x.vat_number).replace(/^GB/, '') === vatNo)) || mine.find((x) => x.id === hint)
+  const body = bare(text), mine = await ctx.db.q<{ id: string; name: string; vat_number: string | null }>('select id, name, vat_number from suppliers where org_id = $1 and active order by length(name) desc', [ctx.org.id]);
+  const vatNo = raw.vatNumber ? bare(raw.vatNumber).replace(/^GB/, '') : null;
+  const core = (n: string) => bare(n.replace(/\b(ltd|limited|plc|llp)\b/gi, ''));
+  const s = (vatNo && mine.find((x) => x.vat_number && bare(x.vat_number).replace(/^GB/, '') === vatNo)) || mine.find((x) => x.id === hint)
     || (raw.supplierName && mine.find((x) => core(x.name) === core(raw.supplierName!))) || mine.find((x) => core(x.name).length > 4 && body.includes(core(x.name))) || null;
   if (!s) problems.push(raw.supplierName ? `${raw.supplierName} is not one of your suppliers yet.` : 'The supplier could not be identified.');
   const date = raw.date ? parseDate(raw.date) : null, due = raw.due ? parseDate(raw.due) : null;
@@ -94,7 +94,7 @@ export async function check(ctx: Ctx, raw: Raw, text: string, readBy: Reading['r
   if (s) {
     const orders = await ctx.db.q<{ number: string }>('select number from purchase_orders where org_id = $1 and supplier_id = $2 order by date desc', [ctx.org.id, s.id]);
     const digits = (n: string) => n.replace(/\D/g, '').replace(/^0+/, '');
-    po = orders.find((o) => raw.poNumber && (flat(o.number) === flat(raw.poNumber) || (/^PO/i.test(raw.poNumber) && digits(o.number) === digits(raw.poNumber))))?.number ?? orders.find((o) => body.includes(flat(o.number)))?.number ?? null;
+    po = orders.find((o) => raw.poNumber && (bare(o.number) === bare(raw.poNumber) || (/^PO/i.test(raw.poNumber) && digits(o.number) === digits(raw.poNumber))))?.number ?? quoting(orders.filter((o) => distinctive(o.number)), (o) => o.number)(text)[0]?.number ?? null;
     if (raw.poNumber && !po && raw.kind === 'invoice') problems.push(`Order ${raw.poNumber} was not found for ${s.name}.`);
   }
   let net = raw.net ? parseMoney(raw.net) : null, vat = raw.vat ? parseMoney(raw.vat) : null, gross = raw.gross ? parseMoney(raw.gross) : null;

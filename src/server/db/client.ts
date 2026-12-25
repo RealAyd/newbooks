@@ -5,6 +5,8 @@ import path from 'node:path';
 export interface Db {
   q<T = any>(sql: string, params?: unknown[]): Promise<T[]>;
   tx<T>(fn: (db: Db) => Promise<T>): Promise<T>;
+  /** Reads everything from one moment, whatever others save meanwhile. Nothing can be changed inside. */
+  snapshot<T>(fn: (db: Db) => Promise<T>): Promise<T>;
   /** Runs a script of several statements, for migrations. */
   exec(sql: string): Promise<void>;
   close(): Promise<void>;
@@ -17,6 +19,7 @@ const num = (v: string) => {
   return n;
 };
 const text = (v: string) => v;
+const STILL = 'isolation level repeatable read, read only';
 const instant = (v: string) => new Date(v).toISOString();
 
 export async function openPglite(dir?: string): Promise<Db> {
@@ -27,12 +30,14 @@ export async function openPglite(dir?: string): Promise<Db> {
   const wrap = (r: Runner): Db => ({
     q: async (s, p) => (await r.query(s, p as any[])).rows,
     tx: async (fn) => nested(wrap(r), fn),
+    snapshot: async (fn) => fn(wrap(r)),
     exec: async (s) => { await r.exec(s); },
     close: async () => {},
   });
   return {
     q: async (s, p) => (await pg.query(s, p as any[])).rows as any[],
     tx: (fn) => pg.transaction((t) => fn(wrap(t as unknown as Runner))) as Promise<any>,
+    snapshot: (fn) => pg.transaction(async (t) => { await t.query(`set transaction ${STILL}`); return fn(wrap(t as unknown as Runner)); }) as Promise<any>,
     exec: async (s) => { await pg.exec(s); },
     close: () => pg.close(),
   };
@@ -41,28 +46,37 @@ export async function openPglite(dir?: string): Promise<Db> {
 export async function openPostgres(url: string): Promise<Db> {
   const { default: pg } = await import('pg');
   const types = { getTypeParser: (oid: number, format?: any) => ({ [INT8]: num, [NUMERIC]: num, [DATE]: text, [TIMESTAMP]: instant, [TIMESTAMPTZ]: instant } as any)[oid] ?? pg.types.getTypeParser(oid, format) };
-  const pool = new pg.Pool({ connectionString: url, max: Number(process.env.DATABASE_POOL_MAX ?? 10), types: types as any });
+  const pool = new pg.Pool({
+    connectionString: url, max: Number(process.env.DATABASE_POOL_MAX ?? 10), types: types as any,
+    // Compiling each query first is meant for ones that run for many seconds. Here it takes longer than the query does.
+    onConnect: async (c: { query: (s: string) => Promise<unknown> }) => { await c.query('set jit = off'); },
+  } as import('pg').PoolConfig);
+  // A connection that isn't in use can be cut off, for example when the database restarts. The next question opens another.
+  pool.on('error', (e) => console.error('A spare database connection was lost:', e.message));
   type Runner = { query: (s: string, p?: any[]) => Promise<{ rows: any[] }> };
   const wrap = (r: Runner): Db => ({
     q: async (s, p) => (await r.query(s, p as any[])).rows,
     tx: async (fn) => nested(wrap(r), fn),
+    snapshot: async (fn) => fn(wrap(r)),
     exec: async (s) => { await r.query(s); },
     close: async () => {},
   });
+  const during = async <T>(begin: string, fn: (db: Db) => Promise<T>): Promise<T> => {
+    const c = await pool.connect();
+    try {
+      await c.query(begin);
+      const out = await fn(wrap(c));
+      await c.query('commit');
+      return out;
+    } catch (e) {
+      await c.query('rollback').catch(() => {});
+      throw e;
+    } finally { c.release(); }
+  };
   return {
     q: async (s, p) => (await pool.query(s, p as any[])).rows,
-    tx: async (fn) => {
-      const c = await pool.connect();
-      try {
-        await c.query('begin');
-        const out = await fn(wrap(c));
-        await c.query('commit');
-        return out;
-      } catch (e) {
-        await c.query('rollback').catch(() => {});
-        throw e;
-      } finally { c.release(); }
-    },
+    tx: (fn) => during('begin', fn),
+    snapshot: (fn) => during(`begin ${STILL}`, fn),
     exec: async (s) => { await pool.query(s); },
     close: () => pool.end(),
   };

@@ -237,21 +237,21 @@ export interface Balance extends Account { balance: number }
 export async function trialBalance(ctx: Ctx, at: Day): Promise<Balance[]> {
   const start = fyStart(fyOf(at, ctx.org.year_start_month), ctx.org.year_start_month);
   const rows = await ctx.db.q<Balance>(
-    `select a.*, coalesce(sum(l.amount) filter (where a.type in ('asset','liability','equity') or l.date >= $3), 0) as balance
-     from accounts a left join ledger_lines l on l.account_id = a.id and l.date <= $2 where a.org_id = $1 group by a.id order by a.code`, [ctx.org.id, at, start]);
-  const [{ prior }] = await ctx.db.q<{ prior: number }>("select coalesce(sum(amount),0) as prior from ledger_lines where org_id = $1 and account_type in ('income','expense') and date < $2", [ctx.org.id, start]);
+    `select a.*, coalesce(sum(d.debit - d.credit) filter (where a.type in ('asset','liability','equity') or d.date >= $3), 0) as balance
+     from accounts a left join ledger_days d on d.org_id = a.org_id and d.account_id = a.id and d.date <= $2 where a.org_id = $1 group by a.id order by a.code`, [ctx.org.id, at, start]);
+  const [{ prior }] = await ctx.db.q<{ prior: number }>("select coalesce(sum(amount),0) as prior from ledger_totals where org_id = $1 and account_type in ('income','expense') and date < $2", [ctx.org.id, start]);
   const re = rows.find((r) => r.control === 'retained');
   if (re) re.balance += prior;
   return rows;
 }
 export const balanceOf = async (ctx: Ctx, accountId: string, at: Day): Promise<number> =>
-  (await ctx.db.q<{ b: number }>('select coalesce(sum(amount),0) as b from ledger_lines where org_id = $1 and account_id = $2 and date <= $3', [ctx.org.id, accountId, at]))[0].b;
+  (await ctx.db.q<{ b: number }>('select coalesce(sum(debit - credit),0) as b from ledger_days where org_id = $1 and account_id = $2 and date <= $3', [ctx.org.id, accountId, at]))[0].b;
 
 /** Income and expense by account between two dates. Income is positive and expenses are positive. */
 export async function activity(ctx: Ctx, from: Day, to: Day, departmentId?: string | null): Promise<(Account & { amount: number })[]> {
   return ctx.db.q(
-    `select a.*, coalesce(sum(case when a.type = 'income' then -l.amount else l.amount end), 0) as amount
-     from accounts a left join ledger_lines l on l.account_id = a.id and l.date between $2 and $3 and ($4::uuid is null or l.department_id = $4)
+    `select a.*, coalesce(sum(case when a.type = 'income' then d.credit - d.debit else d.debit - d.credit end), 0) as amount
+     from accounts a left join ledger_days d on d.org_id = a.org_id and d.account_id = a.id and d.date between $2 and $3 and ($4::uuid is null or d.department_id = $4)
      where a.org_id = $1 and a.type in ('income','expense') group by a.id order by a.code`, [ctx.org.id, from, to, departmentId ?? null]);
 }
 

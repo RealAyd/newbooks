@@ -1,4 +1,4 @@
-import { Ctx, UserError, allowed, asSystem, hasModule, inTx, need } from '../context';
+import { Ctx, UserError, allowed, asSystem, hasModule, inTx, need, still } from '../context';
 import { EFFORT, audit, automated, maybe, one } from '../core';
 import { FsLine, Period, balanceSheet, lineLabel, yearOf } from '../domain/ledger';
 import { byAccount } from '../domain/budgets';
@@ -36,7 +36,8 @@ export const packPeriods = (ctx: Ctx): Promise<Period[]> => ctx.db.q<Period>("se
  * is drafted from those figures by rules, so the words can never disagree with the numbers. People then add
  * their own notes, which are kept separately and never overwritten.
  */
-export async function pack(ctx: Ctx, periodId?: string): Promise<Pack> {
+export const pack = (ctx: Ctx, periodId?: string): Promise<Pack> => still(ctx, (c) => build(c, periodId));
+async function build(ctx: Ctx, periodId?: string): Promise<Pack> {
   need(ctx, 'reports.view'); need(ctx, 'ledger.view');
   const m = lastMonth(ctx);
   const period = await maybe<Period>(ctx, periodId ? 'select * from periods where org_id = $1 and id = $2' : 'select * from periods where org_id = $1 and start_date = $2', [ctx.org.id, periodId ?? m.from]);
@@ -88,7 +89,7 @@ export async function pack(ctx: Ctx, periodId?: string): Promise<Pack> {
     if (r.line === 'tax' && v.some(Boolean)) rows.push({ cells: cells('Profit after tax', sets.map((s) => s.afterTax)), style: 'total' });
   });
   const months = await ctx.db.q<{ start_date: string; actual: number; budget: number }>(
-    `select p.start_date, coalesce((select -sum(l.amount) from ledger_lines l where l.org_id = $1 and l.period_id = p.id and l.account_type in ('income','expense') and l.fs_line <> 'tax'),0) as actual,
+    `select p.start_date, coalesce((select -sum(l.amount) from ledger_totals l where l.org_id = $1 and l.date between p.start_date and p.end_date and l.account_type in ('income','expense') and l.fs_line <> 'tax'),0) as actual,
        coalesce((select sum(case when a.type = 'income' then b.amount else -b.amount end) from budgets b join accounts a on a.id = b.account_id where b.org_id = $1 and b.fy = p.fy and b.period_no = p.number and a.fs_line <> 'tax'),0) as budget
      from periods p where p.org_id = $1 and p.fy = $2 and p.number <= $3 order by p.number`, [ctx.org.id, period.fy, period.number]);
   const margin = (s: typeof now.actual) => (s.turnover ? (s.gross / s.turnover) * 100 : null), mg = margin(now.actual), mgY = margin(ytd.actual);
@@ -188,21 +189,38 @@ export async function pack(ctx: Ctx, periodId?: string): Promise<Pack> {
 }
 
 export interface Decision { what: string; why: string; by: string | null; worth: number | null; href: string }
+/** The largest few on their own and the rest in one line, so that a long list never hides what matters. The order is kept. */
+function few<T>(all: T[], most: number, worth: (x: T) => number, line: (x: T) => Decision, rest: (n: number, worth: number) => Decision): Decision[] {
+  if (all.length <= most + 1) return all.map(line);
+  const top = new Set([...all].sort((a, b) => worth(b) - worth(a)).slice(0, most)), others = all.filter((x) => !top.has(x));
+  return [...all.filter((x) => top.has(x)).map(line), rest(others.length, sum(others, worth))];
+}
 /** What someone senior has to decide or keep an eye on, taken from the records rather than from memory. */
 export async function decisions(ctx: Ctx, ahead?: Awaited<ReturnType<typeof cashForecast>> | null): Promise<Decision[]> {
   const out: Decision[] = [], on = (k: Parameters<typeof hasModule>[1]) => hasModule(ctx.org, k);
   const cashLow = ahead && Math.min(ahead.lowest.amount, ahead.lowestPlanned.amount);
   if (ahead && cashLow !== null && (cashLow as number) < 0) { const w = ahead.lowest.amount < 0 ? ahead.lowest : ahead.lowestPlanned; out.push({ what: 'Plan for a cash shortfall', why: `The forecast falls to ${whole(w.amount)}.`, by: w.week, worth: Math.abs(w.amount), href: '/banking/forecast' }); }
-  if (on('contracts')) for (const r of await worthReviewing(ctx)) out.push({ what: `Decide about ${r.contract.title}`, why: `${capital(r.reasons.join('. ').replace(/(\. )([a-z])/g, (_, a, b) => a + b.toUpperCase()))}.`, by: r.days >= 0 ? r.notice : null, worth: r.saving || null, href: `/contracts/${r.contract.id}` });
-  if (on('receivables')) for (const s of (await openSales(ctx, ctx.today)).filter((x) => x.kind === 'invoice' && (x.disputed || daysBetween(x.due, ctx.today) > 60))) out.push(s.disputed ? { what: `Settle the dispute with ${s.party}`, why: `${s.number} is ${daysBetween(s.due, ctx.today)} days past its due date and the customer disputes it.`, by: null, worth: s.outstanding, href: `/receivables/${s.id}` } : { what: `Collect what ${s.party} owes`, why: `${s.number} is ${daysBetween(s.due, ctx.today)} days late and every reminder has been sent.`, by: null, worth: s.outstanding, href: `/receivables/${s.id}` });
+  if (on('contracts')) out.push(...few(await worthReviewing(ctx), 10, (r) => r.saving ?? 0, (r) => ({ what: `Decide about ${r.contract.title}`, why: `${capital(r.reasons.join('. ').replace(/(\. )([a-z])/g, (_, a, b) => a + b.toUpperCase()))}.`, by: r.days >= 0 ? r.notice : null, worth: r.saving || null, href: `/contracts/${r.contract.id}` }),
+    (n, worth) => ({ what: `Decide about ${n} more contracts`, why: 'Each has a reason to look at it before it renews.', by: null, worth: worth || null, href: '/contracts' })));
+  if (on('receivables')) {
+    const old = (await openSales(ctx, ctx.today)).filter((x) => x.kind === 'invoice' && (x.disputed || daysBetween(x.due, ctx.today) > 60)), late = (d: string) => daysBetween(d, ctx.today);
+    out.push(...few(old.filter((s) => s.disputed), 5, (s) => s.outstanding, (s) => ({ what: `Settle the dispute with ${s.party}`, why: `${s.number} is ${late(s.due) > 0 ? `${late(s.due)} days past its due date and the customer disputes it` : 'disputed by the customer'}.`, by: null, worth: s.outstanding, href: `/receivables/${s.id}` }),
+      (n, worth) => ({ what: `Settle ${n} smaller disputes`, why: 'Customers dispute these invoices, so reminders have stopped.', by: null, worth, href: '/receivables?view=disputed' })));
+    // One line for each customer, however many of their invoices are late.
+    const owing = [...Map.groupBy(old.filter((s) => !s.disputed), (s) => s.party_id).values()].map((xs) => ({ party: xs[0].party, id: xs[0].party_id, xs, oldest: Math.max(...xs.map((x) => late(x.due))), worth: sum(xs, (x) => x.outstanding) }));
+    out.push(...few(owing, 5, (o) => o.worth, (o) => ({ what: `Collect what ${o.party} owes`, why: o.xs.length === 1 ? `${o.xs[0].number} is ${o.oldest} days late.` : `${o.xs.length} invoices are over 60 days late, the oldest by ${o.oldest} days.`, by: null, worth: o.worth, href: o.xs.length === 1 ? `/receivables/${o.xs[0].id}` : `/receivables/customers/${o.id}` }),
+      (n, worth) => ({ what: `Collect from ${n} more customers`, why: 'Each has an invoice over 60 days late.', by: null, worth, href: '/receivables?view=late' })));
+  }
   if (on('budgeting')) {
-    for (const b of (await byAccount(ctx, ctx.today)).filter((x) => x.budget > 0 && x.available < 0 && -x.available > Math.max(50_000, x.budget * 0.05))) out.push({ what: `Bring ${b.name} back within budget, ${b.department}`, why: `Spending, orders and requests come to ${whole(b.budget - b.available)} against ${whole(b.budget)} for the year.`, by: null, worth: -b.available, href: `/reports/budget-position?department=${b.department_id}` });
+    out.push(...few((await byAccount(ctx, ctx.today)).filter((x) => x.budget > 0 && x.available < 0 && -x.available > Math.max(50_000, x.budget * 0.05)), 5, (b) => -b.available, (b) => ({ what: `Bring ${b.name} back within budget, ${b.department}`, why: `Spending, orders and requests come to ${whole(b.budget - b.available)} against ${whole(b.budget)} for the year.`, by: null, worth: -b.available, href: `/reports/budget-position?department=${b.department_id}` }),
+      (n, worth) => ({ what: `Bring ${n} more budgets back within their limits`, why: 'Spending, orders and requests come to more than the budget for the year.', by: null, worth, href: '/reports/budget-position' })));
     const [t] = await ctx.db.q<{ n: number; total: number }>("select count(*) as n, coalesce(sum(amount),0) as total from budget_transfers where org_id = $1 and status = 'requested'", [ctx.org.id]);
     if (t.n) out.push({ what: `Decide ${t.n === 1 ? 'a budget transfer' : `${t.n} budget transfers`}`, why: 'Someone has asked to move budget between accounts.', by: null, worth: t.total, href: '/budgets/transfers' });
   }
   if (on('payables')) {
     const up = (await priceChanges(ctx, yearOf(ctx, ctx.today).start, ctx.today)).filter((p) => p.extra >= 100_000);
-    for (const p of up) out.push({ what: `Ask ${p.supplier} about their prices`, why: `${p.item} went from ${money(p.first)} to ${money(p.latest)}.`, by: null, worth: p.extra, href: '/reports/price-changes' });
+    out.push(...few(up, 5, (p) => p.extra, (p) => ({ what: `Ask ${p.supplier} about their prices`, why: `${p.item} went from ${money(p.first)} to ${money(p.latest)}.`, by: null, worth: p.extra, href: '/reports/price-changes' }),
+      (n, worth) => ({ what: `Look at ${n} more price rises`, why: 'Each has cost at least £1,000 more this year.', by: null, worth, href: '/reports/price-changes' })));
     const [h] = await ctx.db.q<{ n: number; total: number }>("select count(*) as n, coalesce(sum(gross),0) as total from ap_invoices where org_id = $1 and status = 'on_hold' and received_date < $2::date - 14", [ctx.org.id, ctx.today]);
     if (h.n) out.push({ what: `Clear ${h.n === 1 ? 'an invoice' : `${h.n} invoices`} held for over two weeks`, why: 'The supplier will not be paid until the difference is settled.', by: null, worth: h.total, href: '/reports/invoices-on-hold' });
   }

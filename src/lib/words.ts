@@ -2,3 +2,44 @@
 export const full = (s: string): string => { const t = s.trim(); return !t || /[.!?]["')]?$/.test(t) ? t : `${t}.`; };
 /** Capitalises the first letter and leaves the rest alone. */
 export const upper = (s: string): string => (s ? s[0].toUpperCase() + s.slice(1) : s);
+
+// Numbers and names in other people's words -------------------------------------------------------
+
+/** Letters and digits only, so spacing and punctuation make no difference. */
+export const bare = (s: string): string => s.toUpperCase().replace(/[^A-Z0-9]/g, '');
+/** The same text is held against hundreds of names in turn, so the last one is kept. */
+let last = { text: '', bare: '' };
+const bareText = (text: string): string => (last.text === text ? last : (last = { text, bare: bare(text) })).bare;
+/** Words that introduce a number: "INV104" and "Ref: 104" both quote an invoice numbered 104, and "VSI-104" doesn't. */
+const INTRODUCES = /^(?:INV|INVOICES?|INVNO|NO|NUM|NUMBER|REF|REFERENCE|BILL)$/;
+/** Looks for one document number. It has to be the whole number, so 104 isn't found in 1045, in £1,104.50 or in 2026-104. */
+function places(text: string, number: string): [number, number][] {
+  const parts = number.toUpperCase().match(/[A-Z]+|\d+/g), out: [number, number][] = [];
+  if (!parts) return out;
+  const digitFirst = /\d/.test(parts[0]), digitLast = /\d/.test(parts.at(-1)!), re = new RegExp(parts.join('[^A-Z0-9]{0,3}'), 'g');
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    const end = m.index + m[0].length, before = text.slice(0, m.index), after = text.slice(end), stuck = /([A-Z]+)[^A-Z0-9\s]{0,2}$/.exec(before)?.[1];
+    const starts = digitFirst ? !/\d[.,/-]?$/.test(before) && (!stuck || INTRODUCES.test(stuck)) : !(parts[0].length < 3 && /[A-Z]$/.test(before));
+    const ends = !digitLast ? !/^[A-Z]/.test(after) : !/^\d/.test(after) && !(digitFirst && /^(?:[A-Z]|[.,/-]\d)/.test(after));
+    if (starts && ends) out.push([m.index, end]); else re.lastIndex = m.index + 1;
+  }
+  return out;
+}
+/** Prepares a list of numbered documents, and then says which of them some text quotes. The longest numbers are looked for first, so INV-104A isn't taken for INV-104 as well. */
+export function quoting<T>(all: T[], number: (x: T) => string): (text: string) => T[] {
+  const list = all.map((x) => ({ x, n: number(x), b: bare(number(x)) })).filter((i) => i.b).sort((a, b) => b.b.length - a.b.length);
+  return (text) => {
+    const flat = bare(text), found = new Set<string>(); let left = text.toUpperCase();
+    for (const i of list) if (!found.has(i.n) && flat.includes(i.b)) for (const [from, to] of places(left, i.n)) { found.add(i.n); left = left.slice(0, from) + '\n'.repeat(to - from) + left.slice(to); }
+    return found.size ? all.filter((x) => found.has(number(x))) : [];
+  };
+}
+/** Whether a number settles the matter without other evidence. "104" could be part of an address. */
+export const distinctive = (number: string): boolean => { const b = bare(number); return /\d/.test(b) && b.length >= (/[A-Z]/.test(b) ? 4 : 5); };
+/** Whether text names someone. Banks cut names short, so the first ten letters are enough, but a short name has to be a word of its own. */
+export function naming(name: string): (text: string) => boolean {
+  const w = bare(name.replace(/\b(ltd|limited|plc|llp|the|council)\b/gi, ''));
+  if (w.length < 4) return () => false;
+  if (w.length < 6) { const re = new RegExp(`(?<![A-Z0-9])${[...w].join('[^A-Z0-9]?')}(?![A-Z0-9])`); return (text) => re.test(text.toUpperCase()); }
+  const start = w.slice(0, 10); return (text) => bareText(text).includes(start);
+}

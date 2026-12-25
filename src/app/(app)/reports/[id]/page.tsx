@@ -19,7 +19,7 @@ import { addDays, addMonths, startOfMonth } from '@/lib/dates';
 import { full } from '@/lib/words';
 
 const WHO: Partial<Record<Need, [string, string, (c: Ctx) => Promise<Pick[]>]>> = { department: ['Department', 'All departments', departmentList], account: ['Account', 'Choose an account', (c) => accountsFor(c, 'all')], supplier: ['Supplier', 'Choose a supplier', supplierList], customer: ['Customer', 'Choose a customer', customerList], bank: ['Bank account', 'Choose an account', bankList] };
-const NEEDED: Need[] = ['account', 'supplier', 'customer'];
+const NEEDED: Need[] = ['account', 'supplier', 'customer'], NOBODY: Partial<Record<Need, string>> = { supplier: 'You have no suppliers yet, so there is nothing to show.', customer: 'You have no customers yet, so there is nothing to show.' };
 /** Periods people ask for by name. Choosing one fills in both dates. */
 function spans(c: Ctx): { id: string; label: string }[] {
   const y = yearOf(c, c.today), m = lastMonth(c), month = startOfMonth(c.today), into = Math.floor(((Number(month.slice(5, 7)) - Number(y.start.slice(5, 7)) + 12) % 12) / 3) * 3, quarter = addMonths(y.start, into), last = yearOf(c, addDays(y.start, -1));
@@ -48,7 +48,7 @@ export default async function ReportPage({ params, searchParams }: { params: Pro
       {list && <label className="field search"><span>Find in this report</span><input type="search" name="find" defaultValue={q.find} /></label>}{q.sort && <input type="hidden" name="sort" value={q.sort} />}
       <button className="btn" type="submit">Show</button>
     </Filters>}
-    {missing && <p className="empty">{`${WHO[missing]![1]} to see this report.`}</p>}{wrong && <p className="empty">{wrong}</p>}
+    {missing && <p className="empty">{(!lists.find((l) => l.need === missing)?.list.length && NOBODY[missing]) || `${WHO[missing]![1]} to see this report.`}</p>}{wrong && <p className="empty">{wrong}</p>}
     {chart && <Chart chart={chart} />}
     {result && <>{q.find && list && <p className="more">{`${result.rows.length} of ${done!.result.rows.length} rows match “${q.find.trim()}”.`}</p>}<div className={`sect report ${result.cols.length > 8 ? 'many' : ''}`}><ResultTable result={result} caption={r.title} limit={n} sort={list ? { by: q.sort ?? '', to: (sort) => linkTo(here, { ...keep, sort }) } : undefined} /></div></>}
     {result && result.rows.length > n && <p className="more">{`The first ${n} of ${result.rows.length} rows are shown. The downloads have them all. `}<Link href={linkTo(here, { ...keep, all: '1' })} scroll={false}>Show every row</Link></p>}

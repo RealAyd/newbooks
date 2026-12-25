@@ -8,11 +8,11 @@ import { lastMonth } from '../reports/variance';
 import { unsupported } from './check';
 import { auditEvidence, customerPosition, invoices, look, managementPack, report, supplierPosition, trace } from './tools';
 import type { Answer, Found, Turn } from './types';
-import { showDate, showMonth } from '@/lib/dates';
+import { isDay, showDate, showMonth } from '@/lib/dates';
 import { money } from '@/lib/money';
 
 const MOST_ROWS = 150, MOST_STEPS = 12;
-const cell = (v: Value | undefined, c: Col): string => (v === null || v === undefined ? '' : typeof v === 'string' ? (c.kind === 'date' ? showDate(v) : v.replace(/\s+/g, ' ')) : c.kind === 'money' ? money(v) : c.kind === 'pct' ? `${v.toFixed(1)}%` : String(v));
+const cell = (v: Value | undefined, c: Col): string => (v === null || v === undefined ? '' : typeof v === 'string' ? (c.kind === 'date' && isDay(v) ? showDate(v) : v.replace(/\s+/g, ' ')) : c.kind === 'money' ? money(v) : c.kind === 'pct' ? `${v.toFixed(1)}%` : String(v));
 
 /** A lookup as the model reads it: the same words and figures the person will see, already formatted. */
 export function asText(f: Found, n: number): string {

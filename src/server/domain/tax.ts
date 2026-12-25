@@ -21,21 +21,22 @@ export async function nextVatPeriod(ctx: Ctx): Promise<{ start: Day; end: Day }>
 
 /** Sales, purchases and other VAT entries up to a date. They are the ones not declared yet, or the ones on a finished return. */
 async function vatDocs(ctx: Ctx, start: Day, end: Day, on: string | null = null): Promise<{ sales: VatDoc[]; buys: VatDoc[]; other: (VatDoc & { control: string })[] }> {
-  const inside = (Object.keys(TAX) as TaxCode[]).filter((k) => TAX[k].inVat);
+  const inside = (Object.keys(TAX) as TaxCode[]).filter((k) => TAX[k].inVat), of = on ? 'i.vat_return_id = $5' : '$5::uuid is null and i.vat_return_id is null';
   const sales = await ctx.db.q<VatDoc>(
     `select i.id, 'sale' as type, i.number, c.name as party, i.invoice_date as date, i.invoice_date < $4 as late, '/receivables/' || i.id as href,
        (case when i.kind = 'credit_note' then -1 else 1 end) * coalesce((select sum(l.net) from ar_invoice_lines l where l.invoice_id = i.id and l.tax_code = any($3::text[])),0) as net,
        (case when i.kind = 'credit_note' then -1 else 1 end) * i.vat as vat
-     from ar_invoices i join customers c on c.id = i.customer_id where i.org_id = $1 and i.status <> 'draft' and not i.opening and i.vat_return_id is not distinct from $5 and i.invoice_date <= $2 order by i.invoice_date, i.number`, [ctx.org.id, end, inside, start, on]);
+     from ar_invoices i join customers c on c.id = i.customer_id where i.org_id = $1 and i.status <> 'draft' and not i.opening and ${of} and i.invoice_date <= $2 order by i.invoice_date, i.number`, [ctx.org.id, end, inside, start, on]);
   const buys = await ctx.db.q<VatDoc>(
     `select i.id, 'purchase' as type, i.supplier_ref as number, s.name as party, i.invoice_date as date, i.invoice_date < $4 as late, '/payables/' || i.id as href,
-       (case when i.kind = 'credit_note' then -1 else 1 end) * coalesce((select sum(l.net) from ap_invoice_lines l where l.invoice_id = i.id and l.tax_code = any($3::text[])),0) as net,
-       (case when i.kind = 'credit_note' then -1 else 1 end) * coalesce((select sum(l.vat) from ap_invoice_lines l join accounts a on a.id = l.account_id where l.invoice_id = i.id and not a.vat_blocked),0) as vat
-     from ap_invoices i join suppliers s on s.id = i.supplier_id where i.org_id = $1 and i.status in ('posted','paid') and not i.opening and i.vat_return_id is not distinct from $5 and i.invoice_date <= $2 order by i.invoice_date, i.number`, [ctx.org.id, end, inside, start, on]);
+       (case when i.kind = 'credit_note' then -1 else 1 end) * coalesce(t.net, 0) as net, (case when i.kind = 'credit_note' then -1 else 1 end) * coalesce(t.vat, 0) as vat
+     from ap_invoices i join suppliers s on s.id = i.supplier_id
+       left join lateral (select sum(l.net) filter (where l.tax_code = any($3::text[])) as net, sum(l.vat) filter (where not a.vat_blocked) as vat from ap_invoice_lines l join accounts a on a.id = l.account_id where l.invoice_id = i.id) t on true
+     where i.org_id = $1 and i.status in ('posted','paid') and not i.opening and ${of} and i.invoice_date <= $2 order by i.invoice_date, i.number`, [ctx.org.id, end, inside, start, on]);
   const other = await ctx.db.q<VatDoc & { control: string }>(
     `select l.id, 'entry' as type, l.number, l.journal_description as party, l.date, l.date < $3 as late, l.control, 0 as net, case when l.control = 'vat_out' then -l.amount else l.amount end as vat, '/ledger/journals/' || l.journal_id as href
      from ledger_lines l where l.org_id = $1 and l.control in ('vat_out','vat_in') and l.source not in ('ar_invoice','ar_credit','ap_invoice','ap_credit','opening','vat_return') and l.date <= $2
-       and (select v.vat_return_id from vat_return_lines v where v.journal_line_id = l.id) is not distinct from $4 order by l.date`, [ctx.org.id, end, start, on]);
+       and ${on ? 'exists (select 1 from vat_return_lines v where v.journal_line_id = l.id and v.vat_return_id = $4)' : '$4::uuid is null and not exists (select 1 from vat_return_lines v where v.journal_line_id = l.id)'} order by l.date`, [ctx.org.id, end, start, on]);
   return { sales, buys, other };
 }
 /**
@@ -50,7 +51,7 @@ export async function vatReturn(ctx: Ctx, start: Day, end: Day): Promise<VatRetu
   const docs = [...sales, ...buys, ...other];
 
   // The check: these documents against what the VAT accounts say, leaving out what earlier returns cleared and anything after the end date.
-  const [{ bal }] = await ctx.db.q<{ bal: number }>("select coalesce(-sum(l.amount),0) as bal from ledger_lines l where l.org_id = $1 and l.control in ('vat_out','vat_in') and l.source <> 'opening'", [ctx.org.id]);
+  const [{ bal }] = await ctx.db.q<{ bal: number }>("select (select coalesce(sum(amount),0) from ledger_lines where org_id = $1 and source = 'opening' and control in ('vat_out','vat_in')) - (select coalesce(sum(amount),0) from ledger_totals where org_id = $1 and control in ('vat_out','vat_in')) as bal", [ctx.org.id]);
   const [{ after }] = await ctx.db.q<{ after: number }>(
     `select coalesce(sum(v),0) as after from (
        select (case when kind = 'credit_note' then -vat else vat end) as v from ar_invoices where org_id = $1 and status <> 'draft' and not opening and vat_return_id is null and invoice_date > $2
@@ -174,7 +175,7 @@ export async function ctEstimate(ctx: Ctx, fy: number): Promise<CtResult> {
   steps.push({ label: 'Taxable profit', amount: taxable, total: true });
   const t = ctOn(taxable, inputs.associated);
   steps.push({ label: 'Corporation tax', amount: t.tax, total: true, note: t.relief ? `25% of ${money(taxable)} is ${money(mulDiv(taxable, 2500, 10000))}, less ${money(t.relief)} marginal relief` : t.rate });
-  const [{ already }] = await ctx.db.q<{ already: number }>("select coalesce(sum(amount),0) as already from ledger_lines where org_id = $1 and control = 'ct_charge' and date between $2 and $3", [ctx.org.id, start, end]);
+  const [{ already }] = await ctx.db.q<{ already: number }>("select coalesce(sum(amount),0) as already from ledger_totals where org_id = $1 and control = 'ct_charge' and date between $2 and $3", [ctx.org.id, start, end]);
   const assumptions = [
     'This is an estimate for planning. It is not a tax computation to file.',
     `Rates were checked on GOV.UK for periods up to ${showDate(CT_CHECKED_TO)}.${end > CT_CHECKED_TO ? ' This year runs past that date, so check whether the rates have changed.' : ''}`,

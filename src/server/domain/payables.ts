@@ -6,6 +6,7 @@ import { isTaxCode, vatOn } from './tax-codes';
 import { askReceiver } from './purchasing';
 import { addDays, Day, isDay, relative, showDate } from '@/lib/dates';
 import { lineTotal, money, qtyText, sum } from '@/lib/money';
+import { bare, quoting } from '@/lib/words';
 
 export interface InvoiceLineIn { description: string; qty: number; unitPrice: number; net?: number; vat?: number; taxCode: string; accountId?: string | null; departmentId?: string | null; fundId?: string | null }
 export interface InvoiceIn {
@@ -683,11 +684,14 @@ export async function answerEnquiry(ctx: Ctx, messageId: string): Promise<string
   const m = await one(ctx, 'select * from messages where org_id = $1 and id = $2', [ctx.org.id, messageId]);
   if (!m.supplier_id) return null;
   const sup = await one(ctx, 'select * from suppliers where org_id = $1 and id = $2', [ctx.org.id, m.supplier_id]);
-  const bare = (s: string) => s.toUpperCase().replace(/[^A-Z0-9]/g, ''), asked = `${m.subject}\n${m.body}`, text = bare(asked);
+  const asked = `${m.subject}\n${m.body}`;
   const all = await ctx.db.q<ApInvoice>("select * from ap_invoices where org_id = $1 and supplier_id = $2 and kind = 'invoice' order by invoice_date desc", [ctx.org.id, m.supplier_id]);
-  const named = all.filter((i) => { const r = bare(i.supplier_ref); return r.length >= 3 && text.includes(r); });
-  // Numbers they quote that match nothing here. A reference always has a digit in it, so "invoice for" isn't taken for one.
-  const missing = [...new Set([...asked.matchAll(/\b(?:invoices?|inv)(?:\s+(?:number|no|ref|reference))?[\s#:.]*((?=[A-Z/-]*\d)[A-Z0-9][A-Z0-9/-]{2,})/gi)].map((x) => x[1]!))].filter((q) => !named.some((i) => bare(q).includes(bare(i.supplier_ref)) || bare(i.supplier_ref).includes(bare(q))));
+  // Numbers introduced as invoices. A reference always has a digit in it, so "invoice for" isn't taken for one.
+  const spoken = [...new Set([...asked.matchAll(/\b(?:invoices?|inv)(?:\s+(?:number|no|ref|reference))?[\s#:.]*((?=[A-Z/-]*\d)[A-Z0-9][A-Z0-9/-]{2,})/gi)].map((x) => x[1]!))];
+  // Either side may leave the letters off: "invoice 1045" for NL-1045, or NL-1045 for one recorded here as 1045.
+  const digits = (r: string) => bare(r).replace(/^[A-Z]+/, ''), same = (q: string, r: string) => bare(q) === bare(r) || (digits(q).length >= 3 && digits(q) === digits(r) && (bare(q) === digits(q) || bare(r) === digits(r)));
+  const refs = quoting(all.filter((i) => bare(i.supplier_ref).length >= 3), (i) => i.supplier_ref), quoted = new Set(refs(asked)), named = all.filter((i) => quoted.has(i) || spoken.some((q) => same(q, i.supplier_ref)));
+  const missing = spoken.filter((q) => !refs(q).length && !named.some((i) => same(q, i.supplier_ref)));
   const about = named.length ? named : all.filter((i) => !['paid', 'rejected'].includes(i.status));
   const parts: string[] = [];
   for (const i of about.slice(0, 10)) {

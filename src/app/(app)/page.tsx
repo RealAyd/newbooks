@@ -46,9 +46,10 @@ export default async function Home() {
   const month = await closeChecksFor(c), books = month && allowed(c, 'ledger.view') ? <MonthEnd p={month.period} checks={month.checks} /> : null, left = month?.checks.filter((k) => k.state === 'todo').length ?? 0;
   if (c.role === 'finance_assistant') return <Page title={waiting(tasks.length)} lead={today} actions={<><Go href="/payables/add">Add invoices</Go>{hasModule(c.org, 'banking') && <Go plain href="/banking/import">Bring in a bank statement</Go>}</>}><div className="main-side"><div><MyWork plain c={c} tasks={tasks} /><Waiting c={c} /></div><DoneForYou c={c} /></div></Page>;
 
+  if (c.role === 'finance_manager') return <Page title={waiting(tasks.length)} lead={`${today}. ${month ? `${month.period.name} has ${left ? `${left} check${left === 1 ? '' : 's'}` : 'nothing'} left before it can be closed.` : 'Every finished month is closed.'}`}><div className="main-side"><div><MyWork plain c={c} tasks={tasks} /><Waiting c={c} /></div><div>{books}<DoneForYou c={c} /></div></div></Page>;
+
   const latest = (await packPeriods(c)).length ? await makePack(c) : null, top = latest?.sections.find((s) => s.id === 'summary');
   if (c.role === 'management_accountant') return <Page title={month ? `${month.period.name} is open, with ${left ? `${left} check${left === 1 ? '' : 's'} left` : 'nothing left to check'}` : 'Every finished month is closed'} lead={`${today}. ${top?.headline ?? ''}`} actions={<Go href="/pack">Prepare the management accounts</Go>}><div className="main-side"><div>{books}<MyWork c={c} tasks={tasks} /></div><DoneForYou c={c} /></div>{latest && <Reasons pack={latest} />}</Page>;
-  if (c.role === 'finance_manager') return <Page title={waiting(tasks.length)} lead={`${today}. ${month ? `${month.period.name} has ${left ? `${left} check${left === 1 ? '' : 's'}` : 'nothing'} left before it can be closed.` : 'Every finished month is closed.'}`}><div className="main-side"><div><MyWork plain c={c} tasks={tasks} /><Waiting c={c} /></div><div>{books}<DoneForYou c={c} /></div></div></Page>;
 
   // Directors and the chief executive read the business first, then what needs them.
   return <Page title={top?.headline ?? waiting(tasks.length)} lead={today} actions={latest && <Go href={`/pack/${latest.period.id}`}>Open the management accounts</Go>}>

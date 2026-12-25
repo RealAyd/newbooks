@@ -14,7 +14,7 @@ export async function position(ctx: Ctx, accountId: string | null, departmentId:
   const [r] = await ctx.db.q<{ budget: number; actual: number; committed: number; reserved: number }>(
     `select
       (select coalesce(sum(b.amount),0) from budgets b join accounts a on a.id = b.account_id where b.org_id = $1 and b.fy = $4 and a.type = 'expense' and ($2::uuid is null or b.account_id = $2) and ($3::uuid is null or b.department_id = $3)) as budget,
-      (select coalesce(sum(l.amount),0) from ledger_lines l where l.org_id = $1 and l.date between $5 and $6 and l.account_type = 'expense' and ($2::uuid is null or l.account_id = $2) and ($3::uuid is null or l.department_id = $3)) as actual,
+      (select coalesce(sum(l.amount),0) from ledger_totals l where l.org_id = $1 and l.date between $5 and $6 and l.account_type = 'expense' and ($2::uuid is null or l.account_id = $2) and ($3::uuid is null or l.department_id = $3)) as actual,
       (select coalesce(sum(round((p.qty - p.received) * p.unit_price)),0) from po_line_position p join accounts a on a.id = p.account_id where p.org_id = $1 and p.po_status in ('open','part_received') and a.type = 'expense' and p.po_date >= $5 and ($2::uuid is null or p.account_id = $2) and ($3::uuid is null or p.department_id = $3)) as committed,
       (select coalesce(sum(round(l.qty * l.unit_price)),0) from requisition_lines l join requisitions q on q.id = l.requisition_id join accounts a on a.id = l.account_id where l.org_id = $1 and q.status in ('submitted','approved') and a.type = 'expense' and q.id is distinct from $7::uuid and ($2::uuid is null or l.account_id = $2) and ($3::uuid is null or q.department_id = $3)) as reserved`,
     [ctx.org.id, accountId, departmentId, y.fy, y.start, y.end, exceptRequisition ?? null]);
@@ -25,17 +25,18 @@ export interface BudgetRow { account_id: string; code: string; name: string; dep
 export async function byAccount(ctx: Ctx, at: Day, departmentId?: string | null): Promise<BudgetRow[]> {
   const y = yearOf(ctx, at);
   const rows = await ctx.db.q<Omit<BudgetRow, 'available'>>(
-    `with keys as (
-       select account_id, department_id from budgets where org_id = $1 and fy = $2
-       union select account_id, department_id from ledger_lines where org_id = $1 and date between $3 and $4 and account_type = 'expense' and department_id is not null
-       union select account_id, department_id from po_line_position where org_id = $1 and po_status in ('open','part_received'))
-     select a.id as account_id, a.code, a.name, d.id as department_id, d.name as department,
-       coalesce((select sum(amount) from budgets b where b.org_id = $1 and b.fy = $2 and b.account_id = a.id and b.department_id = d.id),0) as budget,
-       coalesce((select sum(b.amount) from budgets b join periods p on p.org_id = b.org_id and p.fy = b.fy and p.number = b.period_no where b.org_id = $1 and b.fy = $2 and b.account_id = a.id and b.department_id = d.id and p.start_date <= $5),0) as ytd_budget,
-       coalesce((select sum(l.amount) from ledger_lines l where l.org_id = $1 and l.date between $3 and $4 and l.account_id = a.id and l.department_id = d.id),0) as actual,
-       coalesce((select sum(round((p.qty - p.received) * p.unit_price)) from po_line_position p where p.org_id = $1 and p.po_status in ('open','part_received') and p.account_id = a.id and p.department_id = d.id),0) as committed,
-       coalesce((select sum(round(l.qty * l.unit_price)) from requisition_lines l join requisitions q on q.id = l.requisition_id where l.org_id = $1 and q.status in ('submitted','approved') and l.account_id = a.id and q.department_id = d.id),0) as reserved
-     from keys k join accounts a on a.id = k.account_id join departments d on d.id = k.department_id
+    `with b as (
+       select b.account_id, b.department_id, sum(b.amount) as budget, coalesce(sum(b.amount) filter (where p.start_date <= $5), 0) as ytd
+       from budgets b left join periods p on p.org_id = b.org_id and p.fy = b.fy and p.number = b.period_no where b.org_id = $1 and b.fy = $2 group by 1, 2),
+     l as (select account_id, department_id, sum(amount) as actual from ledger_totals where org_id = $1 and date between $3 and $4 and account_type = 'expense' and department_id is not null group by 1, 2),
+     o as (select account_id, department_id, sum(round((qty - received) * unit_price)) as committed from po_line_position where org_id = $1 and po_status in ('open','part_received') group by 1, 2),
+     q as (select l.account_id, q.department_id, sum(round(l.qty * l.unit_price)) as reserved from requisition_lines l join requisitions q on q.id = l.requisition_id where q.org_id = $1 and q.status in ('submitted','approved') group by 1, 2),
+     k as (select account_id, department_id from b union select account_id, department_id from l union select account_id, department_id from o union select account_id, department_id from q)
+     select a.id as account_id, a.code, a.name, d.id as department_id, d.name as department, coalesce(b.budget, 0) as budget, coalesce(b.ytd, 0) as ytd_budget,
+       coalesce(l.actual, 0) as actual, coalesce(o.committed, 0) as committed, coalesce(q.reserved, 0) as reserved
+     from k join accounts a on a.id = k.account_id join departments d on d.id = k.department_id
+       left join b on b.account_id = a.id and b.department_id = d.id left join l on l.account_id = a.id and l.department_id = d.id
+       left join o on o.account_id = a.id and o.department_id = d.id left join q on q.account_id = a.id and q.department_id = d.id
      where a.type = 'expense' and ($6::uuid is null or d.id = $6) order by d.name, a.code`, [ctx.org.id, y.fy, y.start, y.end, at, departmentId ?? null]);
   return rows.map((r) => ({ ...r, available: r.budget - r.actual - r.committed - r.reserved }));
 }
@@ -93,7 +94,7 @@ export async function prepareBudget(ctx: Ctx, fy: number, from: 'budget' | 'actu
       const done = (await c.db.q<{ number: number }>('select number from periods where org_id = $1 and fy = $2 and end_date < $3', [c.org.id, fy - 1, c.today])).map((p) => p.number);
       if (!done.length) throw new UserError('No month of the year before has finished yet. Start from its budget instead.');
       for (const b of base.values()) for (const n of done) b.months[n - 1] = 0;
-      const acts = await c.db.q<{ account_id: string; department_id: string; type: string; period_no: number; amount: number }>("select account_id, department_id, account_type as type, period_no, sum(case when account_type = 'income' then -amount else amount end) as amount from ledger_lines where org_id = $1 and fy = $2 and period_no = any($3::int[]) and account_type in ('income','expense') and department_id is not null group by 1, 2, 3, 4", [c.org.id, fy - 1, done]);
+      const acts = await c.db.q<{ account_id: string; department_id: string; type: string; period_no: number; amount: number }>("select account_id, department_id, account_type as type, period_no, sum(case when account_type = 'income' then -amount else amount end) as amount from ledger_totals where org_id = $1 and fy = $2 and period_no = any($3::int[]) and account_type in ('income','expense') and department_id is not null group by 1, 2, 3, 4", [c.org.id, fy - 1, done]);
       for (const a of acts) { const k = `${a.account_id}:${a.department_id}`, b = base.get(k) ?? { account: a.account_id, department: a.department_id, type: a.type, months: Array<number>(12).fill(0) }; b.months[a.period_no - 1] = a.amount; base.set(k, b); }
     }
     if (!base.size) throw new UserError('There is nothing in the year before to start from. Enter the budget a line at a time.');

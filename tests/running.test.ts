@@ -91,6 +91,12 @@ describe('email that leaves', () => {
     expect(await deliver({ ...c, org: { ...c.org, settings: { ...c.org.settings, [kind]: true } } }, undefined, box)).toBeGreaterThan(0);
     expect(box.sent).toEqual([]); expect((await states(w, [id]))[0].status).toBe('sent');
   });
+  it('knows an invoice by its number with or without the letters, and never by part of another', async () => {
+    const ask = async (body: string) => { const r = await receive(w.as('system'), { from: 'accounts@screens.example', subject: 'Payment', body, attachments: [] }); return (await w.db.q('select body from messages where id = $1', [r.replyId]))[0].body as string; };
+    expect(await ask('When will invoice 4471 be paid?')).not.toContain('no record');
+    expect(await ask('When will invoice NL-44715 be paid?')).toContain('We have no record of invoice NL-44715.');
+    expect(await ask('Please call 020 4471 5522 about invoice NL-4471')).not.toContain('no record');
+  });
 });
 
 describe('email that arrives', () => {

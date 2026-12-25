@@ -21,7 +21,7 @@ export const fundPositions = async (ctx: Ctx, from: Day, to: Day): Promise<FundP
       coalesce(-sum(l.amount) filter (where l.date < $2 and l.account_type in ('income','expense','equity')),0) as opening,
       coalesce(-sum(l.amount) filter (where l.date between $2 and $3 and l.account_type in ('income','equity')),0) as income,
       coalesce(sum(l.amount) filter (where l.date between $2 and $3 and l.account_type = 'expense'),0) as spent
-     from funds f left join ledger_lines l on l.fund_id = f.id where f.org_id = $1 group by f.id order by f.code`, [ctx.org.id, from, to])).map((f: any) => ({ ...f, balance: f.opening + f.income - f.spent }));
+     from funds f left join ledger_totals l on l.org_id = f.org_id and l.fund_id = f.id where f.org_id = $1 group by f.id order by f.code`, [ctx.org.id, from, to])).map((f: any) => ({ ...f, balance: f.opening + f.income - f.spent }));
 
 export async function saveFund(ctx: Ctx, f: { code: string; name: string; restricted: boolean; purpose?: string }, id?: string): Promise<string> {
   need(ctx, 'education.edit');

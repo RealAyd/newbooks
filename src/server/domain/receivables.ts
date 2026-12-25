@@ -4,6 +4,7 @@ import { control, post, postingDate, reverse, Line } from './ledger';
 import { isTaxCode, vatOn } from './tax-codes';
 import { addDays, Day, daysBetween, isDay, showDate } from '@/lib/dates';
 import { lineTotal, money, qtyText, sum } from '@/lib/money';
+import { quoting } from '@/lib/words';
 
 export interface SaleLine { description: string; qty: number; unitPrice: number; taxCode: string; accountId: string; departmentId?: string | null; fundId?: string | null }
 export interface NewSale { kind?: 'invoice' | 'credit_note'; customerId: string; date: Day; dueDate?: Day | null; reference?: string; creditsInvoiceId?: string | null; lines: SaleLine[] }
@@ -129,8 +130,7 @@ export async function recordReceipt(ctx: Ctx, r: NewReceipt): Promise<{ id: stri
 /** Invoice numbers quoted first, then an exact amount, then an exact total. If none fits, a person decides. */
 export async function planAllocation(ctx: Ctx, customerId: string, amount: number, text: string): Promise<{ invoiceId: string; amount: number }[]> {
   const open = await ctx.db.q<{ id: string; number: string; left: number }>("select id, number, gross - paid as left from ar_invoices where org_id = $1 and customer_id = $2 and kind = 'invoice' and status = 'issued' and gross > paid order by due_date, number", [ctx.org.id, customerId]);
-  const t = text.toUpperCase().replace(/[^A-Z0-9]/g, '');
-  const quoted = open.filter((o) => t.includes(o.number.replace(/[^A-Z0-9]/g, '')));
+  const quoted = quoting(open, (o) => o.number)(text);
   const fill = (xs: typeof open) => { let left = amount; const out: { invoiceId: string; amount: number }[] = []; for (const x of xs) { const a = Math.min(left, x.left); if (a > 0) { out.push({ invoiceId: x.id, amount: a }); left -= a; } } return out; };
   if (quoted.length) return fill(quoted);
   const exact = open.filter((o) => o.left === amount);
@@ -242,24 +242,40 @@ export async function chaseOverdue(ctx: Ctx): Promise<number> {
 // Open items at any date -------------------------------------------------------------------------
 
 export interface OpenItem { id: string; number: string; ref: string; party_id: string; party: string; date: Day; due: Day; gross: number; outstanding: number; disputed: boolean; kind: string }
+/**
+ * What was owed on any day, item by item. Years of settled invoices can't change the answer, so only two kinds are
+ * looked at: items not settled now, and items whose settlement changed after the day asked about.
+ */
 export async function openSales(ctx: Ctx, at: Day): Promise<OpenItem[]> {
   return ctx.db.q<OpenItem>(
-    `select * from (
+    `with later as (
+       select a.invoice_id, a.credit_id, a.receipt_id from ar_allocations a where a.org_id = $1 and a.date > $2
+       union all select a.invoice_id, a.credit_id, a.receipt_id from receipts r join ar_allocations a on a.receipt_id = r.id where r.org_id = $1 and r.cancelled_on > $2
+     ), look as (
+       select id from ar_invoices where org_id = $1 and paid < gross union select id from receipts where org_id = $1 and allocated < amount
+       union select invoice_id from later union select credit_id from later where credit_id is not null union select receipt_id from later where receipt_id is not null
+     )
+     select * from (
        select i.id, i.number, i.number as ref, u.id as party_id, u.name as party, i.invoice_date as date, i.due_date as due, i.gross, i.kind, i.disputed,
          (case when i.kind = 'credit_note' then -1 else 1 end) * (i.gross - coalesce((select sum(a.amount) from ar_allocations a left join receipts x on x.id = a.receipt_id where (a.invoice_id = i.id or a.credit_id = i.id) and a.date <= $2 and (x.cancelled_on is null or x.cancelled_on > $2)),0)) as outstanding
-       from ar_invoices i join customers u on u.id = i.customer_id join journals j on j.id = i.journal_id where i.org_id = $1 and j.date <= $2
+       from look k join ar_invoices i on i.id = k.id join customers u on u.id = i.customer_id join journals j on j.id = i.journal_id where i.org_id = $1 and j.date <= $2
        union all
        select r.id, r.number, coalesce(r.reference, r.number), u.id, u.name, r.date, r.date, r.amount, 'receipt', false,
          -(r.amount - coalesce((select sum(a.amount) from ar_allocations a where a.receipt_id = r.id and a.date <= $2),0))
-       from receipts r join customers u on u.id = r.customer_id join journals j on j.id = r.journal_id where r.org_id = $1 and j.date <= $2 and (r.cancelled_on is null or r.cancelled_on > $2)) x
+       from look k join receipts r on r.id = k.id join customers u on u.id = r.customer_id join journals j on j.id = r.journal_id where r.org_id = $1 and j.date <= $2 and (r.cancelled_on is null or r.cancelled_on > $2)) x
      where outstanding <> 0 order by party, due, number`, [ctx.org.id, at]);
 }
 export async function openPurchases(ctx: Ctx, at: Day): Promise<OpenItem[]> {
   return ctx.db.q<OpenItem>(
-    `select * from (
+    `with look as (
+       select id from ap_invoices where org_id = $1 and paid < gross
+       union select a.invoice_id from payments p join journals pj on pj.id = p.journal_id join payment_allocations a on a.payment_id = p.id where p.org_id = $1 and pj.org_id = $1 and pj.date > $2
+       union select a.invoice_id from payments p join payment_allocations a on a.payment_id = p.id where p.org_id = $1 and p.cancelled_on > $2
+     )
+     select * from (
        select i.id, i.number, i.supplier_ref as ref, s.id as party_id, s.name as party, i.invoice_date as date, i.due_date as due, i.gross, i.kind, i.disputed,
          (case when i.kind = 'credit_note' then -1 else 1 end) * i.gross - coalesce((select sum(a.amount) from payment_allocations a join payments p on p.id = a.payment_id join journals pj on pj.id = p.journal_id where a.invoice_id = i.id and pj.date <= $2 and (p.cancelled_on is null or p.cancelled_on > $2)),0) as outstanding
-       from ap_invoices i join suppliers s on s.id = i.supplier_id join journals j on j.id = i.journal_id where i.org_id = $1 and j.date <= $2) x
+       from look k join ap_invoices i on i.id = k.id join suppliers s on s.id = i.supplier_id join journals j on j.id = i.journal_id where i.org_id = $1 and j.date <= $2) x
      where outstanding <> 0 order by party, due, number`, [ctx.org.id, at]);
 }
 export const BUCKETS = ['Not due', '1 to 30', '31 to 60', '61 to 90', 'Over 90'] as const;

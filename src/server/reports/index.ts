@@ -1,4 +1,4 @@
-import { Ctx, Forbidden, UserError, allowed, hasModule } from '../context';
+import { Ctx, Forbidden, UserError, allowed, hasModule, still } from '../context';
 import { yearOf } from '../domain/ledger';
 import { ACCOUNTS } from './accounts';
 import { TRADING } from './trading';
@@ -25,7 +25,7 @@ export function params(ctx: Ctx, r: Report, q: Record<string, string | undefined
   return { from, to, at: day('at', ['aged-creditors', 'aged-debtors', 'corporation-tax'].includes(r.id) ? ctx.today : m.to), department: pick('department'), account: pick('account'), supplier: pick('supplier'), customer: pick('customer'), bank: pick('bank') };
 }
 export const findReport = (ctx: Ctx, id: string): Report => { const r = REPORTS.find((x) => x.id === id); if (!r) throw new UserError('That report does not exist.'); if (!available(ctx).includes(r)) throw new Forbidden('Your role doesn\'t include this report, or its module is switched off.'); return r; };
-export async function run(ctx: Ctx, id: string, q: Record<string, string | undefined> = {}): Promise<{ report: Report; params: Params; result: Result }> {
+export const run = (reader: Ctx, id: string, q: Record<string, string | undefined> = {}): Promise<{ report: Report; params: Params; result: Result }> => still(reader, async (ctx) => {
   const report = findReport(ctx, id);
   if (report.usual && !q.from && !q.to) { const u = await report.usual(ctx); q = { ...q, from: u.start, to: u.end }; }
   const p = params(ctx, report, q), result = await report.run(ctx, p);
@@ -33,7 +33,7 @@ export async function run(ctx: Ctx, id: string, q: Record<string, string | undef
   for (const r of result.rows) for (const k in r.cells) if (r.cells[k] === 0) r.cells[k] = 0;
   result.headline ??= sentence(ctx, report, p, result);
   return { report, params: p, result };
-}
+});
 
 /** The dates a report covers, in words. */
 export const covers = (r: Report, p: Params, today: string): string => (r.needs.includes('range') ? `${showDate(p.from)} to ${showDate(p.to)}` : r.needs.includes('date') ? `At ${showDate(p.at)}` : `As it stands on ${showDate(today)}`);

@@ -1,15 +1,17 @@
 import { expect } from 'vitest';
-import { freshDb } from './world';
+import { freshDb, openItemsOff, totalsOff } from './world';
 import { seed } from '@/server/seed';
 import { ctxFor } from '@/server/org';
 import type { Ctx } from '@/server/context';
 import { bankAccounts, reconcile } from '@/server/domain/banking';
+import { byAccount, position } from '@/server/domain/budgets';
 import { controlChecks, closeChecks } from '@/server/domain/close';
 import { balanceSheet, periodFor, trialBalance } from '@/server/domain/ledger';
 import { available, asExcel, params, run } from '@/server/reports';
 import { explainAccount, explainMovement, explainSpending, againstBudget, lastMonth } from '@/server/reports/variance';
 import { outlook, scenarios } from '@/server/domain/scenarios';
-import { addMonths, Day } from '@/lib/dates';
+import { shown } from '@/server/reports/types';
+import { addDays, addMonths, Day } from '@/lib/dates';
 import { sum } from '@/lib/money';
 
 /** The demonstration is loaded relative to today, so it has to obey every accounting rule whichever day that is. */
@@ -27,7 +29,17 @@ export async function checkSeed(day: Day): Promise<void> {
       expect((await balanceSheet(c, day)).balances, o.name).toBe(true);
       for (const b of await bankAccounts(c)) expect((await reconcile(c, b.id, day)).difference, `${o.name} ${b.name}`).toBe(0);
       await checkReports(c, o.name);
+      expect(await openItemsOff(c, Array.from({ length: 30 }, (_, n) => addDays(day, -n * 17))), o.name).toEqual([]);
+      // The accounts of each department have to add up to what its budget holder is told is left.
+      const rows = await byAccount(c, day);
+      for (const d of new Set(rows.map((r) => r.department_id))) {
+        const own = rows.filter((r) => r.department_id === d), p = await position(c, null, d, day);
+        for (const k of ['budget', 'actual', 'reserved'] as const) expect(sum(own, (r) => r[k]), `${o.name} ${own[0].department} ${k}`).toBe(p[k]);
+      }
     }
+    expect(await totalsOff(db)).toEqual([]);
+    const one = await db.q('select po_line_id, received, invoiced from po_line_position order by 1'); expect(one.length).toBeGreaterThan(40);
+    expect(await db.q('select po_line_id, received, invoiced from po_line_positions order by 1')).toEqual(one);
     const late = await db.q("select summary from audit_log where at >= $1::date", [day]);
     expect(late, 'nothing is recorded as happening today or later').toEqual([]);
     expect((await db.q("select count(*) as n from messages where direction = 'out' and status in ('queued','failed')"))[0].n).toBe(0);
@@ -57,6 +69,8 @@ async function checkReports(c: Ctx, name: string): Promise<void> {
     const keys = result.cols.map((k) => k.key);
     expect(new Set(keys).size, `${r.id} columns`).toBe(keys.length);
     for (const row of result.rows) for (const k of result.cols) if (k.kind && k.kind !== 'text' && k.kind !== 'date') expect(['number', 'object'], `${r.id} ${k.key}`).toContain(typeof (row.cells[k.key] ?? null));
+    // Printing is part of the report: every cell and every total has to come out as words.
+    for (const cells of [...result.rows.map((x) => x.cells), result.total ?? {}]) for (const k of result.cols) expect(typeof shown(cells[k.key], k.kind), `${r.id} ${k.key}`).toBe('string');
     expect(asExcel(c, r, params(c, r, {}), result).length, `${r.id} for ${p.from}`).toBeGreaterThan(1000);
   }
   const m = lastMonth(c);

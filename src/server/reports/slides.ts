@@ -3,7 +3,7 @@ import type { Ctx } from '../context';
 import { Pack, Point, Section, basis } from './pack';
 import { run, sheet } from './index';
 import type { Result, Value } from './types';
-import { showDate } from '@/lib/dates';
+import { isDay, showDate } from '@/lib/dates';
 import { Sheet, xlsx } from '@/lib/xlsx';
 import { money, sum } from '@/lib/money';
 import { full } from '@/lib/words';
@@ -110,7 +110,7 @@ function chart(d: PptxGenJS, s: Slide, sec: Section, at: { x: number; y: number;
 const shown = (v: Value | undefined, kind?: string): string => {
   if (v === null || v === undefined || v === '') return '';
   if (kind === 'money') { const t = money(Math.abs(v as number), { symbol: false, round: true }); return v === 0 || t === '0' ? '0' : (v as number) < 0 ? `(${t})` : t; }
-  return kind === 'date' ? showDate(String(v)) : kind === 'pct' ? `${Number(v).toFixed(1)}%` : String(v);
+  return kind === 'date' && isDay(v) ? showDate(v) : kind === 'pct' ? `${Number(v).toFixed(1)}%` : String(v);
 };
 interface Part { r: Result; rows: Result['rows']; last: boolean; size: number }
 const NUM = 1.35, isText = (k?: string) => !k || k === 'text';

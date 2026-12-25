@@ -16,7 +16,7 @@ export interface AccountVariance { accountId: string; code: string; name: string
  */
 export async function againstBudget(ctx: Ctx, from: Day, to: Day, o: { departmentId?: string | null; byDepartment?: boolean } = {}): Promise<AccountVariance[]> {
   const rows = await ctx.db.q<{ id: string; code: string; name: string; type: 'income' | 'expense'; department_id: string | null; department: string | null; actual: number; budget: number }>(
-    `with a as (select account_id, ${o.byDepartment ? 'department_id' : 'null::uuid as department_id'}, sum(case when account_type = 'income' then -amount else amount end) as v, 0::numeric as b from ledger_lines where org_id = $1 and date between $2 and $3 and account_type in ('income','expense') and ($4::uuid is null or department_id = $4) group by 1, 2),
+    `with a as (select account_id, ${o.byDepartment ? 'department_id' : 'null::uuid as department_id'}, sum(case when account_type = 'income' then -amount else amount end) as v, 0::numeric as b from ledger_totals where org_id = $1 and date between $2 and $3 and account_type in ('income','expense') and ($4::uuid is null or department_id = $4) group by 1, 2),
       b as (select b.account_id, ${o.byDepartment ? 'b.department_id' : 'null::uuid as department_id'}, 0::numeric as v, sum(b.amount) as b from budgets b join periods p on p.org_id = b.org_id and p.fy = b.fy and p.number = b.period_no where b.org_id = $1 and p.start_date >= $2 and p.end_date <= $3 and ($4::uuid is null or b.department_id = $4) group by 1, 2)
      select x.account_id as id, c.code, c.name, c.type, x.department_id, d.name as department, sum(x.v) as actual, sum(x.b) as budget
      from (select * from a union all select * from b) x join accounts c on c.id = x.account_id left join departments d on d.id = x.department_id
@@ -156,7 +156,7 @@ const SOURCE: Record<string, string> = { accrual: 'Accruals posted', reversal: '
 export async function explainMovement(ctx: Ctx, accountId: string, from: Day, to: Day): Promise<Movement> {
   const account = await one<{ id: string; code: string; name: string; type: string }>(ctx, 'select id, code, name, type from accounts where org_id = $1 and id = $2', [ctx.org.id, accountId], 'Choose an account.');
   const sign = ['liability', 'equity', 'income'].includes(account.type) ? -1 : 1, yearly = ['income', 'expense'].includes(account.type) ? yearOf(ctx, from).start : '0001-01-01';
-  const [{ opening }] = await ctx.db.q<{ opening: number }>('select coalesce(sum(amount),0) as opening from ledger_lines where org_id = $1 and account_id = $2 and date < $3 and date >= $4', [ctx.org.id, accountId, from, yearly]);
+  const [{ opening }] = await ctx.db.q<{ opening: number }>('select coalesce(sum(amount),0) as opening from ledger_totals where org_id = $1 and account_id = $2 and date < $3 and date >= $4', [ctx.org.id, accountId, from, yearly]);
   const es = await ctx.db.q<Entry & { reversed: string | null }>(
     `select l.id, l.journal_id, l.number, l.date, l.amount, l.source, l.source_id, s.name as supplier, l.supplier_id, coalesce(l.description, l.journal_description) as description, l.journal_description, ${DOC}, r.source as reversed
      from ledger_lines l left join suppliers s on s.id = l.supplier_id ${DOC_FROM} left join journals j on j.id = l.journal_id left join journals r on r.id = j.reversal_of

@@ -6,6 +6,7 @@ import { isTaxCode, vatOn, TAX, TaxCode } from './tax-codes';
 import { addDays, addMonths, Day, daysBetween, endOfMonth, parseDate, showDate, startOfMonth } from '@/lib/dates';
 import { parseCsv } from '@/lib/csv';
 import { lineTotal, money, mulDiv, parseMoney, spread, sum } from '@/lib/money';
+import { bare, distinctive, naming, quoting } from '@/lib/words';
 
 export interface BankAccount { id: string; name: string; sort_code: string | null; account_number: string | null; account_id: string; opening_balance: number }
 export const bankAccounts = (ctx: Ctx): Promise<BankAccount[]> => ctx.db.q<BankAccount>('select b.* from bank_accounts b join accounts a on a.id = b.account_id where b.org_id = $1 order by a.code', [ctx.org.id]);
@@ -52,74 +53,100 @@ export async function importStatement(ctx: Ctx, bankId: string, lines: Statement
 
 export interface Tx { id: string; bank_account_id: string; date: Day; description: string; amount: number; journal_id: string | null; suggestion: { kind: 'journal' | 'customer'; id: string; text: string } | null; by_hand: boolean }
 const openTx = (ctx: Ctx, bankId: string) => ctx.db.q<Tx>('select * from bank_transactions where org_id = $1 and bank_account_id = $2 and journal_id is null order by date, id', [ctx.org.id, bankId]);
-const flat = (s: string) => s.toUpperCase().replace(/[^A-Z0-9]/g, '');
 
 /** An entry that was undone, and the entry that undid it, only belong to a statement if the money really moved. */
-const PAIRED = 'exists (select 1 from journals k where k.org_id = j.org_id and (k.id = j.reversed_by or k.id = j.reversal_of) and not exists (select 1 from bank_transactions t where t.org_id = k.org_id and t.bank_account_id = $6 and t.journal_id = k.id))';
-async function candidates(ctx: Ctx, bank: BankAccount, amount: number, date: Day, days = 10, all = false) {
-  return ctx.db.q<{ id: string; number: string; date: Day; description: string }>(
-    `select j.id, j.number, j.date, j.description from journals j join journal_lines l on l.journal_id = j.id
-     where j.org_id = $1 and j.status = 'posted' and j.source <> 'opening' and l.account_id = $2 and j.date between $4 and $5
-       and not exists (select 1 from bank_transactions t where t.org_id = j.org_id and t.bank_account_id = $6 and t.journal_id = j.id) and ($7 or not ${PAIRED})
-     group by j.id having sum(l.debit - l.credit) = $3 order by j.date`, [ctx.org.id, bank.account_id, amount, addDays(date, -days), addDays(date, days), bank.id, all]);
-}
+const PAIRED = 'exists (select 1 from journals k where k.org_id = j.org_id and (k.id = j.reversed_by or k.id = j.reversal_of) and not exists (select 1 from bank_transactions t where t.org_id = k.org_id and t.bank_account_id = $5 and t.journal_id = k.id))';
+interface Entry { id: string; number: string; date: Day; description: string; amount: number }
+/** Entries for these amounts that no statement line has reached. */
+const unreached = (ctx: Ctx, bank: BankAccount, from: Day, to: Day, amounts: number[], all = false) => ctx.db.q<Entry>(
+  `select j.id, j.number, j.date, j.description, sum(l.debit - l.credit) as amount from journals j join journal_lines l on l.journal_id = j.id
+   where j.org_id = $1 and j.status = 'posted' and j.source <> 'opening' and l.account_id = $2 and j.date between $3 and $4
+     and not exists (select 1 from bank_transactions t where t.org_id = j.org_id and t.bank_account_id = $5 and t.journal_id = j.id) and ($6 or not ${PAIRED})
+   group by j.id having sum(l.debit - l.credit) = any($7::bigint[]) order by j.date, j.number`, [ctx.org.id, bank.account_id, from, to, bank.id, all, amounts]);
 async function link(ctx: Ctx, tx: Tx, journalId: string, note: string): Promise<void> {
   await ctx.db.q('update bank_transactions set journal_id = $2, match_note = $3, matched_at = nb_now(), suggestion = null where id = $1', [tx.id, journalId, note]);
   await audit(ctx, 'bank_transaction', tx.id, 'matched', `${showDate(tx.date)} ${tx.description} ${money(tx.amount)}: ${note}`, { journalId });
 }
 
+/** The entry a bank line belongs to. Several can be for the same amount: a quoted number settles it, and then a name, but only if it fits a single entry. */
+async function pick(ctx: Ctx, text: string, cs: Entry[], named: boolean): Promise<Entry | null> {
+  const known = await ctx.db.q<{ id: string; ref: string; name: string | null }>(
+    `select p.journal_id as id, p.number as ref, s.name from payments p join suppliers s on s.id = p.supplier_id where p.org_id = $1 and p.journal_id = any($2::uuid[])
+     union all select r.journal_id, r.number, u.name from receipts r join customers u on u.id = r.customer_id where r.org_id = $1 and r.journal_id = any($2::uuid[])
+     union all select r.journal_id, i.number, null from receipts r join ar_allocations a on a.receipt_id = r.id join ar_invoices i on i.id = a.invoice_id where r.org_id = $1 and r.journal_id = any($2::uuid[])`, [ctx.org.id, cs.map((x) => x.id)]);
+  for (const fits of [quoting(known, (k) => k.ref)(text), known.filter((k) => k.name && naming(k.name)(text))]) {
+    const ids = new Set(fits.map((k) => k.id));
+    if (ids.size) return ids.size === 1 ? cs.find((x) => ids.has(x.id))! : null;
+  }
+  // The right amount is enough when only one entry has it, unless that entry is somebody's and the bank names somebody else.
+  return cs.length === 1 && !(known.length && named) ? cs[0] : null;
+}
+
 /** Matches only when there is one possible answer. Near misses become suggestions for a person to confirm. */
 export async function autoMatch(ctx: Ctx, bankId: string): Promise<number> {
-  const sys = asSystem(ctx);
-  const b = await getBank(ctx, bankId);
-  const rules = await ctx.db.q('select r.*, a.code, a.name from bank_rules r join accounts a on a.id = r.account_id where r.org_id = $1 order by length(r.contains) desc', [ctx.org.id]);
+  // Each match can leave one possible answer for a line that had two, so it goes round again until nothing changes.
   let n = 0;
-  for (const tx of await openTx(ctx, bankId)) {
-    if (tx.by_hand) continue;
-    const text = flat(tx.description);
-    const cs = await candidates(ctx, b, tx.amount, tx.date);
-    const refs = cs.length ? await ctx.db.q<{ journal_id: string; ref: string }>("select journal_id, number as ref from payments where org_id = $1 and journal_id = any($2::uuid[]) union all select journal_id, number from receipts where org_id = $1 and journal_id = any($2::uuid[])", [ctx.org.id, cs.map((x) => x.id)]) : [];
-    const quoted = refs.filter((r) => text.includes(flat(r.ref)));
-    const hit = quoted.length === 1 ? cs.find((x) => x.id === quoted[0].journal_id) : cs.length === 1 ? cs[0] : null;
-    if (hit) { await link(sys, tx, hit.id, `matched to ${hit.number}, ${hit.description}`); await automated(sys, 'bank_match', 'bank_transaction', tx.id); n++; continue; }
+  for (let more = await matchOnce(ctx, bankId); more; more = await matchOnce(ctx, bankId)) n += more;
+  return n;
+}
+async function matchOnce(ctx: Ctx, bankId: string): Promise<number> {
+  const sys = asSystem(ctx), b = await getBank(ctx, bankId), lines = (await openTx(ctx, bankId)).filter((t) => !t.by_hand);
+  if (!lines.length) return 0;
+  // Everything the lines could belong to is read once and kept up to date here, because a statement can have hundreds of lines.
+  const waiting = Map.groupBy(await unreached(ctx, b, addDays(lines[0].date, -10), addDays(lines.at(-1)!.date, 10), [...new Set(lines.map((t) => t.amount))]), (e) => e.amount);
+  const rules = await ctx.db.q('select r.*, a.code, a.name from bank_rules r join accounts a on a.id = r.account_id where r.org_id = $1 order by length(r.contains) desc', [ctx.org.id]);
+  const everyone = (await ctx.db.q<{ name: string }>('select name from suppliers where org_id = $1 union select name from customers where org_id = $1', [ctx.org.id])).map((x) => naming(x.name)), who = await payers(ctx);
+  const matched = async (tx: Tx, journalId: string, note: string) => { await link(sys, tx, journalId, note); await automated(sys, 'bank_match', 'bank_transaction', tx.id); n++; };
+  let n = 0;
+  for (const tx of lines) {
+    const cs = (waiting.get(tx.amount) ?? []).filter((e) => Math.abs(daysBetween(e.date, tx.date)) <= 10), hit = cs.length ? await pick(ctx, tx.description, cs, everyone.some((is) => is(tx.description))) : null;
+    if (hit) { await matched(tx, hit.id, `matched to ${hit.number}, ${hit.description}`); waiting.set(tx.amount, waiting.get(tx.amount)!.filter((e) => e !== hit)); continue; }
     if (cs.length > 1) { await suggest(ctx, tx, { kind: 'journal', id: cs[0].id, text: `${cs.length} entries for this amount. The nearest is ${cs[0].number}, ${cs[0].description}.` }); continue; }
 
-    if (tx.amount > 0) {
-      const found = await payer(ctx, tx);
-      if (found.certain) {
-        const r = await recordReceipt({ ...sys, role: 'finance_manager' }, { customerId: found.customerId!, date: tx.date, amount: tx.amount, bankAccountId: bankId, reference: tx.description, allocate: 'auto' });
-        await link(sys, tx, r.journalId, `received as ${r.number}, ${found.why}`); await automated(sys, 'bank_match', 'bank_transaction', tx.id); n++; continue;
-      }
-      if (found.customerId) { await suggest(ctx, tx, { kind: 'customer', id: found.customerId, text: found.why }); continue; }
+    const found = tx.amount > 0 ? who.paid(tx) : null;
+    if (found?.certain) {
+      const r = await recordReceipt({ ...sys, role: 'finance_manager' }, { customerId: found.customerId, date: tx.date, amount: tx.amount, bankAccountId: bankId, reference: tx.description, allocate: 'auto' });
+      await matched(tx, r.journalId, `received as ${r.number}, ${found.why}`); await who.refresh(found.customerId); continue;
     }
-    const rule = rules.find((r) => text.includes(flat(r.contains)));
+    if (found?.owes) { await suggest(ctx, tx, { kind: 'customer', id: found.customerId, text: found.why }); continue; }
+    const rule = rules.find((r) => bare(tx.description).includes(bare(r.contains)));
     if (rule) {
       const j = await post(sys, { date: await postingDate(ctx, tx.date), description: tx.description, source: 'bank', sourceId: tx.id, lines: [tx.amount > 0 ? { accountId: b.account_id, debit: tx.amount } : { accountId: b.account_id, credit: -tx.amount }, { accountId: rule.account_id, departmentId: rule.department_id, fundId: rule.fund_id, ...(tx.amount > 0 ? { credit: tx.amount } : { debit: -tx.amount }) }] });
-      await link(sys, tx, j.id, `posted to ${rule.code} ${rule.name} by the rule "${rule.contains}"`); await automated(sys, 'bank_match', 'bank_transaction', tx.id); n++;
-    }
+      await matched(tx, j.id, `posted to ${rule.code} ${rule.name} by the rule "${rule.contains}"`);
+    } else if (cs.length) await suggest(ctx, tx, { kind: 'journal', id: cs[0].id, text: `${cs[0].number}, ${cs[0].description}, is for this amount, but the bank names someone else.` });
+    else if (found) await suggest(ctx, tx, { kind: 'customer', id: found.customerId, text: found.why });
   }
   return n;
 }
-const suggest = (ctx: Ctx, tx: Tx, s: object) => ctx.db.q('update bank_transactions set suggestion = $2 where id = $1', [tx.id, JSON.stringify(s)]);
+const suggest = async (ctx: Ctx, tx: Tx, s: NonNullable<Tx['suggestion']>) => { if (tx.suggestion?.id !== s.id || tx.suggestion.text !== s.text) await ctx.db.q('update bank_transactions set suggestion = $2 where id = $1', [tx.id, JSON.stringify(s)]); };
 
-/** Identifies who paid. Certain means a quoted invoice, or a named customer whose open invoices equal the amount. */
-async function payer(ctx: Ctx, tx: Tx): Promise<{ customerId: string | null; certain: boolean; why: string }> {
-  const open = await ctx.db.q<{ id: string; number: string; left: number; customer_id: string; name: string }>("select i.id, i.number, i.gross - i.paid as left, i.customer_id, c.name from ar_invoices i join customers c on c.id = i.customer_id where i.org_id = $1 and i.kind = 'invoice' and i.status = 'issued' and i.gross > i.paid", [ctx.org.id]);
-  const text = flat(tx.description);
-  const quoted = open.filter((o) => text.includes(flat(o.number)));
-  if (quoted.length && new Set(quoted.map((q) => q.customer_id)).size === 1) {
-    const due = sum(quoted, (q) => q.left);
-    return { customerId: quoted[0].customer_id, certain: tx.amount <= due, why: tx.amount <= due ? `quoting ${quoted.map((q) => q.number).join(', ')}` : `${quoted[0].name} quoted ${quoted.map((q) => q.number).join(', ')} but paid ${money(tx.amount - due)} more than is owed` };
-  }
-  const named = [...new Map(open.map((o) => [o.customer_id, o.name])).entries()].filter(([, name]) => { const w = flat(name.replace(/\b(ltd|limited|plc|llp|the|council)\b/gi, '')); return w.length >= 4 && (text.includes(w) || text.includes(w.slice(0, 10))); });
-  if (named.length === 1) {
-    const [id, name] = named[0], theirs = open.filter((o) => o.customer_id === id), exact = theirs.filter((o) => o.left === tx.amount);
-    if (exact.length === 1) return { customerId: id, certain: true, why: `the exact amount of ${exact[0].number}` };
-    if (sum(theirs, (o) => o.left) === tx.amount) return { customerId: id, certain: true, why: `everything ${name} owes` };
-    return { customerId: id, certain: false, why: `This looks like ${name}, but the amount doesn't match an open invoice.` };
-  }
-  const exact = open.filter((o) => o.left === tx.amount);
-  return exact.length === 1 ? { customerId: exact[0].customer_id, certain: false, why: `The amount equals ${exact[0].number} from ${exact[0].name}, but the payer isn't named.` } : { customerId: null, certain: false, why: '' };
+interface Owed { id: string; number: string; left: number; customer_id: string; name: string }
+interface Payer { customerId: string; certain: boolean; owes: boolean; why: string }
+const owedBy = (ctx: Ctx, customer: string | null) => ctx.db.q<Owed>("select i.id, i.number, i.gross - i.paid as left, i.customer_id, c.name from ar_invoices i join customers c on c.id = i.customer_id where i.org_id = $1 and i.kind = 'invoice' and i.status = 'issued' and i.gross > i.paid and ($2::uuid is null or i.customer_id = $2) order by i.due_date, i.number", [ctx.org.id, customer]);
+/** Works out who paid. Certain means a quoted invoice, or a named customer whose open invoices equal the amount. Evidence that disagrees goes to a person. */
+async function payers(ctx: Ctx): Promise<{ paid: (tx: Tx) => Payer | null; refresh: (customer: string) => Promise<void> }> {
+  const all = await owedBy(ctx, null), quotes = quoting(all, (o) => o.number), each = Map.groupBy(all, (o) => o.customer_id);
+  const people = (await ctx.db.q<{ id: string; name: string }>('select id, name from customers where org_id = $1 order by name', [ctx.org.id])).map((c) => ({ ...c, is: naming(c.name), theirs: each.get(c.id) ?? [] }));
+  const paid = (tx: Tx): Payer | null => {
+    const quoted = quotes(tx.description).filter((q) => q.left > 0), named = people.filter((p) => p.is(tx.description)), owing = named.filter((p) => p.theirs.some((o) => o.left > 0)), numbers = quoted.map((q) => q.number).join(', '), due = sum(quoted, (q) => q.left);
+    if (quoted.length && new Set(quoted.map((q) => q.customer_id)).size === 1) {
+      const id = quoted[0].customer_id, sure = named.some((p) => p.id === id) || due === tx.amount || quoted.some((q) => distinctive(q.number));
+      if (named.length && !named.some((p) => p.id === id)) return { customerId: named.length === 1 ? named[0].id : id, certain: false, owes: true, why: `The bank names ${named.map((p) => p.name).join(' and ')} but quotes ${numbers}, which belongs to ${quoted[0].name}.` };
+      if (sure) return { customerId: id, certain: tx.amount <= due, owes: true, why: tx.amount <= due ? `quoting ${numbers}` : `${quoted[0].name} quoted ${numbers} but paid ${money(tx.amount - due)} more than is owed` };
+    }
+    const only = owing.length === 1 ? owing[0] : named.length === 1 ? named[0] : null;
+    if (only) {
+      const { id, name } = only, theirs = only.theirs.filter((o) => o.left > 0), exact = theirs.filter((o) => o.left === tx.amount);
+      if (!theirs.length) return { customerId: id, certain: false, owes: false, why: `This looks like ${name}, who owes nothing at the moment.` };
+      if (exact.length === 1) return { customerId: id, certain: true, owes: true, why: `the exact amount of ${exact[0].number}` };
+      if (sum(theirs, (o) => o.left) === tx.amount) return { customerId: id, certain: true, owes: true, why: `everything ${name} owes` };
+      return { customerId: id, certain: false, owes: true, why: `This looks like ${name}, but the amount doesn't match an open invoice.` };
+    }
+    const exact = all.filter((o) => o.left === tx.amount);
+    return exact.length === 1 ? { customerId: exact[0].customer_id, certain: false, owes: true, why: `The amount equals ${exact[0].number} from ${exact[0].name}, but the payer isn't named.` } : null;
+  };
+  const refresh = async (customer: string) => { const now = new Map((await owedBy(ctx, customer)).map((o) => [o.id, o.left])); for (const o of people.find((p) => p.id === customer)!.theirs) o.left = now.get(o.id) ?? 0; };
+  return { paid, refresh };
 }
 
 const getTx = async (ctx: Ctx, id: string): Promise<Tx> => {
@@ -131,7 +158,7 @@ export async function matchTo(ctx: Ctx, txId: string, journalId: string): Promis
   need(ctx, 'bank.process');
   await inTx(ctx, async (c) => {
     const t = await getTx(c, txId), b = await getBank(c, t.bank_account_id);
-    const ok = (await candidates(c, b, t.amount, t.date, 366, true)).find((x) => x.id === journalId);
+    const ok = (await unreached(c, b, addDays(t.date, -366), addDays(t.date, 366), [t.amount], true)).find((x) => x.id === journalId);
     if (!ok) throw new UserError('That entry is for a different amount, or is already matched.');
     await link(c, t, journalId, `matched to ${ok.number}, ${ok.description}`);
   });
@@ -222,7 +249,7 @@ export interface Reconciliation { bank: BankAccount; at: Day; statement: number;
 export async function reconcile(ctx: Ctx, bankId: string, at: Day): Promise<Reconciliation> {
   const bank = await getBank(ctx, bankId);
   const [s] = await ctx.db.q<{ total: number; last: Day | null }>('select coalesce(sum(amount),0) as total, max(date) as last from bank_transactions where org_id = $1 and bank_account_id = $2 and date <= $3', [ctx.org.id, bankId, at]);
-  const [{ ledger }] = await ctx.db.q<{ ledger: number }>('select coalesce(sum(amount),0) as ledger from ledger_lines where org_id = $1 and account_id = $2 and date <= $3', [ctx.org.id, bank.account_id, at]);
+  const [{ ledger }] = await ctx.db.q<{ ledger: number }>('select coalesce(sum(amount),0) as ledger from ledger_totals where org_id = $1 and account_id = $2 and date <= $3', [ctx.org.id, bank.account_id, at]);
   const notInLedger = await ctx.db.q<Tx>('select t.* from bank_transactions t left join journals j on j.id = t.journal_id where t.org_id = $1 and t.bank_account_id = $2 and t.date <= $3 and (t.journal_id is null or j.date > $3) order by t.date', [ctx.org.id, bankId, at]);
   const notAtBank = await ctx.db.q(
     `select j.id, j.number, j.date, j.description, sum(l.amount) as amount from ledger_lines l join journals j on j.id = l.journal_id
@@ -241,7 +268,7 @@ export interface Forecast { opening: number; weeks: { start: Day; end: Day; in: 
 export async function cashForecast(ctx: Ctx, from: Day, weeks = 13): Promise<Forecast> {
   const end = addDays(from, weeks * 7 - 1);
   const items: CashItem[] = [];
-  const [{ opening }] = await ctx.db.q<{ opening: number }>("select coalesce(sum(amount),0) as opening from ledger_lines where org_id = $1 and control = 'bank' and date <= $2", [ctx.org.id, from]);
+  const [{ opening }] = await ctx.db.q<{ opening: number }>("select coalesce(sum(amount),0) as opening from ledger_totals where org_id = $1 and control = 'bank' and date <= $2", [ctx.org.id, from]);
   const late = await ctx.db.q<{ customer_id: string; days: number }>("select i.customer_id, round(avg(greatest(a.date - i.due_date, 0))) as days from ar_allocations a join ar_invoices i on i.id = a.invoice_id join receipts r on r.id = a.receipt_id where a.org_id = $1 and r.cancelled_on is null group by i.customer_id", [ctx.org.id]);
   const soon = (d: Day) => (d <= from ? addDays(from, 7) : d);
   for (const s of await openSales(ctx, from)) {
@@ -250,7 +277,7 @@ export async function cashForecast(ctx: Ctx, from: Day, weeks = 13): Promise<For
     items.push({ date: soon(addDays(s.due, lag)), what: `${s.party}, ${s.number}`, amount: s.outstanding, kind: 'Customers', href: s.kind === 'receipt' ? undefined : `/receivables/${s.id}` });
   }
   for (const p of await openPurchases(ctx, from)) items.push({ date: soon(p.due), what: `${p.party}, ${p.ref}`, amount: -p.outstanding, kind: 'Suppliers', href: `/payables/${p.id}` });
-  const orders = await ctx.db.q<any>("select p.*, o.needed_by, o.number, s.name, s.terms_days from po_line_position p join purchase_orders o on o.id = p.po_id join suppliers s on s.id = p.supplier_id where p.org_id = $1 and p.po_status in ('open','part_received','received') and p.qty > p.invoiced", [ctx.org.id]);
+  const orders = await ctx.db.q<any>("select p.*, o.needed_by, o.number, s.name, s.terms_days from po_line_positions p join purchase_orders o on o.id = p.po_id join suppliers s on s.id = p.supplier_id where p.org_id = $1 and p.po_status in ('open','part_received','received') and p.qty > p.invoiced", [ctx.org.id]);
   for (const o of orders) {
     const net = lineTotal(o.qty, o.unit_price) - lineTotal(o.invoiced, o.unit_price);
     items.push({ date: soon(addDays(o.needed_by && o.needed_by > from ? o.needed_by : addDays(from, 14), o.terms_days)), what: `${o.name}, ${o.number} ${o.description}`, amount: -(net + vatOn(net, o.tax_code)), kind: 'Orders', href: `/purchasing/orders/${o.po_id}` });
@@ -258,12 +285,12 @@ export async function cashForecast(ctx: Ctx, from: Day, weeks = 13): Promise<For
   // Payroll repeats: take each net pay and PAYE payment made last month and expect it on the same day of each coming month.
   // So do rates, loans and other direct debits, once the same account has been paid from the bank two months running.
   const lastMonth = addMonths(startOfMonth(from), -1);
-  const pay = await ctx.db.q<{ date: Day; code: string; name: string; amount: number }>("select l.date, l.account_code as code, l.account_name as name, sum(l.amount) as amount from ledger_lines l where l.org_id = $1 and l.debit > 0 and l.date between $2 and $3 and (l.account_code in ('2210','2220','2230') or (l.source = 'bank' and l.account_code not in ('2202','2240') and l.control is distinct from 'bank' and exists (select 1 from ledger_lines e where e.org_id = l.org_id and e.account_id = l.account_id and e.source = 'bank' and e.debit > 0 and e.date between $4 and $2::date - 1))) and exists (select 1 from ledger_lines b where b.journal_id = l.journal_id and b.control = 'bank' and b.credit > 0) group by l.date, l.account_code, l.account_name", [ctx.org.id, lastMonth, endOfMonth(lastMonth), addMonths(lastMonth, -1)]);
+  const pay = await ctx.db.q<{ date: Day; code: string; name: string; amount: number }>("select l.date, l.account_code as code, l.account_name as name, sum(l.amount) as amount from ledger_lines l where l.org_id = $1 and l.debit > 0 and l.date between $2 and $3 and (l.account_code in ('2210','2220','2230') or (l.source = 'bank' and l.account_code not in ('2202','2240') and l.control is distinct from 'bank' and exists (select 1 from ledger_lines e where e.org_id = l.org_id and e.account_id = l.account_id and e.source = 'bank' and e.debit > 0 and e.date between $4 and $2::date - 1))) and exists (select 1 from ledger_lines b where b.org_id = $1 and b.date between $2 and $3 and b.journal_id = l.journal_id and b.control = 'bank' and b.credit > 0) group by l.date, l.account_code, l.account_name", [ctx.org.id, lastMonth, endOfMonth(lastMonth), addMonths(lastMonth, -1)]);
   for (const p of pay) for (let m = 1; m <= 5; m++) { const d = addMonths(p.date, m); if (d > from && d <= end) items.push({ date: d, what: p.name, amount: -p.amount, kind: ['2210', '2220', '2230'].includes(p.code) ? 'Payroll and PAYE' : 'Regular payments' }); }
   // Grants and other income that arrive the same way every month, once they have come two months running.
   const come = await ctx.db.q<{ date: Day; code: string; name: string; amount: number }>("select l.date, l.account_code as code, l.account_name as name, sum(l.credit) as amount from ledger_lines l where l.org_id = $1 and l.credit > 0 and l.source = 'bank' and l.account_type = 'income' and l.date between $2 and $3 and exists (select 1 from ledger_lines e where e.org_id = l.org_id and e.account_id = l.account_id and e.source = 'bank' and e.credit > 0 and e.date between $4 and $2::date - 1) group by l.date, l.account_code, l.account_name", [ctx.org.id, lastMonth, endOfMonth(lastMonth), addMonths(lastMonth, -1)]);
   for (const p of come) for (let m = 1; m <= 5; m++) { const d = addMonths(p.date, m); if (d > from && d <= end) items.push({ date: d, what: p.name, amount: p.amount, kind: 'Regular receipts' }); }
-  const vat = await ctx.db.q<{ control: string; amount: number }>("select control, sum(amount) as amount from ledger_lines where org_id = $1 and control in ('vat_out','vat_in','vat_hmrc') and date <= $2 group by control", [ctx.org.id, from]);
+  const vat = await ctx.db.q<{ control: string; amount: number }>("select control, sum(amount) as amount from ledger_totals where org_id = $1 and control in ('vat_out','vat_in','vat_hmrc') and date <= $2 group by control", [ctx.org.id, from]);
   const v = (c: string) => vat.find((x) => x.control === c)?.amount ?? 0;
   const lastReturn = await maybe<{ end_date: Day }>(ctx, 'select end_date from vat_returns where org_id = $1 order by end_date desc limit 1', [ctx.org.id]);
   const dueAfter = (e: Day) => addDays(addMonths(addDays(e, 1), 1), 6);
@@ -272,7 +299,7 @@ export async function cashForecast(ctx: Ctx, from: Day, weeks = 13): Promise<For
   // Corporation tax already provided for a finished year, due nine months and a day after it ended.
   const [year] = await ctx.db.q<{ end: Day | null }>('select max(year_end) as end from (select max(end_date) as year_end from periods where org_id = $1 group by fy) y where year_end < $2', [ctx.org.id, from]);
   if (year?.end) {
-    const [t] = await ctx.db.q<{ then: number; now: number }>("select coalesce(sum(-amount) filter (where date <= $2),0) as then, coalesce(sum(-amount) filter (where date <= $3),0) as now from ledger_lines where org_id = $1 and account_code = '2240'", [ctx.org.id, year.end, from]);
+    const [t] = await ctx.db.q<{ then: number; now: number }>("select coalesce(sum(-amount) filter (where date <= $2),0) as then, coalesce(sum(-amount) filter (where date <= $3),0) as now from ledger_totals where org_id = $1 and account_code = '2240'", [ctx.org.id, year.end, from]);
     const owed = Math.max(0, Math.min(t.then, t.now));
     if (owed) items.push({ date: soon(addMonths(addDays(year.end, 1), 9)), what: `Corporation tax for the year to ${showDate(year.end)}`, amount: -owed, kind: 'Corporation tax' });
   }
@@ -308,12 +335,14 @@ export async function cashForecast(ctx: Ctx, from: Day, weeks = 13): Promise<For
 async function stillInBudget(ctx: Ctx, from: Day, end: Day, covered: string[]): Promise<CashItem[]> {
   const [{ days }] = await ctx.db.q<{ days: number | null }>("select round(avg(r.date - i.invoice_date)) as days from ar_allocations a join receipts r on r.id = a.receipt_id join ar_invoices i on i.id = a.invoice_id where a.org_id = $1 and r.cancelled_on is null", [ctx.org.id]);
   const rows = await ctx.db.q<{ name: string; type: string; month: string; start_date: Day; end_date: Day; budget: number; actual: number; ordered: number; blocked: boolean }>(
-    `select a.name, a.type, p.name as month, p.start_date, p.end_date, a.vat_blocked as blocked, sum(b.amount) as budget,
-       coalesce((select sum(case when a.type = 'income' then -l.amount else l.amount end) from ledger_lines l where l.org_id = $1 and l.account_id = a.id and l.date between p.start_date and p.end_date),0) as actual,
-       case when p.start_date <= $2 then coalesce((select sum(round((x.qty - x.received) * x.unit_price)) from po_line_position x where x.org_id = $1 and x.account_id = a.id and x.po_status in ('open','part_received')),0) else 0 end as ordered
+    `with spent as (select account_id, period_id, sum(amount) as net from ledger_totals where org_id = $1 and date >= date_trunc('month', $2::date)::date and date <= $3::date + 31 group by 1, 2),
+       ordered as (select account_id, sum(round((qty - received) * unit_price)) as value from po_line_position where org_id = $1 and po_status in ('open','part_received') group by 1),
+       contracted as (select distinct l.account_id from contracts c join ledger_lines l on l.org_id = c.org_id and l.supplier_id = c.supplier_id where c.org_id = $1 and c.end_date >= $2 and l.source = 'ap_invoice' and l.date > $2::date - 100)
+     select a.name, a.type, p.name as month, p.start_date, p.end_date, a.vat_blocked as blocked, sum(b.amount) as budget,
+       coalesce(max(case when a.type = 'income' then -s.net else s.net end), 0) as actual, case when p.start_date <= $2 then coalesce(max(o.value), 0) else 0 end as ordered
      from budgets b join accounts a on a.id = b.account_id join periods p on p.org_id = b.org_id and p.fy = b.fy and p.number = b.period_no
-     where b.org_id = $1 and p.end_date >= $2 and p.start_date <= $3 and a.fs_line not in ('staff_costs','depreciation','tax') and not (a.code = any($4::text[]))
-       and not exists (select 1 from ledger_lines l join contracts c on c.org_id = l.org_id and c.supplier_id = l.supplier_id and c.end_date >= $2 where l.org_id = $1 and l.account_id = a.id and l.source = 'ap_invoice' and l.date > $2::date - 100)
+       left join spent s on s.account_id = a.id and s.period_id = p.id left join ordered o on o.account_id = a.id
+     where b.org_id = $1 and p.end_date >= $2 and p.start_date <= $3 and a.fs_line not in ('staff_costs','depreciation','tax') and not (a.code = any($4::text[])) and a.id not in (select account_id from contracted)
      group by a.id, p.id order by p.end_date, a.code`, [ctx.org.id, from, end, covered]);
   const vat = ctx.org.vat_number && ctx.org.sector === 'business';
   return rows.flatMap((r): CashItem[] => {

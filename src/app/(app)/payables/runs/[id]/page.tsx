@@ -4,18 +4,19 @@ import { undoPaid } from '../../../banking/do';
 import { approve, cancel, release, toggle } from '../../do';
 import { Field, Form, Open, Send } from '@/components/form';
 import { Options } from '@/components/lines';
+import { More, limitOf } from '@/components/list';
 import { Table } from '@/components/table';
 import { History } from '@/components/trail';
 import { Facts, Get, Head, Note, Sect, Status, Tell } from '@/components/ui';
 import { allowed } from '@/server/context';
 import { eventsFor } from '@/server/domain/trail';
-import { idOf, screen } from '@/server/session';
+import { Query, idOf, query, screen } from '@/server/session';
 import { showDate } from '@/lib/dates';
 import { money, sum } from '@/lib/money';
 
 const dashed = (s: string | null) => (s ? s.replace(/(\d\d)(?=\d)/g, '$1-') : '');
-export default async function Run({ params }: { params: Promise<{ id: string }> }) {
-  const c = await screen('ap.view', 'payables'), id = await idOf(params);
+export default async function Run({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Query }) {
+  const c = await screen('ap.view', 'payables'), id = await idOf(params), q = await query(searchParams), n = Math.max(300, limitOf(q)), path = `/payables/runs/${id}`;
   const [r] = await c.db.q('select r.*, b.name as bank, u.name as prepared, a.name as approved from payment_runs r join bank_accounts b on b.id = r.bank_account_id left join users u on u.id = r.prepared_by left join users a on a.id = r.approved_by where r.org_id = $1 and r.id = $2', [c.org.id, id]);
   if (!r) notFound();
   const [items, payments, events] = await Promise.all([
@@ -40,9 +41,9 @@ export default async function Run({ params }: { params: Promise<{ id: string }> 
             <fieldset className="choices"><legend>What happened</legend><label className="tick"><input type="radio" name="kind" value="returned" defaultChecked /><span>The bank sent it back. The supplier's bank details will need checking again.</span></label><label className="tick"><input type="radio" name="kind" value="never" /><span>It was recorded here but never made at the bank.</span></label></fieldset>
             <div className="row"><Field label="When"><input type="date" name="date" defaultValue={c.today} max={c.today} required /></Field><Field label="Reason"><input name="reason" required maxLength={200} placeholder="Account closed, for example" /></Field></div>
             <div className="buttons"><Send>Undo this payment</Send></div></Form></Open>}</Sect>
-        <Sect title="Invoices in this run" lead={open && prepare ? 'Take an invoice out to leave it for another run.' : undefined}><Table caption="Invoices in this run" rows={items} href={(i) => `/payables/${i.invoice_id}`} tone={(i) => (i.included ? undefined : 'off')}
-          cols={[{ key: 'supplier_ref', label: 'Their number', cell: (i) => <>{i.supplier_ref}{i.kind === 'credit_note' && ' (credit note)'}</> }, { key: 'supplier', label: 'Supplier' }, { key: 'due_date', label: 'Due', kind: 'date' }, { key: 'amount', label: 'Amount', kind: 'money' }, ...(open && prepare ? [{ key: 'do', label: '', cell: (i: (typeof items)[number]) => <Form act={toggle} className="plain-form"><input type="hidden" name="run" value={id} /><input type="hidden" name="item" value={i.id} /><input type="hidden" name="on" value={i.included ? 'no' : 'yes'} /><Send kind="link">{i.included ? 'Take out' : 'Put back'}</Send></Form> }] : [])]} /></Sect>
-        {out.length > 0 && <Sect title="Left out, and why"><Table caption="Invoices left out" rows={out} href={(e) => `/payables/${e.id}`} cols={[{ key: 'supplier_ref', label: 'Their number' }, { key: 'supplier', label: 'Supplier' }, { key: 'outstanding', label: 'Amount', kind: 'money' }, { key: 'reason', label: 'Reason', wide: true }]} /></Sect>}
+        <Sect title="Invoices in this run" lead={open && prepare ? 'Take an invoice out to leave it for another run.' : undefined}><Table caption="Invoices in this run" rows={items.slice(0, n)} href={(i) => `/payables/${i.invoice_id}`} tone={(i) => (i.included ? undefined : 'off')}
+          cols={[{ key: 'supplier_ref', label: 'Their number', cell: (i) => <>{i.supplier_ref}{i.kind === 'credit_note' && ' (credit note)'}</> }, { key: 'supplier', label: 'Supplier' }, { key: 'due_date', label: 'Due', kind: 'date' }, { key: 'amount', label: 'Amount', kind: 'money' }, ...(open && prepare ? [{ key: 'do', label: '', cell: (i: (typeof items)[number]) => <Form act={toggle} className="plain-form"><input type="hidden" name="run" value={id} /><input type="hidden" name="item" value={i.id} /><input type="hidden" name="on" value={i.included ? 'no' : 'yes'} /><Send kind="link">{i.included ? 'Take out' : 'Put back'}</Send></Form> }] : [])]} /><More rows={items} n={n} q={q} path={path} /></Sect>
+        {out.length > 0 && <Sect title="Left out, and why"><Table caption="Invoices left out" rows={out.slice(0, n)} href={(e) => `/payables/${e.id}`} cols={[{ key: 'supplier_ref', label: 'Their number' }, { key: 'supplier', label: 'Supplier' }, { key: 'outstanding', label: 'Amount', kind: 'money' }, { key: 'reason', label: 'Reason', wide: true }]} /><More rows={out} n={n} q={q} path={path} /></Sect>}
       </div>
       <div>
         <Sect title="Details"><Facts items={[['Prepared by', r.prepared], ['Approved by', r.approved], ['From', r.bank], ['Invoices', String(on.length)]]} />{prepare && ['proposed', 'approved'].includes(r.status) && <Form act={cancel} className="plain-form" sure={`Cancel ${r.number}? Its invoices can go into another run.`}><input type="hidden" name="id" value={id} /><Send kind="stop">Cancel this run</Send></Form>}</Sect>

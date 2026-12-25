@@ -1,4 +1,4 @@
-import { Ctx, UserError, asSystem, inTx, need } from '../context';
+import { Ctx, UserError, asSystem, inTx, need, still } from '../context';
 import { audit, maybe, one } from '../core';
 import { balanceOf, control, post, reverse, Period, balanceSheet, periodFor } from './ledger';
 import { bankAccounts, reconcile } from './banking';
@@ -12,11 +12,11 @@ export interface Check { key: string; title: string; state: 'done' | 'todo' | 'n
 
 /** Goods received and not invoiced, line by line. It must always equal the accrual account. */
 export async function grniSchedule(ctx: Ctx) {
-  const rows = await ctx.db.q<any>("select p.*, s.name as supplier from po_line_position p join suppliers s on s.id = p.supplier_id where p.org_id = $1 and p.received <> p.invoiced order by p.po_number, p.line_no", [ctx.org.id]);
+  const rows = await ctx.db.q<any>("select p.*, s.name as supplier from po_line_positions p join suppliers s on s.id = p.supplier_id where p.org_id = $1 and p.received <> p.invoiced order by p.po_number, p.line_no", [ctx.org.id]);
   return rows.map((r) => ({ ...r, value: lineTotal(r.received, r.unit_price) - lineTotal(r.invoiced, r.unit_price) })) as (typeof rows[number] & { value: number })[];
 }
 export async function controlChecks(ctx: Ctx, at: Day): Promise<{ name: string; ledger: number; detail: number; difference: number; href: string }[]> {
-  const bal = async (c: string, d: Day | null) => (await ctx.db.q<{ b: number }>('select coalesce(sum(amount),0) as b from ledger_lines where org_id = $1 and control = $2 and ($3::date is null or date <= $3)', [ctx.org.id, c, d]))[0].b;
+  const bal = async (c: string, d: Day | null) => (await ctx.db.q<{ b: number }>('select coalesce(sum(amount),0) as b from ledger_totals where org_id = $1 and control = $2 and ($3::date is null or date <= $3)', [ctx.org.id, c, d]))[0].b;
   const ap = -(await bal('ap', at)), apl = sum(await openPurchases(ctx, at), (i) => i.outstanding);
   const ar = await bal('ar', at), arl = sum(await openSales(ctx, at), (i) => i.outstanding);
   // Quantities are held as they stand now, so this one is compared across the whole ledger.
@@ -100,10 +100,10 @@ export async function closeChecks(ctx: Ctx, p: Period): Promise<Check[]> {
 }
 
 /** The month to work on next: the earliest finished month that is still open. */
-export async function closeChecksFor(ctx: Ctx): Promise<{ period: Period; checks: Check[] } | null> {
+export const closeChecksFor = (reader: Ctx): Promise<{ period: Period; checks: Check[] } | null> => still(reader, async (ctx) => {
   const p = await maybe<Period>(ctx, "select p.* from periods p where p.org_id = $1 and p.status = 'open' and p.end_date < $2 and exists (select 1 from journals j where j.period_id = p.id and j.status = 'posted') order by p.start_date limit 1", [ctx.org.id, ctx.today]);
   return p ? { period: p, checks: await closeChecks(ctx, p) } : null;
-}
+});
 export async function closePeriod(ctx: Ctx, periodId: string): Promise<void> {
   need(ctx, 'period.close');
   await inTx(ctx, async (c) => {

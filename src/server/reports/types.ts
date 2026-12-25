@@ -1,5 +1,5 @@
 import type { Ctx, Module, Org, Permission } from '../context';
-import { type Day, showDate } from '@/lib/dates';
+import { type Day, isDay, showDate } from '@/lib/dates';
 import { acc, qtyText } from '@/lib/money';
 
 /** Money is in pence. Percentages are plain numbers, so 12.5 means 12.5%. */
@@ -16,7 +16,8 @@ export const col = (key: string, label: string, kind?: Kind): Col => ({ key, lab
 /** A value the way it is printed. */
 export function shown(v: Value | undefined, kind?: Kind): string {
   if (v === null || v === undefined || v === '') return '';
-  if (typeof v === 'string') return kind === 'date' ? showDate(v) : v;
+  // The word "Total" can stand under a column of dates.
+  if (typeof v === 'string') return kind === 'date' && isDay(v) ? showDate(v) : v;
   return kind === 'money' ? acc(v) : kind === 'pct' ? `${v.toFixed(1)}%` : kind === 'qty' ? qtyText(v) : v.toLocaleString('en-GB');
 }
 /** Statements have headings and subtotals between their rows, so their order carries meaning. */

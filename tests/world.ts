@@ -1,18 +1,27 @@
 import { randomBytes } from 'node:crypto';
+import { afterAll } from 'vitest';
 import { Db, migrate, openPglite, openPostgres } from '@/server/db/client';
 import { Ctx, Org, Role } from '@/server/context';
 import { addMember, createOrganisation, ctxFor, departments, saveDepartment, systemCtx } from '@/server/org';
 import { saveSupplier, verifyBank } from '@/server/domain/payables';
-import { saveCustomer } from '@/server/domain/receivables';
+import { openPurchases, openSales, saveCustomer } from '@/server/domain/receivables';
 import { controlChecks } from '@/server/domain/close';
 import { balanceSheet, trialBalance } from '@/server/domain/ledger';
 import { setBudget } from '@/server/domain/budgets';
 import { sum } from '@/lib/money';
-import type { Day } from '@/lib/dates';
+import { type Day, addDays } from '@/lib/dates';
 
 export const T: Day = '2026-10-14';
+// Whatever a test leaves open is closed when its file ends, so nothing is left behind on a real server.
+const open = new Set<Db>();
+afterAll(async () => { for (const d of open) await d.close(); });
 /** Every suite gets its own empty database: in memory by default, or on a real server when TEST_POSTGRES is set. */
 export async function freshDb(): Promise<Db> {
+  const d = await make(), close = d.close;
+  const own: Db = { ...d, close: async () => { if (open.delete(own)) await close(); } };
+  open.add(own); return own;
+}
+async function make(): Promise<Db> {
   const server = process.env.TEST_POSTGRES;
   if (!server) { const d = await openPglite(); await migrate(d); return d; }
   const name = `nb_test_${randomBytes(6).toString('hex')}`;
@@ -71,6 +80,34 @@ export async function invariants(w: World): Promise<{ ok: boolean; why: string[]
   const tb = await trialBalance(c, c.today);
   if (sum(tb, (a) => a.balance) !== 0) why.push(`Trial balance is out by ${sum(tb, (a) => a.balance)}`);
   if (!(await balanceSheet(c, c.today)).balances) why.push('Balance sheet does not balance');
+  why.push(...(await totalsOff(c.db)), ...(await openItemsOff(c, [0, 1, 7, 20, 45].map((n) => addDays(c.today, -n)))));
   return { ok: !why.length, why };
+}
+
+// The application answers from daily totals and from a short list of items that could be open. These work the same
+// answers out the long way, from every journal and every settlement there has ever been, and compare them.
+/** Accounts whose daily totals differ from the journals behind them. */
+export async function totalsOff(db: Db): Promise<string[]> {
+  const key = 'org_id, date, period_id, account_id, department_id, fund_id';
+  const rows = await db.q(`with long as (select ${key}, sum(debit)::bigint as debit, sum(credit)::bigint as credit from ledger_lines group by ${key}), kept as (select ${key}, debit, credit from ledger_days)
+    (select 'missing' as what, x.* from (select * from long except select * from kept) x) union all (select 'extra', y.* from (select * from kept except select * from long) y) limit 20`);
+  return rows.map((r) => `Daily total ${r.what} on ${r.date} for account ${r.account_id}: ${r.debit} and ${r.credit}`);
+}
+const LONG_SALES = `select * from (
+  select i.id, (case when i.kind = 'credit_note' then -1 else 1 end) * (i.gross - coalesce((select sum(a.amount) from ar_allocations a left join receipts x on x.id = a.receipt_id where (a.invoice_id = i.id or a.credit_id = i.id) and a.date <= $2 and (x.cancelled_on is null or x.cancelled_on > $2)), 0)) as left
+  from ar_invoices i join journals j on j.id = i.journal_id where i.org_id = $1 and j.date <= $2
+  union all select r.id, -(r.amount - coalesce((select sum(a.amount) from ar_allocations a where a.receipt_id = r.id and a.date <= $2), 0))
+  from receipts r join journals j on j.id = r.journal_id where r.org_id = $1 and j.date <= $2 and (r.cancelled_on is null or r.cancelled_on > $2)) x where x.left <> 0`;
+const LONG_BILLS = `select * from (
+  select i.id, (case when i.kind = 'credit_note' then -1 else 1 end) * i.gross - coalesce((select sum(a.amount) from payment_allocations a join payments p on p.id = a.payment_id join journals pj on pj.id = p.journal_id where a.invoice_id = i.id and pj.date <= $2 and (p.cancelled_on is null or p.cancelled_on > $2)), 0) as left
+  from ap_invoices i join journals j on j.id = i.journal_id where i.org_id = $1 and j.date <= $2) x where x.left <> 0`;
+/** Items owed on any of these days that the short list misses, adds or gets wrong. */
+export async function openItemsOff(ctx: Ctx, days: Day[]): Promise<string[]> {
+  const out: string[] = [];
+  for (const at of days) for (const [what, short, long] of [['sales', openSales, LONG_SALES], ['purchases', openPurchases, LONG_BILLS]] as const) {
+    const quick = new Map((await short(ctx, at)).map((i) => [i.id, i.outstanding])), full = new Map((await ctx.db.q<{ id: string; left: number }>(long, [ctx.org.id, at])).map((i) => [i.id, i.left]));
+    for (const id of new Set([...quick.keys(), ...full.keys()])) if (quick.get(id) !== full.get(id)) out.push(`Open ${what} at ${at}, ${id}: ${quick.get(id) ?? 'left out'}, should be ${full.get(id) ?? 'left out'}`);
+  }
+  return out;
 }
 export const codes = async (w: World, journalId: string) => Object.fromEntries((await w.db.q('select a.code, sum(l.debit - l.credit) as v from journal_lines l join accounts a on a.id = l.account_id where l.journal_id = $1 group by a.code order by a.code', [journalId])).map((r) => [r.code, r.v]));
