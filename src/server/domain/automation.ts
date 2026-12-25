@@ -5,6 +5,7 @@ import { maybe, raiseTask, remind } from '../core';
 import { chaseOverdue } from './receivables';
 import { raiseNotices } from './contracts';
 import { bankAccounts, autoMatch } from './banking';
+import { watchTurnover } from './tax';
 import { deliver, mailReady } from './mail';
 import { daysBetween, today, weekday } from '@/lib/dates';
 
@@ -34,6 +35,7 @@ export async function sweep(ctx: Ctx): Promise<Sweep> {
     await c.db.q("update tasks e set status = 'done', done_at = nb_now() where e.org_id = $1 and e.status = 'open' and e.kind like 'escalated\\_%' and not exists (select 1 from tasks t where t.org_id = e.org_id and t.entity_id = e.entity_id and t.status = 'open' and 'escalated_' || t.kind = e.kind)", [c.org.id]);
     r.chased = await chaseOverdue(c);
     r.notices = await raiseNotices(c);
+    await watchTurnover(c);
     for (const b of await bankAccounts(c)) r.matched += await autoMatch(c, b.id);
     return r;
   });

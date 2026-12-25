@@ -81,7 +81,7 @@ export async function Decide({ c }: { c: Ctx }) {
 export async function FallsDue({ c }: { c: Ctx }) {
   if (!hasModule(c.org, 'banking')) return null;
   const items = (await cashForecast(c, c.today)).weeks.flatMap((w) => w.items).filter((i) => ['VAT', 'Corporation tax', 'Contracts', 'Payroll and PAYE'].includes(i.kind) && i.amount < 0).sort((a, b) => (a.date < b.date ? -1 : 1)).slice(0, 8);
-  return <Sect title="What falls due"><Table caption="Payments that fall due" rows={items.map((i, n) => ({ ...i, id: String(n), out: -i.amount }))} empty="Nothing dated falls due in the next three months." cols={[{ key: 'what', label: 'What', cell: (i) => (i.href ? <Link href={i.href}>{i.what}</Link> : i.what) }, { key: 'date', label: 'When', kind: 'date', cell: (i) => showDay(i.date) }, { key: 'out', label: 'Amount', kind: 'money' }]} /></Sect>;
+  return <Sect title="What falls due"><Table caption="Payments that fall due" rows={items.map((i, n) => ({ ...i, id: String(n), out: -i.amount }))} empty="No tax, payroll or contract payment falls due in the next three months." cols={[{ key: 'what', label: 'What', cell: (i) => (i.href ? <Link href={i.href}>{i.what}</Link> : i.what) }, { key: 'date', label: 'When', kind: 'date', cell: (i) => showDay(i.date) }, { key: 'out', label: 'Amount', kind: 'money' }]} /></Sect>;
 }
 
 export async function BudgetLeft({ c, dept }: { c: Ctx; dept: string }) {

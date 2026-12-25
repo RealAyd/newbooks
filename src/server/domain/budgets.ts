@@ -15,8 +15,8 @@ export async function position(ctx: Ctx, accountId: string | null, departmentId:
     `select
       (select coalesce(sum(b.amount),0) from budgets b join accounts a on a.id = b.account_id where b.org_id = $1 and b.fy = $4 and a.type = 'expense' and ($2::uuid is null or b.account_id = $2) and ($3::uuid is null or b.department_id = $3)) as budget,
       (select coalesce(sum(l.amount),0) from ledger_totals l where l.org_id = $1 and l.date between $5 and $6 and l.account_type = 'expense' and ($2::uuid is null or l.account_id = $2) and ($3::uuid is null or l.department_id = $3)) as actual,
-      (select coalesce(sum(round((p.qty - p.received) * p.unit_price)),0) from po_line_position p join accounts a on a.id = p.account_id where p.org_id = $1 and p.po_status in ('open','part_received') and a.type = 'expense' and p.po_date >= $5 and ($2::uuid is null or p.account_id = $2) and ($3::uuid is null or p.department_id = $3)) as committed,
-      (select coalesce(sum(round(l.qty * l.unit_price)),0) from requisition_lines l join requisitions q on q.id = l.requisition_id join accounts a on a.id = l.account_id where l.org_id = $1 and q.status in ('submitted','approved') and a.type = 'expense' and q.id is distinct from $7::uuid and ($2::uuid is null or l.account_id = $2) and ($3::uuid is null or q.department_id = $3)) as reserved`,
+      (select coalesce(sum(nb_cost(p.qty - p.received, p.unit_price, p.cost_vat_rate)),0) from po_line_position p join accounts a on a.id = p.account_id where p.org_id = $1 and p.po_status in ('open','part_received') and a.type = 'expense' and p.po_date >= $5 and ($2::uuid is null or p.account_id = $2) and ($3::uuid is null or p.department_id = $3)) as committed,
+      (select coalesce(sum(nb_cost(l.qty, l.unit_price, l.cost_vat_rate)),0) from requisition_lines l join requisitions q on q.id = l.requisition_id join accounts a on a.id = l.account_id where l.org_id = $1 and q.status in ('submitted','approved') and a.type = 'expense' and q.id is distinct from $7::uuid and ($2::uuid is null or l.account_id = $2) and ($3::uuid is null or q.department_id = $3)) as reserved`,
     [ctx.org.id, accountId, departmentId, y.fy, y.start, y.end, exceptRequisition ?? null]);
   return { ...r, available: r.budget - r.actual - r.committed - r.reserved };
 }
@@ -29,8 +29,8 @@ export async function byAccount(ctx: Ctx, at: Day, departmentId?: string | null)
        select b.account_id, b.department_id, sum(b.amount) as budget, coalesce(sum(b.amount) filter (where p.start_date <= $5), 0) as ytd
        from budgets b left join periods p on p.org_id = b.org_id and p.fy = b.fy and p.number = b.period_no where b.org_id = $1 and b.fy = $2 group by 1, 2),
      l as (select account_id, department_id, sum(amount) as actual from ledger_totals where org_id = $1 and date between $3 and $4 and account_type = 'expense' and department_id is not null group by 1, 2),
-     o as (select account_id, department_id, sum(round((qty - received) * unit_price)) as committed from po_line_position where org_id = $1 and po_status in ('open','part_received') group by 1, 2),
-     q as (select l.account_id, q.department_id, sum(round(l.qty * l.unit_price)) as reserved from requisition_lines l join requisitions q on q.id = l.requisition_id where q.org_id = $1 and q.status in ('submitted','approved') group by 1, 2),
+     o as (select account_id, department_id, sum(nb_cost(qty - received, unit_price, cost_vat_rate)) as committed from po_line_position where org_id = $1 and po_status in ('open','part_received') group by 1, 2),
+     q as (select l.account_id, q.department_id, sum(nb_cost(l.qty, l.unit_price, l.cost_vat_rate)) as reserved from requisition_lines l join requisitions q on q.id = l.requisition_id where q.org_id = $1 and q.status in ('submitted','approved') group by 1, 2),
      k as (select account_id, department_id from b union select account_id, department_id from l union select account_id, department_id from o union select account_id, department_id from q)
      select a.id as account_id, a.code, a.name, d.id as department_id, d.name as department, coalesce(b.budget, 0) as budget, coalesce(b.ytd, 0) as ytd_budget,
        coalesce(l.actual, 0) as actual, coalesce(o.committed, 0) as committed, coalesce(q.reserved, 0) as reserved

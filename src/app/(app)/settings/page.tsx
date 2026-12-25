@@ -9,6 +9,7 @@ import { MODULES, Module, hasModule } from '@/server/context';
 import { EFFORT } from '@/server/core';
 import { bankAccounts } from '@/server/domain/banking';
 import { inboxOf, keepsMail, mailReady } from '@/server/domain/mail';
+import { reclaims } from '@/server/domain/tax-codes';
 import { screen } from '@/server/session';
 import { MONTHS } from '@/lib/dates';
 
@@ -27,7 +28,7 @@ export default async function Settings() {
     <SettingsTabs on="organisation" />
     <Sect title="Organisation" lead="Printed on your orders, invoices and remittance advices."><Form act={organisation} keep>
       <div className="row"><Field label="Name"><input name="name" required maxLength={120} defaultValue={o.name} /></Field><Field label="Email" hint="Replies to anything NewBooks sends come here."><input type="email" name="email" maxLength={200} defaultValue={o.email ?? ''} /></Field></div>
-      <div className="row"><Field label="Address"><textarea name="address" rows={4} maxLength={500} defaultValue={o.address ?? ''} /></Field><div className="stack"><Field label="Company number"><input name="company" maxLength={20} defaultValue={o.company_number ?? ''} /></Field><Field label="VAT number" hint="Leave empty if not registered."><input name="vat" maxLength={20} defaultValue={o.vat_number ?? ''} /></Field></div></div>
+      <div className="row"><Field label="Address"><textarea name="address" rows={4} maxLength={500} defaultValue={o.address ?? ''} /></Field><div className="stack"><Field label="Company number"><input name="company" maxLength={20} defaultValue={o.company_number ?? ''} /></Field><Field label="VAT number" hint={o.sector === 'academy' ? 'Leave empty if not registered. The VAT on what you buy is then claimed on form VAT126.' : 'Leave empty if not registered. The VAT on what you buy is then part of what it costs.'}><input name="vat" maxLength={20} defaultValue={o.vat_number ?? ''} /></Field><Field label="Registered from" hint="Only needed if you register after you start using NewBooks."><input type="date" name="from" defaultValue={s.vatFrom ?? ''} /></Field></div></div>
       <p className="more">{`The financial year starts in ${MONTHS[o.year_start_month - 1]}. That was fixed when the organisation was set up, because every period and budget depends on it.`}</p>
       <div className="buttons"><Send>Save details</Send></div></Form></Sect>
     <Sect title="Bank accounts" lead={paid ? `Customers are asked to pay into ${paid.name}, the first account here with a sort code and number.` : 'Customers are asked to pay into the first account here that has a sort code and number. None does yet.'}><div className="stack">{banks.map((b) => <BankForm key={b.id} b={b} />)}<Open label="Add a bank account"><BankForm /></Open></div></Sect>
@@ -35,7 +36,7 @@ export default async function Settings() {
       <fieldset className="ticks"><legend className="unseen">Parts in use</legend>{(Object.keys(MODULES) as Module[]).map((m) => <label key={m} className="tick"><input type="checkbox" name="module" value={m} defaultChecked={hasModule(o, m)} /><span>{MODULES[m].name}<small>{MODULES[m].what}</small></span></label>)}</fieldset>
       <div className="buttons"><Send>Save parts in use</Send></div></Form></Sect>
     <Sect title="Limits" lead="What NewBooks lets through by itself, and what it passes to a person."><Form act={limits} keep>
-      <div className="row"><Field label="A finance director also approves requests above" hint="Before VAT, whoever has approved it already."><input name="director" className="n" inputMode="decimal" required defaultValue={plain(Number(s.directorLimit ?? 2_500_000))} /></Field></div>
+      <div className="row"><Field label="A finance director also approves requests above" hint={`${reclaims(o, c.today) ? 'Before VAT' : 'With VAT'}, whoever has approved it already.`}><input name="director" className="n" inputMode="decimal" required defaultValue={plain(Number(s.directorLimit ?? 2_500_000))} /></Field></div>
       <div className="row"><Field label="Accept a price this much higher (%)" hint="Compared with the price on the order. No more than 25."><input name="percent" className="n" inputMode="decimal" required defaultValue={Number(s.priceTolerancePercent ?? 1)} /></Field><Field label="And this much in total on a line" hint="An increase has to be within both. Set either to 0 to question every one."><input name="pence" className="n" inputMode="decimal" required defaultValue={plain(Number(s.priceTolerancePence ?? 1000))} /></Field></div>
       <div className="buttons"><Send>Save limits</Send></div></Form></Sect>
     <Sect id="assistant" title="Claude" lead="NewBooks answers common questions and reads PDF invoices with its own fixed rules. Claude adds questions in any wording, and invoices that were photographed or scanned.">

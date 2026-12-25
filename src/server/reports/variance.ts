@@ -80,7 +80,7 @@ export async function explainAccount(ctx: Ctx, accountId: string, from: Day, to:
       const v1 = sum(n, (x) => Math.round(x.qty * x.price)), p0 = sum(p, (x) => x.qty * x.price) / q0, p1 = v1 / q1, usualQty = (q0 * span) / months;
       const price = Math.round(v1 - q1 * p0), volume = Math.round((q1 - usualQty) * p0);
       const at = uniq(n.map((x) => ({ label: x.number, href: `/purchasing/orders/${x.po_id}` }))).slice(0, 3);
-      if (Math.abs(p1 / p0 - 1) >= 0.01 && price) { reasons.push({ text: `${it.description} from ${g.name} cost ${money(Math.round(p1))} each, ${p1 > p0 ? 'up' : 'down'} from an average of ${money(Math.round(p0))}`, amount: price, links: at }); left -= price; }
+      if (Math.abs(p1 / p0 - 1) >= 0.01 && price) { reasons.push({ text: `${it.description} from ${g.name} cost ${money(Math.round(p1))} each${n.some((x) => x.kept) ? ' with VAT' : ''}, ${p1 > p0 ? 'up' : 'down'} from an average of ${money(Math.round(p0))}`, amount: price, links: at }); left -= price; }
       if (Math.abs(q1 / usualQty - 1) >= 0.05 && volume) { reasons.push({ text: `${qtyText(q1)} of ${it.description} from ${g.name}, against a usual ${qtyText(Math.round(usualQty))}`, amount: volume, links: at }); left -= volume; }
     }
     if (!left) continue;
@@ -103,8 +103,9 @@ const monthsBetween = (a: Day, b: Day) => (+b.slice(0, 4) - +a.slice(0, 4)) * 12
 const uniq = (ls: Link[]) => [...new Map(ls.map((l) => [l.href, l])).values()];
 
 async function itemPrices(ctx: Ctx, accountId: string, dept: string | null, from: Day, to: Day) {
-  const rows = await ctx.db.q<{ supplier_id: string; description: string; date: Day; qty: number; price: number; po_id: string; number: string }>(
-    `select o.supplier_id, l.description, g.date, gl.qty, l.unit_price as price, o.id as po_id, o.number from grn_lines gl join grns g on g.id = gl.grn_id join po_lines l on l.id = gl.po_line_id join purchase_orders o on o.id = l.po_id
+  // What one of them really cost, which includes any VAT that can't be reclaimed.
+  const rows = await ctx.db.q<{ supplier_id: string; description: string; date: Day; qty: number; price: number; kept: boolean; po_id: string; number: string }>(
+    `select o.supplier_id, l.description, g.date, gl.qty, (l.unit_price * (10000 + l.cost_vat_rate) / 10000.0)::float8 as price, l.cost_vat_rate > 0 as kept, o.id as po_id, o.number from grn_lines gl join grns g on g.id = gl.grn_id join po_lines l on l.id = gl.po_line_id join purchase_orders o on o.id = l.po_id
      where gl.org_id = $1 and l.account_id = $2 and ($3::uuid is null or o.department_id = $3) and g.date between $4 and $5`, [ctx.org.id, accountId, dept, from, to]);
   const by = new Map<string, { supplier_id: string; description: string; lines: typeof rows }>();
   for (const r of rows) { const k = `${r.supplier_id}|${r.description.toLowerCase()}`, v = by.get(k) ?? { supplier_id: r.supplier_id, description: r.description, lines: [] }; v.lines.push(r); by.set(k, v); }

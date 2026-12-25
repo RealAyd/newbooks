@@ -4,6 +4,7 @@ import { balanceOf, control, post, reverse, Period, balanceSheet, periodFor } fr
 import { bankAccounts, reconcile } from './banking';
 import { depreciationDue } from './assets';
 import { kindOf, plain } from './coding';
+import { costOf, reclaims } from './tax-codes';
 import { openPurchases, openSales } from './receivables';
 import { addDays, addMonths, Day, showDate } from '@/lib/dates';
 import { lineTotal, money, sum } from '@/lib/money';
@@ -13,7 +14,7 @@ export interface Check { key: string; title: string; state: 'done' | 'todo' | 'n
 /** Goods received and not invoiced, line by line. It must always equal the accrual account. */
 export async function grniSchedule(ctx: Ctx) {
   const rows = await ctx.db.q<any>("select p.*, s.name as supplier from po_line_positions p join suppliers s on s.id = p.supplier_id where p.org_id = $1 and p.received <> p.invoiced order by p.po_number, p.line_no", [ctx.org.id]);
-  return rows.map((r) => ({ ...r, value: lineTotal(r.received, r.unit_price) - lineTotal(r.invoiced, r.unit_price) })) as (typeof rows[number] & { value: number })[];
+  return rows.map((r) => ({ ...r, value: costOf(r.received, r.unit_price, r.cost_vat_rate) - costOf(r.invoiced, r.unit_price, r.cost_vat_rate) })) as (typeof rows[number] & { value: number })[];
 }
 export async function controlChecks(ctx: Ctx, at: Day): Promise<{ name: string; ledger: number; detail: number; difference: number; href: string }[]> {
   const bal = async (c: string, d: Day | null) => (await ctx.db.q<{ b: number }>('select coalesce(sum(amount),0) as b from ledger_totals where org_id = $1 and control = $2 and ($3::date is null or date <= $3)', [ctx.org.id, c, d]))[0].b;
@@ -33,8 +34,8 @@ export interface Accrual { key: string; why: string; description: string; accoun
 export async function suggestAccruals(ctx: Ctx, p: Period): Promise<Accrual[]> {
   const out: Accrual[] = [];
   const done = new Set((await ctx.db.q<{ description: string }>("select l.description from ledger_lines l where l.org_id = $1 and l.source = 'accrual' and l.date = $2 and l.debit > 0", [ctx.org.id, p.end_date])).map((r) => r.description));
-  const unposted = await ctx.db.q<any>("select l.id, l.description, l.net, l.account_id, l.department_id, l.fund_id, a.code, a.name, i.supplier_ref, i.supplier_id, s.name as supplier, i.status from ap_invoice_lines l join ap_invoices i on i.id = l.invoice_id join accounts a on a.id = l.account_id join suppliers s on s.id = i.supplier_id where l.org_id = $1 and i.kind = 'invoice' and i.po_id is null and i.status in ('captured','on_hold','approval') and i.invoice_date between $2 and $3 and a.type = 'expense' and l.net > 0", [ctx.org.id, p.start_date, p.end_date]);
-  for (const u of unposted) out.push({ key: `inv:${u.id}`, why: `Invoice ${u.supplier_ref} has arrived and is waiting for approval`, description: `${u.supplier} ${u.supplier_ref}: ${u.description}`, accountId: u.account_id, account: `${u.code} ${u.name}`, departmentId: u.department_id, fundId: u.fund_id, supplierId: u.supplier_id, supplier: u.supplier, amount: u.net });
+  const unposted = await ctx.db.q<any>("select l.id, l.description, l.net + case when a.vat_blocked or not $4::boolean then l.vat else 0 end as cost, l.account_id, l.department_id, l.fund_id, a.code, a.name, i.supplier_ref, i.supplier_id, s.name as supplier, i.status from ap_invoice_lines l join ap_invoices i on i.id = l.invoice_id join accounts a on a.id = l.account_id join suppliers s on s.id = i.supplier_id where l.org_id = $1 and i.kind = 'invoice' and i.po_id is null and i.status in ('captured','on_hold','approval') and i.invoice_date between $2 and $3 and a.type = 'expense' and l.net > 0", [ctx.org.id, p.start_date, p.end_date, reclaims(ctx.org, p.end_date)]);
+  for (const u of unposted) out.push({ key: `inv:${u.id}`, why: `Invoice ${u.supplier_ref} has arrived and is waiting for approval`, description: `${u.supplier} ${u.supplier_ref}: ${u.description}`, accountId: u.account_id, account: `${u.code} ${u.name}`, departmentId: u.department_id, fundId: u.fund_id, supplierId: u.supplier_id, supplier: u.supplier, amount: u.cost });
   // A regular bill is the same kind of charge from the same supplier, billed at least three times in the last three
   // months. Counting bills and not months means one that came late doesn't hide the next one that goes missing.
   const bills = await ctx.db.q<any>(
@@ -44,7 +45,7 @@ export async function suggestAccruals(ctx: Ctx, p: Period): Promise<Accrual[]> {
   for (const x of bills) { const k = `${x.supplier_id}:${x.account_id}:${x.department_id ?? ''}:${kindOf(x.description)}`; groups.set(k, [...(groups.get(k) ?? []), x]); }
   for (const [k, xs] of groups) {
     const before = xs.filter((x) => x.date < p.start_date), n = new Set(before.map((x) => x.source_id)).size, r = xs[xs.length - 1], total = sum(before, (x) => x.amount);
-    if (n < 3 || total <= 0 || before.length < xs.length || unposted.some((u) => u.supplier_id === r.supplier_id && u.account_id === r.account_id)) continue;
+    if (n < 3 || total <= 0 || xs.some((x) => x.date >= p.start_date && x.amount > 0) || unposted.some((u) => u.supplier_id === r.supplier_id && u.account_id === r.account_id)) continue;
     out.push({ key: `reg:${k}`, why: `${n} of these came in the last three months and none has arrived for this one. The amount is their average.`, description: `${r.supplier}: ${plain(r.description)}, ${p.name}`, accountId: r.account_id, account: `${r.code} ${r.name}`, departmentId: r.department_id, fundId: r.fund_id, supplierId: r.supplier_id, supplier: r.supplier, amount: Math.round(total / n) });
   }
   return out.filter((a) => !done.has(a.description));

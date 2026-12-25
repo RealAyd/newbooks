@@ -9,4 +9,4 @@ export async function add(f: FormData): Promise<Said> {
   });
 }
 export async function seen(f: FormData): Promise<Said> { return act(f, async (c, v) => { await verifyAsset(c, v.id(), v.text('location')); return 'Marked as seen today.'; }); }
-export async function dispose(f: FormData): Promise<Said> { return act(f, async (c, v) => { await disposeAsset(c, v.id(), v.day('date', 'The date'), v.moneyOr('proceeds', 'What it was sold for', 0), v.idOrNone('bank'), v.text('why')); return 'Taken off the register and posted to the ledger.'; }); }
+export async function dispose(f: FormData): Promise<Said> { return act(f, async (c, v) => { await disposeAsset(c, v.id(), v.day('date', 'The date'), v.moneyOr('proceeds', 'What it was sold for', 0), v.idOrNone('bank'), v.text('why'), v.text('tax') || 'O'); return 'Taken off the register and posted to the ledger.'; }); }

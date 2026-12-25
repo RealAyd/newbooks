@@ -7,6 +7,7 @@ import { Facts, Get, Go, Note, Page, Sect } from '@/components/ui';
 import { allowed } from '@/server/context';
 import { accountsFor, departmentList, fundList, supplierList } from '@/server/choices';
 import { reading } from '@/server/domain/mail';
+import { reclaims } from '@/server/domain/tax-codes';
 import { recordLink } from '@/server/reports/control';
 import { idOf, screen } from '@/server/session';
 import { showDate } from '@/lib/dates';
@@ -27,7 +28,7 @@ export default async function Paper({ params }: { params: Promise<{ id: string }
     <div className={r ? 'check sect' : 'main-side sect'}>
       {['application/pdf', 'text/plain', 'text/csv'].includes(d.mime) ? <iframe className="paper" src={src} title={d.filename} /> : picture ? <a href={src} target="_blank" rel="noreferrer"><img className="paper" src={src} alt={`The document ${d.filename}`} /></a> : <p className="empty">This kind of file can't be shown here. Download it to read it.</p>}
       <div>
-        {r ? <><Sect title="What NewBooks read"><InvoiceForm suppliers={suppliers} accounts={accounts} departments={departments} funds={funds} documentId={id} start={{ kind: r.kind, supplier: r.supplierId, ref: r.ref, date: r.date, due: r.due, po: r.poNumber, credits: r.creditsRef, vat: plain(r.vat), gross: plain(r.gross), lines: r.lines.map((l) => ({ description: l.description, qty: String(l.qty), unitPrice: plain(l.unitPrice), taxCode: l.taxCode })) }} /></Sect>
+        {r ? <><Sect title="What NewBooks read"><InvoiceForm suppliers={suppliers} accounts={accounts} departments={departments} funds={funds} kept={!reclaims(c.org, r.date ?? c.today)} documentId={id} start={{ kind: r.kind, supplier: r.supplierId, ref: r.ref, date: r.date, due: r.due, po: r.poNumber, credits: r.creditsRef, vat: plain(r.vat), gross: plain(r.gross), lines: r.lines.map((l) => ({ description: l.description, qty: String(l.qty), unitPrice: plain(l.unitPrice), taxCode: l.taxCode })) }} /></Sect>
           <Open label="This isn't an invoice"><Form act={putAside}><input type="hidden" name="id" value={id} /><Field label="What it is"><input name="why" required maxLength={300} placeholder="A statement, for example" /></Field><div className="buttons"><Send>Set it aside</Send></div></Form></Open></>
           : <Sect title="Details"><Facts items={[['Added', showDate(d.on_date)], ['By', d.by ?? 'NewBooks'], ['Size', `${Math.max(1, Math.round(d.size / 1000))} KB`]]} /></Sect>}
         {links.length > 0 && <Sect title="Belongs to"><ul className="papers">{links.map((l) => { const to = recordLink(l.entity_type, l.entity_id); return <li key={l.entity_id}>{to ? <Link href={to}>{WHAT[l.entity_type] ?? 'Record'}</Link> : WHAT[l.entity_type] ?? 'Record'}</li>; })}</ul></Sect>}

@@ -64,7 +64,7 @@ async function build(ctx: Ctx, periodId?: string): Promise<Pack> {
   const against = (v: number, p: number): Pick<Figure, 'says' | 'tone'> => ({ says: !p ? 'No budget set' : v === p ? 'In line with budget' : `${than(v - p, 'above', 'below')} budget`, tone: !p || v === p ? null : v > p ? 'good' : 'bad' });
   figures.push(business ? { label: 'Turnover', value: now.actual.turnover, ...against(now.actual.turnover, now.budget.turnover), href: `/reports/profit-and-loss?${range}` } : { label: 'Income', value: income, ...against(income, incomePlan), href: `/reports/profit-and-loss?${range}` });
   figures.push({ label: capital(resultWords(ctx, result).split(' of ')[0]), value: Math.abs(result), ...against(result, plan), href: `/reports/profit-and-loss?${range}` });
-  figures.push({ label: 'Cash at the month end', value: cash, says: `${than(moved, 'more', 'less')} than a month earlier`, tone: null, href: `/reports/cash-movement?${range}` });
+  figures.push({ label: 'Cash at the month end', value: cash, says: `${than(moved, 'more than', 'less than')} a month earlier`, tone: null, href: `/reports/cash-movement?${range}` });
   if (sales.length) figures.push({ label: 'Overdue from customers', value: late(sales), says: `Of ${whole(sum(sales, (s) => s.outstanding))} owed in total`, tone: null, href: `/reports/aged-debtors?at=${to}` });
   else figures.push({ label: 'Owed to suppliers', value: sum(bills, (s) => s.outstanding), says: late(bills) ? `${whole(late(bills))} of it is overdue` : 'None of it is overdue', tone: late(bills) ? 'bad' : null, href: `/reports/aged-creditors?at=${to}` });
 
@@ -72,7 +72,7 @@ async function build(ctx: Ctx, periodId?: string): Promise<Pack> {
     { text: `The year so far shows ${business ? 'an' : 'a'} ${resultWords(ctx, year, true)}, ${yearGap === 0 ? 'in line with' : `${whole(Math.abs(yearGap))} ${yearGap > 0 ? 'better' : 'worse'} than`} budget.`, href: `/reports/profit-and-loss?from=${y.start}&to=${to}`, tone: yearGap < 0 ? 'bad' : yearGap > 0 ? 'good' : undefined },
     ...(worse.length ? [{ text: `What cost most against budget: ${list(worse.map(spoken))}.`, href: '#reasons', tone: 'bad' as const }] : []),
     ...(better.length ? [{ text: `What helped: ${list(better.map(spoken))}.`, href: '#reasons', tone: 'good' as const }] : []),
-    { text: `There was ${whole(cash)} in the bank at the end of the month, ${than(moved, 'more', 'less')} than a month earlier.`, href: `/reports/cash-movement?${range}` },
+    { text: `There was ${whole(cash)} in the bank at the end of the month, ${than(moved, 'more than', 'less than')} a month earlier.`, href: `/reports/cash-movement?${range}` },
     ...(ahead ? [{ text: `Counting only what is already known, cash is lowest at ${whole(ahead.lowest.amount)} in the week of ${showDay(ahead.lowest.week)}.`, href: '/banking/forecast', tone: ahead.lowest.amount < 0 ? 'bad' as const : undefined }] : []),
     ...(late(sales) ? [{ text: `Customers were late with ${whole(late(sales))}${late(sales, 60) ? `, and ${whole(late(sales, 60))} of that is more than 60 days late` : ''}.`, href: `/reports/aged-debtors?at=${to}`, tone: late(sales, 60) ? 'bad' as const : undefined }] : []),
   ];
@@ -111,7 +111,7 @@ async function build(ctx: Ctx, periodId?: string): Promise<Pack> {
 
   const net = bs.netAssets - opened.netAssets;
   sections.push({
-    id: 'balance', title: 'Balance sheet', headline: `Net assets were ${whole(bs.netAssets)}, ${than(net, 'more', 'less')} than at the start of the year`, points: [],
+    id: 'balance', title: 'Balance sheet', headline: `Net assets were ${whole(bs.netAssets)}, ${than(net, 'more than', 'less than')} at the start of the year`, points: [],
     table: {
       cols: [col('name', ''), col('now', showDate(to), 'money'), col('then', showDate(addDays(y.start, -1)), 'money'), col('change', 'Change', 'money')],
       rows: [...bs.rows.map((r, i) => ({ r, was: opened.rows[i].amount })).filter((x) => x.r.line !== 'equity' && (x.r.amount || x.was)).map(({ r, was }): Row => ({ cells: { name: r.label, now: r.amount, then: was, change: r.amount - was }, href: `/reports/balance-sheet?at=${to}` })),
@@ -158,7 +158,7 @@ async function build(ctx: Ctx, periodId?: string): Promise<Pack> {
     const diff = o.statement.operating - o.budget.operating;
     sections.push({
       id: 'outlook', title: 'Year-end outlook', headline: `The year is heading for ${business ? 'an' : 'a'} ${resultWords(ctx, o.statement.operating, true)}, ${diff === 0 ? 'in line with' : `${whole(Math.abs(diff))} ${diff > 0 ? 'better' : 'worse'} than`} budget`,
-      points: others.map((x): Point => ({ lead: x.name, text: `${capital(resultWords(ctx, x.value, true))}, ${than(x.value - o.statement.operating, 'better', 'worse')} than the outlook.`, href: '/budgets/scenarios', tone: x.value < o.statement.operating ? 'bad' : 'good' })),
+      points: others.map((x): Point => ({ lead: x.name, text: `${capital(resultWords(ctx, x.value, true))}, ${than(x.value - o.statement.operating, 'better than', 'worse than')} the outlook.`, href: '/budgets/scenarios', tone: x.value < o.statement.operating ? 'bad' : 'good' })),
       chart: { kind: 'bars', title: `${business ? 'Operating profit' : 'Result'} for ${o.label}`, labels: ['Budget', 'Outlook', ...others.map((x) => x.name)], series: [{ name: business ? 'Operating profit' : 'Result', values: [o.budget.operating, o.statement.operating, ...others.map((x) => x.value)] }] },
       more: { label: 'Outlook and scenarios', href: '/budgets/scenarios' }, sources: o.notes, assumed: true,
     });

@@ -5,19 +5,19 @@ import { position } from './budgets';
 import { rematch } from './payables';
 import { addDays, Day, isDay, showDate } from '@/lib/dates';
 import { lineTotal, money, qtyText, sum } from '@/lib/money';
-import { isTaxCode } from './tax-codes';
+import { costOf, costVatRate, isTaxCode } from './tax-codes';
 
 export interface ReqLine { description: string; qty: number; unitPrice: number; taxCode: string; accountId: string; fundId?: string | null }
 export interface NewRequisition { title: string; justification?: string; neededBy?: Day | null; departmentId: string; supplierId: string; receiverId?: string | null; lines: ReqLine[] }
 const DIRECTOR_LIMIT = 2_500_000;
 
 export interface BudgetCheck { accountId: string; account: string; asked: number; available: number; enough: boolean }
-export async function checkBudget(ctx: Ctx, departmentId: string, lines: { accountId: string; qty: number; unitPrice: number }[], exceptRequisition?: string): Promise<BudgetCheck[]> {
-  const by = new Map<string, number>();
-  for (const l of lines) by.set(l.accountId, (by.get(l.accountId) ?? 0) + lineTotal(l.qty, l.unitPrice));
+/** What is asked for includes any VAT that can't be reclaimed, because the budget has to cover that too. */
+export async function checkBudget(ctx: Ctx, departmentId: string, lines: { accountId: string; qty: number; unitPrice: number; taxCode: string }[], exceptRequisition?: string): Promise<BudgetCheck[]> {
   const out: BudgetCheck[] = [];
-  for (const [accountId, asked] of by) {
-    const a = await one(ctx, 'select code, name, type from accounts where org_id = $1 and id = $2', [ctx.org.id, accountId], 'Choose an account for every line.');
+  for (const accountId of new Set(lines.map((l) => l.accountId))) {
+    const a = await one(ctx, 'select code, name, type, vat_blocked from accounts where org_id = $1 and id = $2', [ctx.org.id, accountId], 'Choose an account for every line.');
+    const asked = sum(lines.filter((l) => l.accountId === accountId), (l) => costOf(l.qty, l.unitPrice, costVatRate(ctx.org, ctx.today, a.vat_blocked, l.taxCode)));
     const p = await position(ctx, accountId, departmentId, ctx.today, exceptRequisition);
     // Capital purchases have no revenue budget to test, so they always go to finance instead.
     out.push({ accountId, account: `${a.code} ${a.name}`, asked, available: a.type === 'expense' ? p.available : 0, enough: a.type === 'expense' && p.available >= asked });
@@ -47,10 +47,13 @@ export async function createRequisition(ctx: Ctx, r: NewRequisition): Promise<{ 
       `insert into requisitions (org_id, number, title, justification, date, needed_by, requester_id, receiver_id, department_id, supplier_id, status, over_budget)
        values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'submitted',$11) returning id`,
       [c.org.id, number, r.title.trim(), r.justification ?? null, c.today, r.neededBy ?? null, c.userId, r.receiverId ?? c.userId, r.departmentId, r.supplierId, over]);
-    let n = 0;
-    for (const l of r.lines)
-      await c.db.q('insert into requisition_lines (org_id, requisition_id, line_no, description, qty, unit_price, tax_code, account_id, fund_id) values ($1,$2,$3,$4,$5,$6,$7,$8,$9)', [c.org.id, row.id, ++n, l.description.trim(), l.qty, l.unitPrice, l.taxCode, l.accountId, l.fundId || null]);
-    const total = sum(r.lines, (l) => lineTotal(l.qty, l.unitPrice));
+    const blocked = new Set((await c.db.q<{ id: string }>('select id from accounts where org_id = $1 and vat_blocked and id = any($2::uuid[])', [c.org.id, r.lines.map((l) => l.accountId)])).map((a) => a.id));
+    let n = 0, total = 0;
+    for (const l of r.lines) {
+      const rate = costVatRate(c.org, c.today, blocked.has(l.accountId), l.taxCode);
+      total += costOf(l.qty, l.unitPrice, rate);
+      await c.db.q('insert into requisition_lines (org_id, requisition_id, line_no, description, qty, unit_price, tax_code, account_id, fund_id, cost_vat_rate) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)', [c.org.id, row.id, ++n, l.description.trim(), l.qty, l.unitPrice, l.taxCode, l.accountId, l.fundId || null, rate]);
+    }
     await audit(c, 'requisition', row.id, 'submitted', `${number} submitted for ${money(total)}: ${r.title}`);
     const sys = asSystem(c);
     await audit(sys, 'requisition', row.id, 'budget_checked', over
@@ -139,7 +142,7 @@ export async function decideRequisition(ctx: Ctx, id: string, approve: boolean, 
       await raiseTask(sys, { kind: 'requisition_declined', title: `${r.number} was turned down`, detail: comment, entity: 'requisition', entityId: id, assignee: r.requester_id });
       return {};
     }
-    const [{ total }] = await c.db.q<{ total: number }>('select coalesce(sum(round(qty * unit_price)),0) as total from requisition_lines where requisition_id = $1', [id]);
+    const [{ total }] = await c.db.q<{ total: number }>('select coalesce(sum(nb_cost(qty, unit_price, cost_vat_rate)),0) as total from requisition_lines where requisition_id = $1', [id]);
     if (await askNext(sys, id, r.number, total)) return {};
     await c.db.q("update requisitions set status = 'approved' where id = $1", [id]);
     return raiseOrder(sys, id);
@@ -152,10 +155,10 @@ async function raiseOrder(ctx: Ctx, requisitionId: string): Promise<{ poId: stri
   const number = await nextNumber(ctx, 'po');
   const [po] = await ctx.db.q('insert into purchase_orders (org_id, number, date, requisition_id, supplier_id, department_id, receiver_id, title, needed_by) values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning id',
     [ctx.org.id, number, ctx.today, requisitionId, r.supplier_id, r.department_id, r.receiver_id, r.title, r.needed_by]);
-  for (const l of lines) await ctx.db.q('insert into po_lines (org_id, po_id, line_no, description, qty, unit_price, tax_code, account_id, fund_id) values ($1,$2,$3,$4,$5,$6,$7,$8,$9)', [ctx.org.id, po.id, l.line_no, l.description, l.qty, l.unit_price, l.tax_code, l.account_id, l.fund_id]);
+  for (const l of lines) await ctx.db.q('insert into po_lines (org_id, po_id, line_no, description, qty, unit_price, tax_code, account_id, fund_id, cost_vat_rate) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)', [ctx.org.id, po.id, l.line_no, l.description, l.qty, l.unit_price, l.tax_code, l.account_id, l.fund_id, l.cost_vat_rate]);
   await ctx.db.q("update requisitions set status = 'ordered' where id = $1", [requisitionId]);
   const total = sum(lines, (l: any) => lineTotal(l.qty, l.unit_price));
-  await audit(ctx, 'po', po.id, 'raised', `${number} raised from ${r.number}. ${money(total)} of budget is now committed.`);
+  await audit(ctx, 'po', po.id, 'raised', `${number} raised from ${r.number}. ${money(sum(lines, (l: any) => costOf(l.qty, l.unit_price, l.cost_vat_rate)))} of budget is now committed.`);
   await automated(ctx, 'po_raised', 'po', po.id);
   await sendMessage(ctx, {
     kind: 'purchase_order', to: r.supplier_email, status: 'queued', entity: 'po', entityId: po.id, supplierId: r.supplier_id, subject: `Purchase order ${number} from ${ctx.org.name}`,
@@ -206,7 +209,7 @@ export async function recordReceipt(ctx: Ctx, poId: string, lines: { poLineId: s
       if (l.qty > p.qty - p.received + 1e-9) throw new UserError(`Only ${qtyText(p.qty - p.received)} of ${p.description} ${p.qty - p.received === 1 ? 'is' : 'are'} still outstanding on ${po.number}.`);
       await c.db.q('insert into grn_lines (org_id, grn_id, po_line_id, qty) values ($1,$2,$3,$4)', [c.org.id, grn.id, l.poLineId, l.qty]);
       // Cumulative less previous, so part deliveries always add back to the order value to the penny.
-      const value = lineTotal(p.received + l.qty, p.unit_price) - lineTotal(p.received, p.unit_price);
+      const value = costOf(p.received + l.qty, p.unit_price, p.cost_vat_rate) - costOf(p.received, p.unit_price, p.cost_vat_rate);
       total += value;
       if (value) debits.push({ accountId: p.account_id, debit: value, departmentId: po.department_id, fundId: p.fund_id, supplierId: po.supplier_id, description: `${qtyText(l.qty)} x ${p.description}` });
       said.push(`${qtyText(l.qty)} x ${p.description}`);

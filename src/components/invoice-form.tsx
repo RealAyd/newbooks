@@ -6,7 +6,7 @@ import { Field, Form, Send } from './form';
 import { LineIn, Lines, Options, Pick } from './lines';
 
 export interface InvoiceStart { kind?: string; supplier?: string | null; ref?: string | null; date?: string | null; due?: string | null; po?: string | null; credits?: string | null; vat?: string; gross?: string; lines?: Partial<LineIn>[] }
-export function InvoiceForm({ suppliers, accounts, departments, funds, start = {}, documentId }: { suppliers: Pick[]; accounts: Pick[]; departments: Pick[]; funds: Pick[]; start?: InvoiceStart; documentId?: string }) {
+export function InvoiceForm({ suppliers, accounts, departments, funds, kept, start = {}, documentId }: { suppliers: Pick[]; accounts: Pick[]; departments: Pick[]; funds: Pick[]; kept: boolean; start?: InvoiceStart; documentId?: string }) {
   const [kind, setKind] = useState(start.kind ?? 'invoice'), [supplier, setSupplier] = useState(start.supplier ?? ''), credit = kind === 'credit_note';
   return <Form act={enter} className="form wide-form">
     {documentId && <input type="hidden" name="document" value={documentId} />}
@@ -19,7 +19,7 @@ export function InvoiceForm({ suppliers, accounts, departments, funds, start = {
       <Field label="Order number" hint="NewBooks looks for the order if this is empty."><input name="po" maxLength={30} defaultValue={start.po ?? ''} placeholder="PO-00000" /></Field>
       <Field label="Department"><select name="department"><Options list={departments} none="Taken from the order" /></select></Field>
     </div>
-    <Lines accounts={accounts} funds={funds} start={start.lines} suggest={suggest} supplierId={supplier || null} />
+    <Lines accounts={accounts} funds={funds} start={start.lines} suggest={suggest} supplierId={supplier || null} kept={kept} />
     <div className="row"><Field label="VAT printed on it" hint="Optional. The lines are checked against it."><input name="vat" className="n" inputMode="decimal" defaultValue={start.vat ?? ''} /></Field><Field label="Total printed on it" hint="Optional. The lines are checked against it."><input name="gross" className="n" inputMode="decimal" defaultValue={start.gross ?? ''} /></Field></div>
     <div className="buttons"><Send>{credit ? 'Enter the credit note' : 'Enter the invoice'}</Send></div>
   </Form>;

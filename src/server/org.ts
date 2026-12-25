@@ -1,10 +1,11 @@
 import type { Db } from './db/client';
-import { Ctx, MODULES, Module, Org, ROLES, Role, UserError, can, inTx, need } from './context';
-import { EFFORT, audit, maybe, one } from './core';
+import { Ctx, MODULES, Module, Org, ROLES, Role, UserError, asSystem, can, inTx, need } from './context';
+import { EFFORT, audit, finishTasks, maybe, one } from './core';
 import { createChart, createYear } from './domain/ledger';
+import { reclaimSince } from './domain/tax';
 import { money } from '@/lib/money';
 import { hashPassword } from './auth';
-import { Day, fyOf, today as now } from '@/lib/dates';
+import { Day, addDays, fyOf, showDate, today as now } from '@/lib/dates';
 
 export interface NewOrg { name: string; sector: Org['sector']; yearStartMonth: number; vatNumber?: string | null; companyNumber?: string | null; address?: string | null; email?: string | null; modules?: Module[]; settings?: object }
 /** A new organisation, ready to use: chart of accounts, two financial years, a bank account and one department. */
@@ -167,12 +168,25 @@ export async function saveSettings(ctx: Ctx, patch: { directorLimit?: number; pr
     await audit(c, 'organisation', c.org.id, 'settings', 'Settings changed', { was: Object.fromEntries(Object.keys(patch).map((k) => [k, o.settings[k] ?? null])), now: patch });
   });
 }
-export async function saveOrg(ctx: Ctx, o: { name: string; vatNumber: string; companyNumber: string; address: string; email: string }): Promise<void> {
+/** "vatFrom" is only needed by someone who registers after they have started here. It decides which invoices count. Leave it out to keep it as it is. */
+export async function saveOrg(ctx: Ctx, o: { name: string; vatNumber: string; companyNumber: string; address: string; email: string; vatFrom?: Day | null }): Promise<{ invoices: number; vat: number }> {
   need(ctx, 'settings.manage');
   if (!o.name.trim()) throw new UserError('Enter the organisation\'s name.');
-  await inTx(ctx, async (c) => {
-    await c.db.q('update organisations set name = $2, vat_number = $3, company_number = $4, address = $5, email = $6 where id = $1', [c.org.id, o.name.trim(), o.vatNumber.trim() || null, o.companyNumber.trim() || null, o.address.trim() || null, o.email.trim() || null]);
-    await audit(c, 'organisation', c.org.id, 'updated', 'Organisation details changed');
+  const number = o.vatNumber.trim() || null;
+  return inTx(ctx, async (c) => {
+    const was = await one<Org>(c, 'select * from organisations where id = $1 for update', [c.org.id]), { vatFrom: before, vatAdded, vatException, ...rest } = was.settings;
+    const from: Day | null = !number ? null : o.vatFrom === undefined ? before ?? null : o.vatFrom;
+    if (number && !was.vat_number && !from && (await maybe(c, "select 1 from journals where org_id = $1 and source in ('ap_invoice','ar_invoice') limit 1", [c.org.id]))) throw new UserError('Enter the day your VAT registration began, so that NewBooks knows which invoices count.');
+    if (from && from !== before) {
+      // Whatever has VAT to declare before the first day has nowhere to go, unless it has been declared already.
+      const [{ n }] = await c.db.q<{ n: number }>("select (select count(*) from ar_invoices where org_id = $1 and status <> 'draft' and not opening and vat <> 0 and vat_return_id is null and invoice_date < $2) + (select count(*) from ap_invoices i where i.org_id = $1 and i.status in ('posted','paid') and not i.opening and i.vat_return_id is null and i.invoice_date < $2 and exists (select 1 from ap_invoice_lines l where l.invoice_id = i.id and l.vat > l.cost_vat)) + (select count(*) from vat_entries e join journals j on j.id = e.journal_id where e.org_id = $1 and e.vat <> 0 and e.vat_return_id is null and j.date < $2) as n", [c.org.id, from]);
+      if (n) throw new UserError(`${n} ${n === 1 ? 'invoice or payment' : 'invoices or payments'} dated before ${showDate(from)} ${n === 1 ? 'has' : 'have'} VAT that hasn't been declared or claimed. Finalise everything up to ${showDate(addDays(from, -1))} first, or enter an earlier day.`);
+    }
+    const settings = { ...rest, ...(vatException && !number ? { vatException } : {}), ...(from ? { vatFrom: from, vatAdded: from === before ? vatAdded : (await one<{ at: string }>(c, 'select nb_now()::text as at', [])).at } : {}) };
+    const [org] = await c.db.q<Org>('update organisations set name = $2, vat_number = $3, company_number = $4, address = $5, email = $6, settings = $7 where id = $1 returning *', [c.org.id, o.name.trim(), number, o.companyNumber.trim() || null, o.address.trim() || null, o.email.trim() || null, JSON.stringify(settings)]);
+    await audit(c, 'organisation', c.org.id, 'updated', 'Organisation details changed', { was: { vatNumber: was.vat_number, vatFrom: before ?? null }, now: { vatNumber: number, vatFrom: from } });
+    if (number) await finishTasks(c, 'register_vat', c.org.id);
+    return from && from !== before ? reclaimSince({ ...asSystem(c), org }, from) : { invoices: 0, vat: 0 };
   });
 }
 /** Changes an account, or adds one with its own place in the ledger. */

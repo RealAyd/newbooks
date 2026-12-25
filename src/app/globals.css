@@ -136,7 +136,7 @@ tr.head td { font-weight: 640; padding-top: 18px; } tr.total td { font-weight: 6
 tr.off td { color: var(--ink-3); }
 .more { padding: 10px 0; color: var(--ink-2); }
 td .btn.link { white-space: nowrap; }
-.sub { color: var(--ink-2); font-size: 13.5px; } :not(tr).sub { display: block; }
+.sub { color: var(--ink-2); font-size: 13.5px; } :not(tr).sub { display: block; } form + p.sub { margin-top: 12px; }
 
 .facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(172px, 1fr)); gap: 14px 28px; }
 .facts dt { font-size: 13.5px; color: var(--ink-2); }
@@ -230,7 +230,7 @@ input[type=checkbox], input[type=radio] { width: 17px; height: 17px; accent-colo
   .scroll:has(.pin) { background: linear-gradient(to left, var(--paper) 40%, rgba(255,255,255,0)) right / 36px 100% no-repeat local, linear-gradient(to left, rgba(24,39,64,.18), rgba(24,39,64,0)) right / 11px 100% no-repeat scroll; }
   .strip { grid-template-columns: 1fr 1fr; gap: 16px 18px; } .strip > * { padding: 0; border: 0; } .strip b { font-size: 21px; }
   .bars li { grid-template-columns: minmax(0, 1fr) 84px; } .bar-track { grid-column: 1 / -1; grid-row: 2; } .history li { grid-template-columns: 1fr; gap: 0; } .work > li { grid-template-columns: 1fr; } .work .due { text-align: left; }
-  .line .grow, .line .mid { flex-basis: 100%; } .line .short { flex: 1 1 90px; } .notices { right: 16px; left: 16px; bottom: 16px; }
+  .line .grow, .line .mid { flex-basis: 100%; } .line .short { flex: 1 1 90px; } .line-net { margin-left: auto; } .notices { right: 16px; left: 16px; bottom: 16px; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 /* Reports */

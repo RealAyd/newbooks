@@ -2,7 +2,7 @@ import { Ctx, UserError, asSystem, inTx, need } from '../context';
 import { audit, automated, maybe, one } from '../core';
 import { control, post, postingDate, reverse } from './ledger';
 import { recordReceipt, openSales, openPurchases, undoReceipt } from './receivables';
-import { isTaxCode, vatOn, TAX, TaxCode } from './tax-codes';
+import { isTaxCode, reclaims, registered, vatOn, TAX, TaxCode } from './tax-codes';
 import { addDays, addMonths, Day, daysBetween, endOfMonth, parseDate, showDate, startOfMonth } from '@/lib/dates';
 import { parseCsv } from '@/lib/csv';
 import { lineTotal, money, mulDiv, parseMoney, spread, sum } from '@/lib/money';
@@ -172,12 +172,14 @@ export async function codeLine(ctx: Ctx, txId: string, o: { accountId: string; d
     if (a.id === b.account_id) throw new UserError('Choose a different account from the bank account itself.');
     const code = o.taxCode ?? 'O';
     if (!isTaxCode(code)) throw new UserError('Choose a VAT rate.');
-    const gross = Math.abs(t.amount), rate = TAX[code as TaxCode].rate;
+    const gross = Math.abs(t.amount), rate = TAX[code as TaxCode].rate, into = t.amount > 0;
+    // Money back from a supplier is less VAT to reclaim. It isn't VAT on a sale. An income or a cost account says which it is, and for any other the direction does.
+    const sale = a.type === 'income' || (a.type !== 'expense' && into), back = sale !== into;
+    if (sale && rate && !registered(c.org, t.date)) throw new UserError(`${c.org.name} wasn't registered for VAT on ${showDate(t.date)}, so there is no VAT in its sales then. Choose Outside VAT.`);
     // The bank shows the VAT-inclusive amount, so work back to the net.
-    const net = rate ? mulDiv(gross, 10000, 10000 + rate) : gross, vat = a.vat_blocked ? 0 : gross - net, cost = gross - vat;
-    const into = t.amount > 0;
-    const vatAcc = vat ? await control(c, into ? 'vat_out' : 'vat_in') : null;
-    const j = await post(c, { date: await postingDate(c, t.date), description: t.description, source: 'bank', sourceId: t.id, lines: [
+    const net = rate ? mulDiv(gross, 10000, 10000 + rate) : gross, vat = !sale && (a.vat_blocked || !reclaims(c.org, t.date)) ? 0 : gross - net, cost = gross - vat;
+    const vatAcc = vat ? await control(c, sale ? 'vat_out' : 'vat_in') : null;
+    const j = await post(c, { date: await postingDate(c, t.date), description: t.description, source: 'bank', sourceId: t.id, vat: TAX[code as TaxCode].inVat ? { box: sale ? 6 : 7, code, net: back ? -net : net, vat: back ? 0 - vat : vat } : undefined, lines: [
       into ? { accountId: b.account_id, debit: gross } : { accountId: b.account_id, credit: gross },
       { accountId: a.id, departmentId: o.departmentId || null, fundId: o.fundId || null, ...(into ? { credit: cost } : { debit: cost }) },
       ...(vatAcc ? [{ accountId: vatAcc.id, description: `VAT on ${t.description}`, ...(into ? { credit: vat } : { debit: vat }) }] : [])] });
@@ -336,7 +338,7 @@ async function stillInBudget(ctx: Ctx, from: Day, end: Day, covered: string[]): 
   const [{ days }] = await ctx.db.q<{ days: number | null }>("select round(avg(r.date - i.invoice_date)) as days from ar_allocations a join receipts r on r.id = a.receipt_id join ar_invoices i on i.id = a.invoice_id where a.org_id = $1 and r.cancelled_on is null", [ctx.org.id]);
   const rows = await ctx.db.q<{ name: string; type: string; month: string; start_date: Day; end_date: Day; budget: number; actual: number; ordered: number; blocked: boolean }>(
     `with spent as (select account_id, period_id, sum(amount) as net from ledger_totals where org_id = $1 and date >= date_trunc('month', $2::date)::date and date <= $3::date + 31 group by 1, 2),
-       ordered as (select account_id, sum(round((qty - received) * unit_price)) as value from po_line_position where org_id = $1 and po_status in ('open','part_received') group by 1),
+       ordered as (select account_id, sum(nb_cost(qty - received, unit_price, cost_vat_rate)) as value from po_line_position where org_id = $1 and po_status in ('open','part_received') group by 1),
        contracted as (select distinct l.account_id from contracts c join ledger_lines l on l.org_id = c.org_id and l.supplier_id = c.supplier_id where c.org_id = $1 and c.end_date >= $2 and l.source = 'ap_invoice' and l.date > $2::date - 100)
      select a.name, a.type, p.name as month, p.start_date, p.end_date, a.vat_blocked as blocked, sum(b.amount) as budget,
        coalesce(max(case when a.type = 'income' then -s.net else s.net end), 0) as actual, case when p.start_date <= $2 then coalesce(max(o.value), 0) else 0 end as ordered
@@ -344,13 +346,13 @@ async function stillInBudget(ctx: Ctx, from: Day, end: Day, covered: string[]): 
        left join spent s on s.account_id = a.id and s.period_id = p.id left join ordered o on o.account_id = a.id
      where b.org_id = $1 and p.end_date >= $2 and p.start_date <= $3 and a.fs_line not in ('staff_costs','depreciation','tax') and not (a.code = any($4::text[])) and a.id not in (select account_id from contracted)
      group by a.id, p.id order by p.end_date, a.code`, [ctx.org.id, from, end, covered]);
-  const vat = ctx.org.vat_number && ctx.org.sector === 'business';
+  const vat = registered(ctx.org, from) && ctx.org.sector === 'business';
   return rows.flatMap((r): CashItem[] => {
     const left = r.budget - r.actual - r.ordered;
     if (left <= 0) return [];
     // Four equal parts through what is left of the month. Putting it all on one day would draw a cliff that nobody planned.
     const first = r.start_date > from ? r.start_date : from, step = daysBetween(first, r.end_date) / 4;
-    return spread(left + (vat ? vatOn(left, 'S') : 0), 4).map((part, i): CashItem => ({ date: addDays(first, Math.round(step * (i + 1)) + (r.type === 'income' ? days ?? 30 : 30)), what: `${r.name} budgeted for ${r.month}`, amount: r.type === 'income' ? part : -part, kind: 'Budgeted', href: '/budgets' })).filter((x) => x.date <= end);
+    return spread(left + (vat && !r.blocked ? vatOn(left, 'S') : 0), 4).map((part, i): CashItem => ({ date: addDays(first, Math.round(step * (i + 1)) + (r.type === 'income' ? days ?? 30 : 30)), what: `${r.name} budgeted for ${r.month}`, amount: r.type === 'income' ? part : -part, kind: 'Budgeted', href: '/budgets' })).filter((x) => x.date <= end);
   });
 }
 export const overdueDays = (due: Day, at: Day): number => Math.max(0, daysBetween(due, at));

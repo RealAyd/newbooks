@@ -8,6 +8,7 @@ import { Empty, Go, Page, Sect, Tabs } from '@/components/ui';
 import { allowed } from '@/server/context';
 import { accountsFor, customerList, departmentList, fundList } from '@/server/choices';
 import { bankAccounts, possible, reconcile, type Tx } from '@/server/domain/banking';
+import { reclaims } from '@/server/domain/tax-codes';
 import { Query, isId, query, screen } from '@/server/session';
 import { isDay, showDate, showDay } from '@/lib/dates';
 import { acc, money, sum } from '@/lib/money';
@@ -35,7 +36,7 @@ export default async function Bank({ searchParams }: { searchParams: Query }) {
         <p>{s?.text ?? (t.by_hand ? 'Someone undid the match NewBooks made, so it is waiting for a person.' : found.length ? `${found.length === 1 ? 'One entry' : `${found.length} entries`} in the ledger for this amount, but the dates are far apart.` : 'Nothing in the ledger is for this amount, and no rule covers it.')}</p>
         {pick && <div className="buttons">
           {s && name && <Form act={s.kind === 'customer' ? toCustomer : toJournal} className="plain-form"><input type="hidden" name="id" value={t.id} /><input type="hidden" name={s.kind === 'customer' ? 'customer' : 'journal'} value={s.id} /><Send>{s.kind === 'customer' ? `Yes, it is from ${name}` : `Match it to ${name}`}</Send></Form>}
-          <Open label={s && name ? 'It was something else' : 'Say what it was'}><Answer id={t.id} into={t.amount > 0} text={t.description} customers={pick[0]} accounts={pick[1].filter((a) => a.id !== bank.account_id)} departments={pick[2]} funds={pick[3]} found={found.map((x) => ({ id: x.id, label: `${showDate(x.date)}, ${x.number}, ${x.description}` }))} /></Open>
+          <Open label={s && name ? 'It was something else' : 'Say what it was'}><Answer id={t.id} into={t.amount > 0} text={t.description} vat={reclaims(c.org, t.date)} customers={pick[0]} accounts={pick[1].filter((a) => a.id !== bank.account_id)} departments={pick[2]} funds={pick[3]} found={found.map((x) => ({ id: x.id, label: `${showDate(x.date)}, ${x.number}, ${x.description}` }))} /></Open>
         </div>}
       </li>; })}</ul>{waiting > open.length && <p className="more">{`Showing the oldest ${open.length} of ${waiting}.`}</p>}</Sect>}
     <Sect id="agreed" title="Does the bank agree with the ledger?" lead={r.difference ? `There is ${money(Math.abs(r.difference))} that the items below don't explain.` : `Yes, at ${showDate(at)}. ${few ? 'The items below account for the whole difference.' : 'The two balances are the same.'}`}>

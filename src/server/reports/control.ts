@@ -4,7 +4,7 @@ import { byAccount } from '../domain/budgets';
 import { contracts, noticeBy, unusedCost, worthReviewing } from '../domain/contracts';
 import { fundPositions } from '../domain/education';
 import { outlook } from '../domain/scenarios';
-import { ctEstimate, nextVatPeriod, vatReturn } from '../domain/tax';
+import { VAT_LIMIT, byClaim, claimLines, ctEstimate, declared, nextVatPeriod, pastReturns, turnover, vatReturn } from '../domain/tax';
 import { lineLabel, yearOf } from '../domain/ledger';
 import { Report, Row, col, make } from './types';
 import { capital, resultWords } from './accounts';
@@ -76,12 +76,20 @@ export const CONTROL: Report[] = [
   } },
 
   { id: 'vat-return', area: 'Tax', title: 'VAT return', what: 'The nine boxes for the next return, before it is finalised', needs: [], allow: 'tax.view', module: 'tax', async run(ctx) {
+    if (!ctx.org.vat_number && ctx.org.sector !== 'academy') {
+      const t = await turnover(ctx, ctx.today), left = VAT_LIMIT - t;
+      return { cols: [col('what', ''), col('amount', 'Amount', 'money')], rows: [{ cells: { what: `Taxable sales in the 12 months to ${showDate(ctx.today)}`, amount: t } }, { cells: { what: 'Above this you have to register', amount: VAT_LIMIT } }, { cells: { what: left < 0 ? 'Over by' : 'Left before then', amount: Math.abs(left) }, style: 'total' }], headline: `${ctx.org.name} isn't registered for VAT, so there is no return to make`, notes: ['Exempt sales are left out.', 'VAT on purchases is part of what they cost.'] };
+    }
     const v = await nextVatPeriod(ctx), r = await vatReturn(ctx, v.start, v.end);
+    if (byClaim(ctx.org, v.end)) return { cols: [col('what', ''), col('amount', 'Amount', 'money')], rows: [{ cells: { what: 'VAT on purchases', amount: r.box4 }, href: `/reports/vat-transactions?from=${v.start}&to=${v.end}` }, { cells: { what: 'VAT to claim back', amount: -r.box5 }, style: 'total' }], headline: `${r.box5 ? `${money(-r.box5)} to claim back` : 'Nothing to claim back'} for ${showDate(v.start)} to ${showDate(v.end)}${v.end >= ctx.today ? ' so far' : ''}`, notes: [...r.warnings, `${ctx.org.name} isn't registered for VAT, so this is claimed on HMRC's form VAT126. NewBooks doesn't send it.`] };
     return { cols: [col('box', 'Box'), col('what', ''), col('amount', 'Amount', 'money')], rows: VAT_BOXES.map((w, i) => ({ cells: { box: String(i + 1), what: w, amount: (r as any)[`box${i + 1}`] ?? 0 }, style: i === 4 ? 'total' : undefined, href: i === 0 || i === 3 || i > 4 ? `/reports/vat-transactions?from=${v.start}&to=${v.end}` : null })), headline: `${r.box5 ? `${money(Math.abs(r.box5))} to ${r.box5 > 0 ? 'pay' : 'reclaim'}` : 'Nothing to pay'} for ${showDate(v.start)} to ${showDate(v.end)}${v.end >= ctx.today ? ' so far' : ''}, due by ${showDate(r.due)}`, notes: [...r.warnings, 'NewBooks works the return out but does not send it to HMRC.'] };
   } },
   { id: 'vat-transactions', area: 'Tax', title: 'VAT transactions', what: 'Every document behind a VAT return', needs: ['range'], allow: 'tax.view', module: 'tax', usual: nextVatPeriod, async run(ctx, p) {
-    const r = await vatReturn(ctx, p.from, p.to);
-    return make(r.docs.map((d) => ({ ...d, type: d.type[0].toUpperCase() + d.type.slice(1), late: d.late ? 'From an earlier period' : null })), [col('date', 'Date', 'date'), col('type', 'Type'), col('number', 'Document'), col('party', 'Who'), col('net', 'Net', 'money'), col('vat', 'VAT', 'money'), col('late', 'Note')], { href: (d) => d.href, total: ['net', 'vat'] });
+    // For the dates of a finished return, this is what was on it. For any others it is what hasn't been declared yet.
+    const done = (await pastReturns(ctx)).find((x) => x.start_date === p.from && x.end_date === p.to), docs = done ? await declared(ctx, done) : (await vatReturn(ctx, p.from, p.to)).docs;
+    const lines = (done ? done.boxes.claim : byClaim(ctx.org, p.to)) ? await claimLines(ctx, docs) : null;
+    if (lines) return make(lines.map((d) => ({ ...d, to: ctx.org.name })), [col('date', 'Invoice date', 'date'), col('party', 'Supplier'), col('vatNumber', 'Their VAT number'), col('number', 'Invoice'), col('to', 'Addressed to'), col('what', 'What it was for'), col('vat', 'VAT', 'money')], { href: (d) => d.href, total: ['vat'], headline: lines.length ? `${lines.length} ${lines.length === 1 ? 'purchase makes' : 'purchases make'} up the claim` : 'There is no VAT to claim in these dates', notes: ['These are the details HMRC\'s form VAT126 asks for. With six or more invoices it takes them in one spreadsheet.'] });
+    return make(docs.map((d) => ({ ...d, type: d.type[0].toUpperCase() + d.type.slice(1), late: [d.direct && 'Not from an invoice', d.late && 'From an earlier period'].filter(Boolean).join('. ') || null })), [col('date', 'Date', 'date'), col('type', 'Type'), col('number', 'Document'), col('party', 'Who'), col('net', 'Net', 'money'), col('vat', 'VAT', 'money'), col('late', 'Note')], { href: (d) => d.href, total: ['net', 'vat'] });
   } },
   { id: 'corporation-tax', area: 'Tax', title: 'Corporation tax estimate', what: 'From the profit in the accounts to the tax, one adjustment at a time', needs: ['date'], allow: 'tax.view', module: 'tax', sector: ['business'], async run(ctx, p) {
     const e = await ctEstimate(ctx, yearOf(ctx, p.at).fy);
@@ -106,7 +114,7 @@ export const CONTROL: Report[] = [
   } },
   { id: 'approvals', area: 'Audit', title: 'Who approved what', what: 'Requests, invoices, payments and journals, with who prepared and who approved each', needs: ['range'], allow: 'audit.view', module: 'audit', async run(ctx, p) {
     const rows = await ctx.db.q<any>(`select * from (
-      select a.decided_at::date as date, 'Request' as what, r.number as ref, r.title as detail, q.name as prepared, u.name as approved, a.reason, (select sum(round(l.qty * l.unit_price)) from requisition_lines l where l.requisition_id = r.id) as amount, '/purchasing/requisitions/' || r.id as href from approvals a join requisitions r on a.entity_type = 'requisition' and r.id = a.entity_id join users q on q.id = r.requester_id join users u on u.id = a.decided_by where a.org_id = $1 and a.status = 'approved'
+      select a.decided_at::date as date, 'Request' as what, r.number as ref, r.title as detail, q.name as prepared, u.name as approved, a.reason, (select sum(nb_cost(l.qty, l.unit_price, l.cost_vat_rate)) from requisition_lines l where l.requisition_id = r.id) as amount, '/purchasing/requisitions/' || r.id as href from approvals a join requisitions r on a.entity_type = 'requisition' and r.id = a.entity_id join users q on q.id = r.requester_id join users u on u.id = a.decided_by where a.org_id = $1 and a.status = 'approved'
       union all select l.at::date, 'Invoice', i.supplier_ref, s.name, coalesce((select c.actor_name from audit_log c where c.org_id = $1 and c.entity_id = i.id and c.action = 'captured' order by c.id limit 1), 'NewBooks'), l.actor_name, null, i.gross, '/payables/' || i.id from audit_log l join ap_invoices i on l.entity_type = 'ap_invoice' and i.id = l.entity_id join suppliers s on s.id = i.supplier_id where l.org_id = $1 and l.action = 'approved' and l.actor = 'user'
       union all select r.approved_at::date, 'Payment run', r.number, 'For ' || to_char(r.pay_date, 'DD Mon YYYY'), q.name, u.name, null, (select sum(x.amount) from payment_run_items x where x.run_id = r.id and x.included), '/payables/runs/' || r.id from payment_runs r join users q on q.id = r.prepared_by join users u on u.id = r.approved_by where r.org_id = $1
       union all select j.posted_at::date, 'Journal', j.number, j.description, q.name, u.name, null, (select sum(l.debit) from journal_lines l where l.journal_id = j.id), '/ledger/journals/' || j.id from journals j join users q on q.id = j.created_by join users u on u.id = j.posted_by where j.org_id = $1 and j.source = 'manual' and j.status = 'posted') x where x.date between $2 and $3 order by date desc, ref desc limit 2000`, [ctx.org.id, p.from, p.to]);

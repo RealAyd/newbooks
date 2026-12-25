@@ -103,5 +103,18 @@ test.describe('a new organisation', () => {
     await owner.goto('/settings/departments'); await owner.getByRole('button', { name: 'Add a department' }).click(); await owner.getByLabel('Name').fill('Bakery'); await owner.getByLabel('Code').fill('bak'); await owner.getByRole('button', { name: 'Add the department' }).click();
     await expect(owner.getByRole('row', { name: /Bakery/ })).toContainText('BAK');
   });
+  test('charges no VAT until it registers, and is told when its sales mean it has to', async () => {
+    await owner.goto('/tax/vat'); await expect(owner.locator('main')).toContainText('isn\'t registered for VAT, so it charges none and has no return to make'); await expect(owner.getByRole('row', { name: /Left before you have to/ })).toContainText('£90,000.00');
+    await owner.goto('/receivables/customers/new'); await owner.getByLabel('Name', { exact: true }).fill('Harbour Hotel'); await owner.getByLabel('Email for invoices and reminders').fill('bills@harbour.example'); await owner.getByRole('button', { name: 'Add the customer' }).click(); await said(owner, 'Customer added.');
+    await owner.getByRole('link', { name: 'New invoice' }).click(); const line = owner.locator('fieldset.line').first(), day = await owner.getByLabel('Date', { exact: true }).inputValue();
+    expect(await line.locator('select').first().locator('option').allInnerTexts()).toEqual(['No VAT', 'Exempt']);
+    await line.getByLabel('What it is').fill('Wedding cakes'); await line.getByLabel('Price each').fill('90,500'); await line.getByLabel('Account').selectOption({ label: '4000 Sales' }); await expect(owner.locator('.sums')).toHaveText('Total £90,500.00');
+    await owner.getByRole('button', { name: 'Send the invoice' }).click(); await said(owner, 'posted and sent');
+    await owner.goto('/tax/vat'); await expect(owner.getByRole('row', { name: /Over the limit by/ })).toContainText('£500.00'); await expect(owner.getByRole('button', { name: 'We don\'t have to register' })).toBeVisible();
+    await owner.getByRole('link', { name: 'Add your VAT number' }).click(); await owner.getByLabel('VAT number').fill('GB 900 0500 50'); await owner.getByRole('button', { name: 'Save details' }).click(); await expect(owner.locator('.note.bad')).toContainText('Enter the day your VAT registration began');
+    await owner.getByLabel('Registered from').fill(day); await owner.getByRole('button', { name: 'Save details' }).click(); await said(owner, 'Details saved');
+    await owner.goto('/receivables/new'); await expect(owner.locator('fieldset.line').first().locator('select').first()).toHaveValue('S');
+    await owner.goto('/tax/vat'); await expect(owner.getByRole('heading', { level: 1 })).toHaveText('VAT return'); await expect(owner.locator('main')).toContainText('1 sales invoice dated from'); await expect(owner.locator('main')).toContainText('credit it and send it again');
+  });
   test('says who to ask when a password is forgotten and email isn\'t set up', async ({ page }) => { await page.goto('/login'); await page.getByRole('link', { name: 'I\'ve forgotten my password' }).click(); await expect(page.getByRole('heading', { level: 1 })).toHaveText('Get back in'); await expect(page.locator('main')).toContainText('Ask whoever manages settings'); });
 });

@@ -1,6 +1,6 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
-import { TAX, vatOn } from '@/server/domain/tax-codes';
+import { NO_VAT, RATES, vatOn } from '@/server/domain/tax-codes';
 import { lineTotal, money, parseMoney, sum } from '@/lib/money';
 
 export interface Pick { id: string; label: string; group?: string }
@@ -16,14 +16,15 @@ export const net = (l: Pick2<LineIn, 'qty' | 'unitPrice'>): number => { const q 
 type Pick2<T, K extends keyof T> = { [P in K]: T[P] };
 
 /** The lines of a request, an invoice or a sale. The totals are a guide while typing. The server works them out again. */
-export function Lines({ accounts, funds, departments, start, suggest, supplierId = null, onLines, department, noDepartment = 'Same as above' }: { accounts: Pick[]; funds?: Pick[]; departments?: Pick[]; start?: Partial<LineIn>[]; suggest?: Suggest; supplierId?: string | null; onLines?: (l: LineIn[]) => void; department?: string; noDepartment?: string }) {
-  const next = useRef(1), blank = (l: Partial<LineIn> = {}): Kept => ({ key: next.current++, description: '', qty: '1', unitPrice: '', taxCode: 'S', accountId: '', departmentId: department ?? '', fundId: '', ...l, chosen: !!l.accountId });
+export function Lines({ accounts, funds, departments, start, suggest, supplierId = null, onLines, department, noDepartment = 'Same as above', noVat, kept }: { accounts: Pick[]; funds?: Pick[]; departments?: Pick[]; start?: Partial<LineIn>[]; suggest?: Suggest; supplierId?: string | null; onLines?: (l: LineIn[]) => void; department?: string; noDepartment?: string; /** A sale by someone who can't charge VAT. */ noVat?: boolean; /** A purchase by someone who can't reclaim it. */ kept?: boolean }) {
+  const rates = noVat ? NO_VAT : RATES;
+  const next = useRef(1), blank = (l: Partial<LineIn> = {}): Kept => ({ key: next.current++, description: '', qty: '1', unitPrice: '', taxCode: rates[0][0], accountId: '', departmentId: department ?? '', fundId: '', ...l, chosen: !!l.accountId });
   const [lines, set] = useState<Kept[]>(() => (start?.length ? start : [{}]).map(blank)), box = useRef<HTMLDivElement>(null);
   const plain = lines.map(({ key: _k, why: _w, chosen: _c, ...l }) => l), text = JSON.stringify(plain);
   useEffect(() => { onLines?.(JSON.parse(text)); }, [text, onLines]);
   const put = (key: number, patch: Partial<Kept>) => set((all) => all.map((l) => (l.key === key ? { ...l, ...patch } : l)));
   const propose = async (l: Kept) => { if (!suggest || l.chosen || l.description.trim().length < 3) return; const s = await suggest(l.description, supplierId); if (s) set((all) => all.map((x) => (x.key === l.key && !x.chosen ? { ...x, accountId: s.accountId, why: s.why } : x))); };
-  const add = () => { set((all) => [...all, blank({ taxCode: all.at(-1)?.taxCode ?? 'S' })]); requestAnimationFrame(() => box.current?.querySelector<HTMLElement>('.line:last-of-type input')?.focus()); };
+  const add = () => { set((all) => [...all, blank({ taxCode: all.at(-1)?.taxCode ?? rates[0][0] })]); requestAnimationFrame(() => box.current?.querySelector<HTMLElement>('.line:last-of-type input')?.focus()); };
   const nets = plain.map(net), before = sum(nets, (n) => n), vat = sum(plain.map((l, i) => vatOn(nets[i], l.taxCode)), (n) => n);
   return <div className="lines" ref={box}>
     <input type="hidden" name="lines" value={text} />
@@ -32,15 +33,16 @@ export function Lines({ accounts, funds, departments, start, suggest, supplierId
       <label className="grow"><span>What it is</span><input value={l.description} maxLength={300} onChange={(e) => put(l.key, { description: e.target.value })} onBlur={() => propose(l)} /></label>
       <label className="short"><span>Quantity</span><input value={l.qty} inputMode="decimal" className="n" onChange={(e) => put(l.key, { qty: e.target.value })} /></label>
       <label className="short"><span>Price each</span><input value={l.unitPrice} inputMode="decimal" className="n" placeholder="0.00" onChange={(e) => put(l.key, { unitPrice: e.target.value })} /></label>
-      <label className="rate"><span>VAT</span><select value={l.taxCode} onChange={(e) => put(l.key, { taxCode: e.target.value })}>{Object.entries(TAX).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}</select></label>
+      <label className="rate"><span>VAT</span><select value={l.taxCode} onChange={(e) => put(l.key, { taxCode: e.target.value })}>{rates.map(([k, label]) => <option key={k} value={k}>{label}</option>)}</select></label>
       <label className="mid"><span>Account</span><select value={l.accountId} onChange={(e) => put(l.key, { accountId: e.target.value, chosen: true, why: undefined })}><Options list={accounts} none="Choose" /></select></label>
       {departments && <label className="mid"><span>Department</span><select value={l.departmentId} onChange={(e) => put(l.key, { departmentId: e.target.value })}><Options list={departments} none={noDepartment} /></select></label>}
       {!!funds?.length && <label className="mid"><span>Fund</span><select value={l.fundId} onChange={(e) => put(l.key, { fundId: e.target.value })}><Options list={funds} none="No fund" /></select></label>}
-      <output className="line-net" aria-label={`Line ${i + 1} before VAT`}>{money(nets[i])}</output>
+      <output className="line-net" aria-label={`Line ${i + 1}${noVat ? ' total' : ' before VAT'}`}>{money(nets[i])}</output>
       {lines.length > 1 ? <button type="button" className="btn link" onClick={() => set((all) => all.filter((x) => x.key !== l.key))}>Remove<span className="unseen">{` line ${i + 1}`}</span></button> : null}
       {l.why && <p className="why">{l.why}</p>}
     </fieldset>)}
-    <div className="lines-foot"><button type="button" className="btn plain" onClick={add}>Add a line</button><p className="sums"><span>{`Net ${money(before)}`}</span><span>{`VAT ${money(vat)}`}</span><strong>{`Total ${money(before + vat)}`}</strong></p></div>
+    <div className="lines-foot"><button type="button" className="btn plain" onClick={add}>Add a line</button><p className="sums">{!noVat && <><span>{`Net ${money(before)}`}</span><span>{`VAT ${money(vat)}`}</span></>}<strong>{`Total ${money(before + vat)}`}</strong></p></div>
+    {kept && vat > 0 && <p className="why">You can&apos;t reclaim the VAT, so the whole total is the cost.</p>}
   </div>;
 }
 

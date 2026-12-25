@@ -8,6 +8,7 @@ import { openPurchases, openSales, saveCustomer } from '@/server/domain/receivab
 import { controlChecks } from '@/server/domain/close';
 import { balanceSheet, trialBalance } from '@/server/domain/ledger';
 import { setBudget } from '@/server/domain/budgets';
+import { vatReturn } from '@/server/domain/tax';
 import { sum } from '@/lib/money';
 import { type Day, addDays } from '@/lib/dates';
 
@@ -38,10 +39,10 @@ const PEOPLE: [string, Role, string | null, number][] = [
   ['assistant', 'finance_assistant', null, 0], ['accountant', 'management_accountant', null, 0], ['manager', 'finance_manager', null, 5_000_000], ['director', 'finance_director', null, 50_000_000],
   ['ceo', 'ceo', null, 100_000_000], ['holder', 'budget_holder', 'IT', 500_000], ['staff', 'staff', 'IT', 0], ['auditor', 'auditor', null, 0], ['practice', 'practice_accountant', null, 0],
 ];
-export async function world(o: { sector?: Org['sector']; today?: Day; yearStart?: number; db?: Db; name?: string } = {}): Promise<World> {
+export async function world(o: { sector?: Org['sector']; today?: Day; yearStart?: number; db?: Db; name?: string; vat?: string | null } = {}): Promise<World> {
   const db = o.db ?? (await freshDb());
   let today = o.today ?? T;
-  const org = await createOrganisation(db, { name: o.name ?? 'Test Ltd', sector: o.sector ?? 'business', yearStartMonth: o.yearStart ?? 4, vatNumber: 'GB123456789' }, today);
+  const org = await createOrganisation(db, { name: o.name ?? 'Test Ltd', sector: o.sector ?? 'business', yearStartMonth: o.yearStart ?? 4, vatNumber: o.vat === undefined ? 'GB123456789' : o.vat }, today);
   const sys = systemCtx(db, org, today);
   await saveDepartment(sys, { code: 'IT', name: 'IT' }); await saveDepartment(sys, { code: 'OPS', name: 'Operations' });
   const depts = await departments(sys);
@@ -80,6 +81,8 @@ export async function invariants(w: World): Promise<{ ok: boolean; why: string[]
   const tb = await trialBalance(c, c.today);
   if (sum(tb, (a) => a.balance) !== 0) why.push(`Trial balance is out by ${sum(tb, (a) => a.balance)}`);
   if (!(await balanceSheet(c, c.today)).balances) why.push('Balance sheet does not balance');
+  const vat = await vatReturn(c, '2000-01-01', c.today);
+  if (vat.difference) why.push(`The VAT return is ${vat.difference} away from the VAT accounts`);
   why.push(...(await totalsOff(c.db)), ...(await openItemsOff(c, [0, 1, 7, 20, 45].map((n) => addDays(c.today, -n)))));
   return { ok: !why.length, why };
 }

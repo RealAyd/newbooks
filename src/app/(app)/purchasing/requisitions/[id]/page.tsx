@@ -7,7 +7,7 @@ import { Checks, History, Slips, when } from '@/components/trail';
 import { Facts, Go, Head, Mark, Note, Sect, Status } from '@/components/ui';
 import { ROLES, Role, allowed, hasModule } from '@/server/context';
 import { canDecide, checkBudget, mayOpen } from '@/server/domain/purchasing';
-import { TAX, TaxCode, vatOn } from '@/server/domain/tax-codes';
+import { TAX, TaxCode, reclaims, vatOn } from '@/server/domain/tax-codes';
 import { trail } from '@/server/domain/trail';
 import { idOf, screen } from '@/server/session';
 import { showDate } from '@/lib/dates';
@@ -23,7 +23,7 @@ export default async function Request({ params }: { params: Promise<{ id: string
     c.db.q("select a.*, w.name as who, b.name as by from approvals a left join users w on w.id = a.approver_id left join users b on b.id = a.decided_by where a.org_id = $1 and a.entity_type = 'requisition' and a.entity_id = $2 order by a.step", [c.org.id, id]),
   ]);
   const rows = lines.map((l) => ({ ...l, net: lineTotal(l.qty, l.unit_price), each: l.unit_price })), net = sum(rows, (l) => l.net), vat = sum(rows, (l) => vatOn(l.net, l.tax_code)), open = r.status === 'submitted';
-  const budget = open && hasModule(c.org, 'budgeting') && (allowed(c, 'budget.view') || allowed(c, 'budget.own')) ? await checkBudget(c, r.department_id, lines.map((l) => ({ accountId: l.account_id, qty: l.qty, unitPrice: l.unit_price })), id) : [];
+  const budget = open && hasModule(c.org, 'budgeting') && (allowed(c, 'budget.view') || allowed(c, 'budget.own')) ? await checkBudget(c, r.department_id, lines.map((l) => ({ accountId: l.account_id, qty: l.qty, unitPrice: l.unit_price, taxCode: l.tax_code })), id) : [];
   const mine = r.requester_id === c.userId;
   return <div className="page">
     <Head part="request" kind="Requisition" number={r.number} title={r.title} back={{ href: '/purchasing/requisitions', label: 'Requests' }} status={<Status of="requisition" is={r.status} />}
@@ -38,7 +38,7 @@ export default async function Request({ params }: { params: Promise<{ id: string
         {can.why && <Note tone="hold">{can.why}</Note>}
         <Sect title="What was asked for">
           <Table caption="Items" rows={rows} cols={[{ key: 'description', label: 'Item', wide: true, cell: (l) => <>{l.description}<span className="sub">{[l.account, l.fund].filter(Boolean).join(', ')}</span></> }, { key: 'qty', label: 'Quantity', kind: 'qty' }, { key: 'each', label: 'Price each', kind: 'money' }, { key: 'tax_code', label: 'VAT', cell: (l) => TAX[l.tax_code as TaxCode].label }, { key: 'net', label: 'Before VAT', kind: 'money' }]} total={{ description: 'Total', net: money(net, { symbol: false }) }} />
-          <p className="more">{`With VAT of ${money(vat)}, the total is ${money(net + vat)}.`}</p>
+          <p className="more">{`With VAT of ${money(vat)}, the total is ${money(net + vat)}.${vat && !reclaims(c.org, r.date) ? ` ${c.org.name} can't reclaim that VAT, so all of it counts against the budget.` : ''}`}</p>
         </Sect>
         {r.justification && <Sect title="Why it is needed"><p className="prose">{r.justification}</p></Sect>}
         {budget.length > 0 && <Sect title="What it does to the budget"><ul className="checks">{budget.map((k) => <li key={k.accountId}><Mark tone={k.enough ? 'good' : 'hold'} /><span><b>{k.account}</b><small>{k.enough ? `${money(k.available)} is left for the year. ${money(k.available - k.asked)} would remain after this.` : `${k.available > 0 ? `${money(k.available)} is left` : k.available < 0 ? `Already ${money(-k.available)} over` : 'Nothing is left'}, and this asks for ${money(k.asked)}.`}</small></span></li>)}</ul></Sect>}

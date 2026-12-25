@@ -7,10 +7,10 @@ import { isId, me } from '@/server/session';
 import { parseMoney } from '@/lib/money';
 
 /** While someone types, so they know before they ask whether there is money for it. */
-export async function budgetFor(departmentId: string, lines: { accountId: string; qty: string; unitPrice: string }[]): Promise<BudgetCheck[]> {
+export async function budgetFor(departmentId: string, lines: { accountId: string; qty: string; unitPrice: string; taxCode: string }[]): Promise<BudgetCheck[]> {
   const c = await me();
   need(c, 'req.create');
-  const real = lines.slice(0, 60).map((l) => ({ accountId: l.accountId, qty: Number(String(l.qty).replace(/,/g, '')), unitPrice: parseMoney(String(l.unitPrice)) ?? 0 })).filter((l) => isId(l.accountId) && l.qty > 0 && l.unitPrice > 0);
+  const real = lines.slice(0, 60).map((l) => ({ accountId: l.accountId, qty: Number(String(l.qty).replace(/,/g, '')), unitPrice: parseMoney(String(l.unitPrice)) ?? 0, taxCode: String(l.taxCode) })).filter((l) => isId(l.accountId) && l.qty > 0 && l.unitPrice > 0);
   return isId(departmentId) && real.length ? checkBudget(c, departmentId, real) : [];
 }
 export async function suggest(description: string, supplierId: string | null): Promise<{ accountId: string; why: string } | null> {

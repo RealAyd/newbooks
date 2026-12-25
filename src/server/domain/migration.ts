@@ -4,6 +4,7 @@ import { audit, maybe, nextNumber, one } from '../core';
 import { FS, FsLine, accounts, control, post, periodFor, treatmentOf, trialBalance, typeOf } from './ledger';
 import { tokens } from './coding';
 import { controlChecks } from './close';
+import { costVatRate } from './tax-codes';
 import { store } from './documents';
 import { addDays, Day, isDay, parseDate, showDate } from '@/lib/dates';
 import { parseCsv } from '@/lib/csv';
@@ -308,7 +309,7 @@ async function load(ctx: Ctx, m: Project, d: Data): Promise<MigrationReport['loa
     let grn: string | null = null, ln = 0;
     for (const o of ls) {
       const r = remaining(o);
-      const [l] = await ctx.db.q('insert into po_lines (org_id, po_id, line_no, description, qty, unit_price, tax_code, account_id) values ($1,$2,$3,$4,$5,$6,$7,$8) returning id', [ctx.org.id, po.id, ++ln, o.description, r.qty, o.price, o.tax, target(o.account)]);
+      const [l] = await ctx.db.q('insert into po_lines (org_id, po_id, line_no, description, qty, unit_price, tax_code, account_id, cost_vat_rate) values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning id', [ctx.org.id, po.id, ++ln, o.description, r.qty, o.price, o.tax, target(o.account), r.received > 0 ? 0 : costVatRate(ctx.org, m.cutover, false, o.tax)]);
       if (r.received > 0) {
         grn ??= (await ctx.db.q('insert into grns (org_id, number, po_id, date, note) values ($1,$2,$3,$4,$5) returning id', [ctx.org.id, await nextNumber(ctx, 'grn'), po.id, m.cutover, `Received before the move from ${m.source_system}. The accrual is in the opening balances.`]))[0].id;
         await ctx.db.q('insert into grn_lines (org_id, grn_id, po_line_id, qty) values ($1,$2,$3,$4)', [ctx.org.id, grn, l.id, r.received]);

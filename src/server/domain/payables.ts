@@ -1,8 +1,8 @@
 import { Ctx, UserError, asSystem, inTx, need, allowed } from '../context';
 import { audit, automated, finishTasks, maybe, nextNumber, one, raiseTask, remind, sendMessage } from '../core';
 import { control, post, postingDate, reverse, withdrawAccruals, Line } from './ledger';
-import { similarity, suggestAccount } from './coding';
-import { isTaxCode, vatOn } from './tax-codes';
+import { VAT_BACK, VAT_KEPT, similarity, suggestAccount } from './coding';
+import { costOf, isTaxCode, reclaims, vatOn } from './tax-codes';
 import { askReceiver } from './purchasing';
 import { addDays, Day, isDay, relative, showDate } from '@/lib/dates';
 import { lineTotal, money, qtyText, sum } from '@/lib/money';
@@ -294,7 +294,9 @@ export async function decideInvoice(ctx: Ctx, id: string, approve: boolean, comm
     const by = await maybe<{ user_id: string }>(c, "select user_id from audit_log where org_id = $1 and entity_id = $2 and action = 'captured' and actor = 'user' order by id limit 1", [c.org.id, id]);
     if (by?.user_id === c.userId) throw new UserError('You entered this invoice, so someone else needs to approve it.');
     if (!approve && !comment.trim()) throw new UserError('Say why the invoice should not be paid.');
-    if (approve && t?.assignee_id === c.userId && c.approvalLimit > 0 && inv.net > c.approvalLimit && !allowed(c, 'ap.override')) {
+    // A limit is for what something costs, which includes any VAT that can't be reclaimed.
+    const [{ cost }] = await c.db.q<{ cost: number }>('select coalesce(sum(l.net + case when a.vat_blocked or not $3::boolean then l.vat else 0 end),0) as cost from ap_invoice_lines l join accounts a on a.id = l.account_id where l.org_id = $1 and l.invoice_id = $2', [c.org.id, id, reclaims(c.org, inv.invoice_date)]);
+    if (approve && t?.assignee_id === c.userId && c.approvalLimit > 0 && cost > c.approvalLimit && !allowed(c, 'ap.override')) {
       await c.db.q("update ap_invoices set hold_reason = $2 where id = $1", [id, `Approved by ${c.userName}. Above their limit, so finance approves as well.`]);
       await audit(c, 'ap_invoice', id, 'approved', `${inv.number} approved by the budget holder, above their ${money(c.approvalLimit, { round: true })} limit`);
       await raiseTask(asSystem(c), { kind: 'approve_invoice', title: t.title, detail: `${t.detail} Already approved by ${c.userName}, above their limit.`, entity: 'ap_invoice', entityId: id, role: 'finance_manager', due: addDays(c.today, 2) });
@@ -372,22 +374,26 @@ async function postInvoice(ctx: Ctx, id: string): Promise<void> {
   const pos = inv.po_id ? await ctx.db.q('select * from po_line_position where org_id = $1 and po_id = $2', [ctx.org.id, inv.po_id]) : [];
   const out: Line[] = [];
   const add = (accountId: string, amount: number, extra: Partial<Line>) => { const v = credit ? -amount : amount; if (v) out.push({ accountId, ...(v > 0 ? { debit: v } : { credit: -v }), ...extra }); };
-  const grni = await control(ctx, 'grni');
-  let blocked = 0;
+  const grni = await control(ctx, 'grni'), back = reclaims(ctx.org, inv.invoice_date);
+  let kept = 0;
   for (const l of lines) {
     const common = { departmentId: l.department_id, fundId: l.fund_id, supplierId: inv.supplier_id, description: l.description };
-    const p = pos.find((x) => x.po_line_id === l.po_line_id);
+    const p = pos.find((x) => x.po_line_id === l.po_line_id), vat = back && !l.vat_blocked ? 0 : l.vat;
+    let vatAccrued = 0;
     if (p) {
       // Clears exactly what the receipts accrued, to the penny, however the order was split up.
       const before = p.invoiced, after = credit ? before - l.qty : before + l.qty;
-      const cleared = Math.abs(lineTotal(after, p.unit_price) - lineTotal(before, p.unit_price));
+      const net = Math.abs(lineTotal(after, p.unit_price) - lineTotal(before, p.unit_price)), cleared = Math.abs(costOf(after, p.unit_price, p.cost_vat_rate) - costOf(before, p.unit_price, p.cost_vat_rate));
+      vatAccrued = cleared - net;
       add(grni.id, cleared, { ...common, departmentId: null, fundId: null });
-      add(l.account_id, l.net - cleared, { ...common, description: `Price difference: ${l.description}` });
+      add(l.account_id, l.net - net, { ...common, description: `Price difference: ${l.description}` });
     } else add(l.account_id, l.net, common);
-    if (l.vat_blocked) { blocked += l.vat; add(l.account_id, l.vat, { ...common, description: `VAT that can't be reclaimed: ${l.description}` }); }
+    kept += vat;
+    add(l.account_id, vat - vatAccrued, { ...common, description: `${vat < vatAccrued ? VAT_BACK : VAT_KEPT}: ${l.description}` });
   }
+  await ctx.db.q('update ap_invoice_lines l set cost_vat = l.vat from accounts a where a.id = l.account_id and l.org_id = $1 and l.invoice_id = $2 and (a.vat_blocked or not $3::boolean)', [ctx.org.id, id, back]);
   const vatIn = await control(ctx, 'vat_in');
-  add(vatIn.id, inv.vat - blocked, { supplierId: inv.supplier_id, description: `VAT on ${inv.supplier_ref}` });
+  add(vatIn.id, inv.vat - kept, { supplierId: inv.supplier_id, description: `VAT on ${inv.supplier_ref}` });
   const ap = await control(ctx, 'ap');
   add(ap.id, -inv.gross, { supplierId: inv.supplier_id, description: `${sup.name} ${inv.supplier_ref}` });
   const date = await postingDate(ctx, inv.invoice_date);
@@ -397,7 +403,7 @@ async function postInvoice(ctx: Ctx, id: string): Promise<void> {
   await automated(ctx, 'invoice_post', 'ap_invoice', id);
   if (!credit && !inv.po_id) await withdrawAccruals(asSystem(ctx), { supplierId: inv.supplier_id, ref: inv.supplier_ref, date, lines: lines.map((l) => ({ accountId: l.account_id, description: l.description })) });
   const capital = lines.filter((l) => l.ct_treatment === 'capital' && l.net > 0);
-  if (!credit && capital.length) await raiseTask(ctx, { kind: 'register_asset', title: `Add ${capital[0].description} to the asset register`, detail: `${money(sum(capital, (l) => l.net))} from ${sup.name} was posted to fixed assets.`, entity: 'ap_invoice', entityId: id, role: 'management_accountant', due: addDays(ctx.today, 14) });
+  if (!credit && capital.length) await raiseTask(ctx, { kind: 'register_asset', title: `Add ${capital[0].description} to the asset register`, detail: `${money(sum(capital, (l) => l.net + (back && !l.vat_blocked ? 0 : l.vat)))} from ${sup.name} was posted to fixed assets.`, entity: 'ap_invoice', entityId: id, role: 'management_accountant', due: addDays(ctx.today, 14) });
 }
 
 /** After a delivery: every invoice held against the order is matched again. Returns the ones now payable. */

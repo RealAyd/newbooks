@@ -123,7 +123,9 @@ export async function postingDate(ctx: Ctx, date: Day): Promise<Day> {
   throw new UserError(`${p.name} is closed and no later period is open.`);
 }
 
-export interface NewJournal { date: Day; description: string; source: string; sourceId?: string | null; lines: Line[]; reversalOf?: string; autoReverseOn?: Day | null }
+/** VAT that comes without an invoice, for the VAT return: which box the amount before VAT goes in (6 for a sale, 7 for a purchase), and both amounts. Money going back is negative. */
+export interface VatEntry { box: 6 | 7; code: string; net: number; vat: number }
+export interface NewJournal { date: Day; description: string; source: string; sourceId?: string | null; lines: Line[]; reversalOf?: string; autoReverseOn?: Day | null; vat?: VatEntry }
 
 /** Writes the header and lines without posting. */
 export async function draft(ctx: Ctx, j: NewJournal, status: 'draft' | 'pending' = 'draft'): Promise<{ id: string; number: string }> {
@@ -140,6 +142,7 @@ export async function draft(ctx: Ctx, j: NewJournal, status: 'draft' | 'pending'
   for (const l of lines)
     await ctx.db.q('insert into journal_lines (org_id, journal_id, line_no, account_id, department_id, fund_id, supplier_id, customer_id, description, debit, credit) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)',
       [ctx.org.id, row.id, ++n, l.accountId, l.departmentId ?? null, l.fundId ?? null, l.supplierId ?? null, l.customerId ?? null, l.description ?? j.description, l.debit ?? 0, l.credit ?? 0]);
+  if (j.vat) await ctx.db.q('insert into vat_entries (journal_id, org_id, box, tax_code, net, vat) values ($1,$2,$3,$4,$5,$6)', [row.id, ctx.org.id, j.vat.box, j.vat.code, j.vat.net, j.vat.vat]);
   return { id: row.id, number };
 }
 
@@ -187,8 +190,9 @@ export async function reverse(ctx: Ctx, id: string, date: Day, reason: string): 
   if (j.status !== 'posted') throw new UserError('Only a posted journal can be reversed.');
   if (j.reversed_by) throw new UserError(`${j.number} has already been reversed.`);
   const lines = await ctx.db.q('select * from journal_lines where journal_id = $1 order by line_no', [id]);
+  const v = await maybe(ctx, 'select box, tax_code, net, vat from vat_entries where journal_id = $1', [id]);
   const r = await post(ctx, {
-    date, description: `Reversal of ${j.number}: ${reason}`, source: 'reversal', sourceId: id, reversalOf: id,
+    date, description: `Reversal of ${j.number}: ${reason}`, source: 'reversal', sourceId: id, reversalOf: id, vat: v ? { box: v.box, code: v.tax_code, net: 0 - v.net, vat: 0 - v.vat } : undefined,
     lines: lines.map((l) => ({ accountId: l.account_id, debit: l.credit, credit: l.debit, description: l.description, departmentId: l.department_id, fundId: l.fund_id, supplierId: l.supplier_id, customerId: l.customer_id })),
   });
   await ctx.db.q('update journals set reversed_by = $2 where id = $1', [id, r.id]);

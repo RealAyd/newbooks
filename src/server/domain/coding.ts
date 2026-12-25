@@ -59,7 +59,10 @@ export function similarity(a: string, b: string): number {
 }
 
 const MONTHS = 'january|february|march|april|may|june|july|august|september|october|november|december';
+/** How VAT that is part of a cost is described. It is the same kind of thing as the cost it belongs to. */
+export const VAT_KEPT = 'VAT that can\'t be reclaimed', VAT_BACK = 'VAT accrued and now reclaimed';
+const INSIDE = new RegExp(`^(${VAT_KEPT}|${VAT_BACK}): `);
 /** A description without the month or reference that makes each entry different: "Electricity, July 2026" is "Electricity". */
-export const plain = (s: string): string => s.replace(new RegExp(`,?\\s*\\b((for|to)\\s+)?(${MONTHS})\\s+\\d{4}\\b`, 'gi'), '').replace(/\b[A-Z]{2,4}-\d+\b/g, '').replace(/\s+/g, ' ').replace(/[\s,:]+$/, '').trim() || s;
+export const plain = (s: string): string => s.replace(INSIDE, '').replace(new RegExp(`,?\\s*\\b((for|to)\\s+)?(${MONTHS})\\s+\\d{4}\\b`, 'gi'), '').replace(/\b[A-Z]{2,4}-\d+\b/g, '').replace(/\s+/g, ' ').replace(/[\s,:]+$/, '').trim() || s;
 /** Two entries are the same kind of thing if they differ only by date, month or number. */
 export const kindOf = (s: string): string => plain(s).toLowerCase().replace(/[^a-z ]+/g, ' ').replace(/\s+/g, ' ').trim();

@@ -10,6 +10,7 @@ import { Facts, Get, Head, Sect, Status } from '@/components/ui';
 import { allowed } from '@/server/context';
 import { mayOpen } from '@/server/domain/purchasing';
 import { trail } from '@/server/domain/trail';
+import { costOf } from '@/server/domain/tax-codes';
 import { idOf, screen } from '@/server/session';
 import { showDate } from '@/lib/dates';
 import { lineTotal, money, sum } from '@/lib/money';
@@ -19,7 +20,7 @@ export default async function Order({ params }: { params: Promise<{ id: string }
   const [o] = await c.db.q('select o.*, s.name as supplier, u.name as receiver, d.name as department, r.number as req_number from purchase_orders o join suppliers s on s.id = o.supplier_id left join users u on u.id = o.receiver_id join departments d on d.id = o.department_id left join requisitions r on r.id = o.requisition_id where o.org_id = $1 and o.id = $2', [c.org.id, id]);
   if (!o || !(await mayOpen(c, 'po', id))) notFound();
   const [lines, t] = await Promise.all([c.db.q('select p.*, p.po_line_id as id, a.name as account, f.name as fund from po_line_position p join accounts a on a.id = p.account_id left join funds f on f.id = p.fund_id where p.org_id = $1 and p.po_id = $2 order by p.line_no', [c.org.id, id]), trail(c, 'po', id)]);
-  const value = sum(lines, (l) => lineTotal(l.qty, l.unit_price)), open = ['open', 'part_received'].includes(o.status), left = lines.filter((l) => l.received < l.qty), finance = allowed(c, 'ap.process');
+  const value = sum(lines, (l) => lineTotal(l.qty, l.unit_price)), cost = sum(lines, (l) => costOf(l.qty, l.unit_price, l.cost_vat_rate)), open = ['open', 'part_received'].includes(o.status), left = lines.filter((l) => l.received < l.qty), finance = allowed(c, 'ap.process');
   const mayConfirm = open && left.length > 0 && allowed(c, 'grn.record') && (finance || o.receiver_id === c.userId || (!!c.departmentId && o.department_id === c.departmentId));
   return <div className="page">
     <Head part="order" kind="Purchase order" number={o.number} title={o.title} back={{ href: '/purchasing/orders', label: 'Orders and deliveries' }} status={<Status of="po" is={o.status} />} lead={`${money(value)} before VAT, from ${o.supplier}.`}
@@ -29,7 +30,8 @@ export default async function Order({ params }: { params: Promise<{ id: string }
       <div>
         {mayConfirm && <Sect title="What has arrived?" lead={o.receiver_id === c.userId ? 'Count what came and enter it here. The invoice is checked against your number.' : `${o.receiver ?? 'The receiver'} has been asked to confirm this. You can do it for them.`}><ReceiveForm id={id} today={c.today} from={o.date} lines={left.map((l) => ({ id: l.id, description: l.description, left: l.qty - l.received, qty: l.qty }))} /></Sect>}
         <Sect title="What was ordered"><Table caption="Items ordered" rows={lines.map((l) => ({ ...l, net: lineTotal(l.qty, l.unit_price) }))} tone={(l) => (l.received < l.qty && !open ? 'off' : undefined)} total={{ description: 'Total', net: money(value, { symbol: false }) }}
-          cols={[{ key: 'description', label: 'Item', wide: true, cell: (l) => <>{l.description}<span className="sub">{[l.account, l.fund].filter(Boolean).join(', ')}</span></> }, { key: 'qty', label: 'Ordered', kind: 'qty' }, { key: 'received', label: 'Arrived', kind: 'qty' }, { key: 'invoiced', label: 'Billed', kind: 'qty' }, { key: 'unit_price', label: 'Price each', kind: 'money' }, { key: 'net', label: 'Before VAT', kind: 'money' }]} /></Sect>
+          cols={[{ key: 'description', label: 'Item', wide: true, cell: (l) => <>{l.description}<span className="sub">{[l.account, l.fund].filter(Boolean).join(', ')}</span></> }, { key: 'qty', label: 'Ordered', kind: 'qty' }, { key: 'received', label: 'Arrived', kind: 'qty' }, { key: 'invoiced', label: 'Billed', kind: 'qty' }, { key: 'unit_price', label: 'Price each', kind: 'money' }, { key: 'net', label: 'Before VAT', kind: 'money' }]} />
+          {cost > value && <p className="more">{`${money(cost - value)} of VAT on this can't be reclaimed, so it takes ${money(cost)} from the budget.`}</p>}</Sect>
         <Sect title="What happened"><History events={t.events} /></Sect>
       </div>
       <div>

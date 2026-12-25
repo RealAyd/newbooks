@@ -1,14 +1,14 @@
 import type { Ctx } from '../context';
 import { bankAccounts } from './banking';
 import { one } from '../core';
-import { TAX, TaxCode } from './tax-codes';
+import { TAX, TaxCode, registered } from './tax-codes';
 import { paper } from '@/lib/pdf';
-import { showDate } from '@/lib/dates';
+import { Day, showDate } from '@/lib/dates';
 import { lineTotal, money, qtyText, sum } from '@/lib/money';
 
-const lines = (...xs: (string | null | undefined)[]) => xs.filter((x): x is string => !!x).flatMap((x) => x.split(/\r?\n/)).map((x) => x.trim()).filter(Boolean);
+const lines = (...xs: (string | null | undefined | false)[]) => xs.filter((x): x is string => !!x).flatMap((x) => x.split(/\r?\n/)).map((x) => x.trim()).filter(Boolean);
 const rateText = (c: string) => (c === 'S' ? '20%' : c === 'R' ? '5%' : c === 'Z' ? '0%' : TAX[c as TaxCode]?.label ?? c);
-const us = (ctx: Ctx) => ({ name: ctx.org.name, lines: lines(ctx.org.address, ctx.org.email, ctx.org.company_number && `Company number ${ctx.org.company_number}`, ctx.org.vat_number && `VAT number ${ctx.org.vat_number}`) });
+const us = (ctx: Ctx, on: Day = ctx.today) => ({ name: ctx.org.name, lines: lines(ctx.org.address, ctx.org.email, ctx.org.company_number && `Company number ${ctx.org.company_number}`, registered(ctx.org, on) && `VAT number ${ctx.org.vat_number}`) });
 
 export interface File { name: string; data: Buffer }
 /** The documents NewBooks sends out, drawn from the live record each time. */
@@ -16,15 +16,15 @@ export async function document(ctx: Ctx, type: 'ar_invoice' | 'po' | 'payment', 
   if (type === 'ar_invoice') {
     const i = await one(ctx, 'select i.*, c.name as customer, c.address, x.number as against from ar_invoices i join customers c on c.id = i.customer_id left join ar_invoices x on x.id = i.credits_invoice_id where i.org_id = $1 and i.id = $2', [ctx.org.id, id]);
     const ls = await ctx.db.q('select * from ar_invoice_lines where invoice_id = $1 order by line_no', [id]);
-    const bank = (await bankAccounts(ctx)).find((b) => b.sort_code && b.account_number), credit = i.kind === 'credit_note';
+    const bank = (await bankAccounts(ctx)).find((b) => b.sort_code && b.account_number), credit = i.kind === 'credit_note', vat = !!i.vat || registered(ctx.org, i.invoice_date);
     // HMRC asks for the VAT at each rate, not just one total.
     const rates = [...new Set(ls.map((l) => l.tax_code as string))].map((c) => ({ c, net: sum(ls.filter((l) => l.tax_code === c), (l) => l.net), vat: sum(ls.filter((l) => l.tax_code === c), (l) => l.vat) }));
     return { name: `${i.number}.pdf`, data: paper({
-      title: credit ? 'Credit note' : ctx.org.vat_number ? 'VAT invoice' : 'Invoice', from: us(ctx), to: { name: i.customer, lines: lines(i.address) },
+      title: credit ? 'Credit note' : vat ? 'VAT invoice' : 'Invoice', from: us(ctx, i.invoice_date), to: { name: i.customer, lines: lines(i.address) },
       meta: [[credit ? 'Credit note number' : 'Invoice number', i.number], ['Invoice date', showDate(i.invoice_date)], ...(credit ? [['Against invoice', i.against ?? ''] as [string, string]] : [['Due date', showDate(i.due_date)] as [string, string]]), ...(i.reference ? [['Your reference', i.reference] as [string, string]] : [])],
-      columns: [{ label: 'Description', w: 245 }, { label: 'Quantity', w: 55, right: true }, { label: 'Unit price', w: 75, right: true }, { label: 'VAT', w: 50, right: true }, { label: 'Net', w: 74, right: true }],
-      rows: ls.map((l) => [l.description, qtyText(l.qty), money(l.unit_price), rateText(l.tax_code), money(l.net)]),
-      totals: [['Net total', money(i.net)], ...rates.filter((r) => r.vat).map((r): [string, string] => [`VAT at ${rateText(r.c)} on ${money(r.net)}`, money(r.vat)]), ...(i.vat ? [] : [['VAT', money(0)] as [string, string]]), [credit ? 'Total credit' : 'Total due', money(i.gross)]],
+      columns: [{ label: 'Description', w: vat ? 245 : 295 }, { label: 'Quantity', w: 55, right: true }, { label: 'Unit price', w: 75, right: true }, ...(vat ? [{ label: 'VAT', w: 50, right: true }] : []), { label: vat ? 'Net' : 'Amount', w: 74, right: true }],
+      rows: ls.map((l) => [l.description, qtyText(l.qty), money(l.unit_price), ...(vat ? [rateText(l.tax_code)] : []), money(l.net)]),
+      totals: !vat ? [[credit ? 'Total credit' : 'Total due', money(i.gross)]] : [['Net total', money(i.net)], ...rates.filter((r) => r.vat).map((r): [string, string] => [`VAT at ${rateText(r.c)} on ${money(r.net)}`, money(r.vat)]), ...(i.vat ? [] : [['VAT', money(0)] as [string, string]]), [credit ? 'Total credit' : 'Total due', money(i.gross)]],
       notes: credit ? [] : [bank ? `Please pay ${bank.name === ctx.org.name ? '' : `${ctx.org.name}, `}sort code ${bank.sort_code!.replace(/(\d\d)(?=\d)/g, '$1-')}, account ${bank.account_number}, and quote ${i.number}.` : `Please quote ${i.number} when you pay.`],
     }) };
   }

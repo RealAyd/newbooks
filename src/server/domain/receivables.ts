@@ -1,7 +1,7 @@
 import { Ctx, UserError, asSystem, inTx, need } from '../context';
 import { audit, automated, finishTasks, maybe, nextNumber, one, raiseTask, sendMessage } from '../core';
 import { control, post, postingDate, reverse, Line } from './ledger';
-import { isTaxCode, vatOn } from './tax-codes';
+import { isTaxCode, registered, vatOn } from './tax-codes';
 import { addDays, Day, daysBetween, isDay, showDate } from '@/lib/dates';
 import { lineTotal, money, qtyText, sum } from '@/lib/money';
 import { quoting } from '@/lib/words';
@@ -29,10 +29,12 @@ export async function createSale(ctx: Ctx, s: NewSale, issue = true): Promise<{ 
     const cust = await one(c, 'select * from customers where org_id = $1 and id = $2', [c.org.id, s.customerId], 'Choose a customer.');
     const net = sum(lines, (l) => l.net), vat = sum(lines, (l) => l.vat), gross = net + vat;
     if (gross <= 0) throw new UserError('The total must be more than zero.');
+    if (vat && kind === 'invoice' && !registered(c.org, s.date)) throw new UserError(`${c.org.name} ${c.org.vat_number ? `wasn't registered for VAT on ${showDate(s.date)}` : 'has no VAT number'}, so it can't charge VAT. ${c.org.vat_number ? 'Choose Outside VAT.' : 'Choose No VAT, or add the number in Settings.'}`);
     if (kind === 'credit_note') {
       if (!s.creditsInvoiceId) throw new UserError('Choose the invoice this credit note is for.');
       const i = await one(c, "select * from ar_invoices where org_id = $1 and id = $2 and customer_id = $3 and kind = 'invoice'", [c.org.id, s.creditsInvoiceId, s.customerId], 'That invoice belongs to a different customer.');
       const [{ credited }] = await c.db.q<{ credited: number }>("select coalesce(sum(gross),0) as credited from ar_invoices where org_id = $1 and credits_invoice_id = $2 and kind = 'credit_note'", [c.org.id, i.id]);
+      if (vat && !i.vat) throw new UserError(`${i.number} had no VAT on it, so the credit note can't have any either.`);
       if (credited + gross > i.gross) throw new UserError(`Credit notes can't come to more than the invoice, which was ${money(i.gross)}${credited ? ` with ${money(credited)} already credited` : ''}.`);
     }
     const number = await nextNumber(c, kind === 'invoice' ? 'ar' : 'arcn');
@@ -71,7 +73,7 @@ export async function issueSale(ctx: Ctx, id: string): Promise<void> {
     }
     await sendMessage(asSystem(c), {
       kind: credit ? 'credit_note' : 'sales_invoice', to: i.email, status: 'queued', entity: 'ar_invoice', entityId: id, customerId: i.customer_id, subject: `${credit ? 'Credit note' : 'Invoice'} ${i.number} from ${c.org.name}`,
-      body: `${lines.map((l) => `${qtyText(l.qty)} x ${l.description}: ${money(l.net)}`).join('\n')}\n\nNet ${money(i.net)}\nVAT ${money(i.vat)}\nTotal ${money(i.gross)}${credit ? '' : `\n\nPlease pay by ${showDate(i.due_date)} and quote ${i.number}.`}\n\n${c.org.name}`,
+      body: `${lines.map((l) => `${qtyText(l.qty)} x ${l.description}: ${money(l.net)}`).join('\n')}\n\n${i.vat || registered(c.org, i.invoice_date) ? `Net ${money(i.net)}\nVAT ${money(i.vat)}\n` : ''}Total ${money(i.gross)}${credit ? '' : `\n\nPlease pay by ${showDate(i.due_date)} and quote ${i.number}.`}\n\n${c.org.name}`,
     });
   });
 }

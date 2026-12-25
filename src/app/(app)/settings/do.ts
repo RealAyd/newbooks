@@ -3,9 +3,10 @@ import { act, type Said } from '@/server/act';
 import { MODULES, ROLES, type Role, UserError } from '@/server/context';
 import { EFFORT, maybe } from '@/server/core';
 import { addMember, saveBank, saveDepartment, saveModules, saveOrg, saveSettings, setPassword, updateMember } from '@/server/org';
+import { money } from '@/lib/money';
 
 export async function organisation(f: FormData): Promise<Said> {
-  return act(f, async (c, v) => { await saveOrg(c, { name: v.text('name'), vatNumber: v.text('vat'), companyNumber: v.text('company'), address: v.text('address'), email: v.text('email') }); return 'Details saved.'; });
+  return act(f, async (c, v) => { const r = await saveOrg(c, { name: v.text('name'), vatNumber: v.text('vat'), vatFrom: v.dayOr('from'), companyNumber: v.text('company'), address: v.text('address'), email: v.text('email') }); return `Details saved.${r.invoices ? ` ${money(r.vat)} of VAT on ${r.invoices} invoice${r.invoices === 1 ? '' : 's'} since then has moved out of your costs, to be reclaimed on your next return.` : ''}`; });
 }
 export async function bank(f: FormData): Promise<Said> {
   return act(f, async (c, v) => { const id = v.idOrNone('id'); await saveBank(c, id, { name: v.text('name'), sortCode: v.text('sort'), accountNumber: v.text('account') }); return id ? 'Bank account saved.' : 'Bank account added.'; });
