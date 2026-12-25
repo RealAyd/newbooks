@@ -2,9 +2,13 @@ import { expect } from 'vitest';
 import { freshDb } from './world';
 import { seed } from '@/server/seed';
 import { ctxFor } from '@/server/org';
+import type { Ctx } from '@/server/context';
 import { bankAccounts, reconcile } from '@/server/domain/banking';
 import { controlChecks, closeChecks } from '@/server/domain/close';
 import { balanceSheet, periodFor, trialBalance } from '@/server/domain/ledger';
+import { available, asExcel, params, run } from '@/server/reports';
+import { explainAccount, explainMovement, explainSpending, againstBudget, lastMonth } from '@/server/reports/variance';
+import { outlook, scenarios } from '@/server/domain/scenarios';
 import { addMonths, Day } from '@/lib/dates';
 import { sum } from '@/lib/money';
 
@@ -22,6 +26,7 @@ export async function checkSeed(day: Day): Promise<void> {
       expect(sum(await trialBalance(c, day), (a) => a.balance), o.name).toBe(0);
       expect((await balanceSheet(c, day)).balances, o.name).toBe(true);
       for (const b of await bankAccounts(c)) expect((await reconcile(c, b.id, day)).difference, `${o.name} ${b.name}`).toBe(0);
+      await checkReports(c, o.name);
     }
     const late = await db.q("select summary from audit_log where at >= $1::date", [day]);
     expect(late, 'nothing is recorded as happening today or later').toEqual([]);
@@ -39,4 +44,35 @@ export async function checkSeed(day: Day): Promise<void> {
     const [bakery] = await db.q("select m.last_report->>'passed' as passed from migrations_in m join organisations o on o.id = m.org_id where o.name like 'Hollin%'");
     expect(bakery.passed).toBe('false');
   } finally { await db.close(); }
+}
+
+/** Every report has to run on real-looking data, and every explanation has to add up to the figure it explains. */
+async function checkReports(c: Ctx, name: string): Promise<void> {
+  const first = async (table: string, where = 'true') => (await c.db.q(`select id from ${table} where org_id = $1 and ${where} order by name limit 1`, [c.org.id]))[0]?.id;
+  const pick = { account: await first('accounts', "code = '2100'"), supplier: await first('suppliers'), customer: await first('customers'), bank: await first('bank_accounts') };
+  for (const r of available(c)) {
+    // An organisation that is still moving in has no suppliers yet, and an academy may have no customers.
+    if ((['customer', 'supplier'] as const).some((k) => r.needs.includes(k) && !pick[k])) continue;
+    const { result, params: p } = await run(c, r.id, pick).catch((e) => { throw new Error(`${name}, ${r.id}: ${e.message}`); });
+    const keys = result.cols.map((k) => k.key);
+    expect(new Set(keys).size, `${r.id} columns`).toBe(keys.length);
+    for (const row of result.rows) for (const k of result.cols) if (k.kind && k.kind !== 'text' && k.kind !== 'date') expect(['number', 'object'], `${r.id} ${k.key}`).toContain(typeof (row.cells[k.key] ?? null));
+    expect(asExcel(c, r, params(c, r, {}), result).length, `${r.id} for ${p.from}`).toBeGreaterThan(1000);
+  }
+  const m = lastMonth(c);
+  const lines = await againstBudget(c, m.from, m.to);
+  for (const v of lines) {
+    const e = await explainAccount(c, v.accountId, m.from, m.to);
+    expect([e.actual, e.budget, sum(e.reasons, (x) => x.amount)], `${name} ${v.code}`).toEqual([v.actual, v.budget, v.variance]);
+  }
+  const s = await explainSpending(c, m.from, m.to);
+  expect(sum(s.accounts, (a) => a.variance) + s.rest.variance).toBe(s.variance);
+  for (const code of ['2100', '2120', '1200']) {
+    const [{ id }] = await c.db.q('select id from accounts where org_id = $1 and code = $2', [c.org.id, code]), mv = await explainMovement(c, id, m.from, m.to);
+    const [{ v }] = await c.db.q("select coalesce(sum(case when account_type = 'asset' then amount else -amount end),0) as v from ledger_lines where org_id = $1 and account_id = $2 and date <= $3", [c.org.id, id, m.to]);
+    expect(mv.closing, `${name} ${code}`).toBe(v);
+  }
+  const y = await outlook(c);
+  expect(sum(y.months, (x) => x.profit)).toBe(y.statement.operating);
+  for (const x of await scenarios(c, y.fy)) expect((await outlook(c, x.base, x.changes)).statement.operating).not.toBe(y.statement.operating);
 }

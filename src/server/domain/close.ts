@@ -3,6 +3,7 @@ import { audit, maybe, one } from '../core';
 import { balanceOf, control, post, reverse, Period, balanceSheet, periodFor } from './ledger';
 import { bankAccounts, reconcile } from './banking';
 import { depreciationDue } from './assets';
+import { kindOf, plain } from './coding';
 import { openPurchases, openSales } from './receivables';
 import { addDays, addMonths, Day, showDate } from '@/lib/dates';
 import { lineTotal, money, sum } from '@/lib/money';
@@ -27,22 +28,24 @@ export async function controlChecks(ctx: Ctx, at: Day): Promise<{ name: string; 
   ];
 }
 
-export interface Accrual { key: string; why: string; description: string; accountId: string; account: string; departmentId: string | null; supplierId: string; supplier: string; amount: number }
-/** Costs that belong to the month but have no entry yet: unposted invoices, and suppliers who billed every one of the last three months. */
+export interface Accrual { key: string; why: string; description: string; accountId: string; account: string; departmentId: string | null; fundId: string | null; supplierId: string; supplier: string; amount: number }
+/** Costs that belong to the month but have no entry yet: invoices still waiting, and regular bills that haven't come. */
 export async function suggestAccruals(ctx: Ctx, p: Period): Promise<Accrual[]> {
   const out: Accrual[] = [];
   const done = new Set((await ctx.db.q<{ description: string }>("select l.description from ledger_lines l where l.org_id = $1 and l.source = 'accrual' and l.date = $2 and l.debit > 0", [ctx.org.id, p.end_date])).map((r) => r.description));
-  const unposted = await ctx.db.q<any>("select l.id, l.description, l.net, l.account_id, l.department_id, a.code, a.name, i.supplier_ref, i.supplier_id, s.name as supplier, i.status from ap_invoice_lines l join ap_invoices i on i.id = l.invoice_id join accounts a on a.id = l.account_id join suppliers s on s.id = i.supplier_id where l.org_id = $1 and i.kind = 'invoice' and i.po_id is null and i.status in ('captured','on_hold','approval') and i.invoice_date between $2 and $3 and a.type = 'expense' and l.net > 0", [ctx.org.id, p.start_date, p.end_date]);
-  for (const u of unposted) out.push({ key: `inv:${u.id}`, why: `Invoice ${u.supplier_ref} has arrived and is waiting for approval`, description: `${u.supplier} ${u.supplier_ref}: ${u.description}`, accountId: u.account_id, account: `${u.code} ${u.name}`, departmentId: u.department_id, supplierId: u.supplier_id, supplier: u.supplier, amount: u.net });
-  const months = [1, 2, 3].map((n) => addMonths(p.start_date, -n));
-  const regular = await ctx.db.q<any>(
-    `select l.supplier_id, s.name as supplier, l.account_id, l.account_code as code, l.account_name as name, l.department_id, count(distinct l.period_id) as months, sum(l.amount) as total
-     from ledger_lines l join suppliers s on s.id = l.supplier_id where l.org_id = $1 and l.source in ('ap_invoice','ap_credit') and l.account_type = 'expense' and l.date >= $2 and l.date < $3
-     group by l.supplier_id, s.name, l.account_id, l.account_code, l.account_name, l.department_id having count(distinct l.period_id) = 3 and sum(l.amount) > 0`, [ctx.org.id, months[2], p.start_date]);
-  for (const r of regular) {
-    const now = await maybe(ctx, "select 1 from ledger_lines where org_id = $1 and supplier_id = $2 and account_id = $3 and department_id is not distinct from $4 and date between $5 and $6 and source in ('ap_invoice','ap_credit') limit 1", [ctx.org.id, r.supplier_id, r.account_id, r.department_id, p.start_date, p.end_date]);
-    if (now || unposted.some((u) => u.supplier_id === r.supplier_id && u.account_id === r.account_id)) continue;
-    out.push({ key: `reg:${r.supplier_id}:${r.account_id}:${r.department_id ?? ''}`, why: 'Billed in each of the last three months and nothing has arrived for this one. The amount is their average.', description: `${r.supplier}: ${r.name} for ${p.name}`, accountId: r.account_id, account: `${r.code} ${r.name}`, departmentId: r.department_id, supplierId: r.supplier_id, supplier: r.supplier, amount: Math.round(r.total / 3) });
+  const unposted = await ctx.db.q<any>("select l.id, l.description, l.net, l.account_id, l.department_id, l.fund_id, a.code, a.name, i.supplier_ref, i.supplier_id, s.name as supplier, i.status from ap_invoice_lines l join ap_invoices i on i.id = l.invoice_id join accounts a on a.id = l.account_id join suppliers s on s.id = i.supplier_id where l.org_id = $1 and i.kind = 'invoice' and i.po_id is null and i.status in ('captured','on_hold','approval') and i.invoice_date between $2 and $3 and a.type = 'expense' and l.net > 0", [ctx.org.id, p.start_date, p.end_date]);
+  for (const u of unposted) out.push({ key: `inv:${u.id}`, why: `Invoice ${u.supplier_ref} has arrived and is waiting for approval`, description: `${u.supplier} ${u.supplier_ref}: ${u.description}`, accountId: u.account_id, account: `${u.code} ${u.name}`, departmentId: u.department_id, fundId: u.fund_id, supplierId: u.supplier_id, supplier: u.supplier, amount: u.net });
+  // A regular bill is the same kind of charge from the same supplier, billed at least three times in the last three
+  // months. Counting bills and not months means one that came late doesn't hide the next one that goes missing.
+  const bills = await ctx.db.q<any>(
+    `select l.supplier_id, s.name as supplier, l.account_id, l.account_code as code, l.account_name as name, l.department_id, l.fund_id, l.source_id, l.date, coalesce(l.description, l.account_name) as description, l.amount
+     from ledger_lines l join suppliers s on s.id = l.supplier_id where l.org_id = $1 and l.source = 'ap_invoice' and l.account_type = 'expense' and l.date >= $2 and l.date <= $3 order by l.date`, [ctx.org.id, addMonths(p.start_date, -3), p.end_date]);
+  const groups = new Map<string, any[]>();
+  for (const x of bills) { const k = `${x.supplier_id}:${x.account_id}:${x.department_id ?? ''}:${kindOf(x.description)}`; groups.set(k, [...(groups.get(k) ?? []), x]); }
+  for (const [k, xs] of groups) {
+    const before = xs.filter((x) => x.date < p.start_date), n = new Set(before.map((x) => x.source_id)).size, r = xs[xs.length - 1], total = sum(before, (x) => x.amount);
+    if (n < 3 || total <= 0 || before.length < xs.length || unposted.some((u) => u.supplier_id === r.supplier_id && u.account_id === r.account_id)) continue;
+    out.push({ key: `reg:${k}`, why: `${n} of these came in the last three months and none has arrived for this one. The amount is their average.`, description: `${r.supplier}: ${plain(r.description)}, ${p.name}`, accountId: r.account_id, account: `${r.code} ${r.name}`, departmentId: r.department_id, fundId: r.fund_id, supplierId: r.supplier_id, supplier: r.supplier, amount: Math.round(total / n) });
   }
   return out.filter((a) => !done.has(a.description));
 }
@@ -57,7 +60,7 @@ export async function postAccrual(ctx: Ctx, periodId: string, key: string, amoun
     const value = amount ?? s.amount;
     if (!(value > 0)) throw new UserError('Enter an amount to accrue.');
     const acc = await control(c, 'accruals');
-    const j = await post(c, { date: p.end_date, description: `Accrual: ${s.description}`, source: 'accrual', lines: [{ accountId: s.accountId, debit: value, departmentId: s.departmentId, supplierId: s.supplierId, description: s.description }, { accountId: acc.id, credit: value, supplierId: s.supplierId, description: s.description }] });
+    const j = await post(c, { date: p.end_date, description: `Accrual: ${s.description}`, source: 'accrual', lines: [{ accountId: s.accountId, debit: value, departmentId: s.departmentId, fundId: s.fundId, supplierId: s.supplierId, description: s.description }, { accountId: acc.id, credit: value, fundId: s.fundId, supplierId: s.supplierId, description: s.description }] });
     const next = await periodFor(c, addDays(p.end_date, 1));
     await reverse(asSystem(c), j.id, next.start_date, 'the accrual ends with the month');
     await audit(c, 'period', p.id, 'accrued', `${money(value)} accrued for ${s.description}. It reverses on ${showDate(next.start_date)}.`);

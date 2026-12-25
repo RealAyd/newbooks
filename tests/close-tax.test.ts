@@ -1,10 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { World, codes, invariants, world } from './world';
-import { decideJournal, periodFor, reverseManual, submitJournal, trialBalance } from '@/server/domain/ledger';
+import { activity, decideJournal, periodFor, reverseManual, submitJournal, trialBalance } from '@/server/domain/ledger';
+import { showMonth } from '@/lib/dates';
 import { closeChecks, closePeriod, postAccrual, reopenPeriod, suggestAccruals } from '@/server/domain/close';
 import { addAsset, chargeFor, disposeAsset, runDepreciation } from '@/server/domain/assets';
 import { ctEstimate, ctOn, finaliseVat, provideTax, saveCtInputs, vatReturn, wdaRate } from '@/server/domain/tax';
-import { captureInvoice } from '@/server/domain/payables';
+import { captureInvoice, decideInvoice } from '@/server/domain/payables';
 import { createSale } from '@/server/domain/receivables';
 import { saveContract } from '@/server/domain/contracts';
 import { importStatement } from '@/server/domain/banking';
@@ -55,6 +56,26 @@ describe('month end, assets and VAT', () => {
     expect(await suggestAccruals(w.as('accountant'), await sept())).toEqual([]);
     const bal = async (d: string) => (await trialBalance(w.as('manager'), d)).find((x) => x.code === '7040')!.balance;
     expect(await bal('2026-09-30')).toBe(320_000); expect(await bal('2026-10-01')).toBe(240_000); await ok();
+  });
+  it('still spots a missing bill after an earlier one came late, and takes the accrual out when the bill arrives', async () => {
+    const v = await world({ today: '2026-10-14' }), bill = async (date: string, ref: string, amount: number, description = `Electricity, ${showMonth(ref + '-01')}`) => {
+      const r = await captureInvoice(v.as('assistant'), { supplierId: v.supplier.small, supplierRef: ref, invoiceDate: date, departmentId: v.dept('IT'), lines: [{ description, qty: 1, unitPrice: amount, taxCode: 'Z', accountId: v.acc('7020') }] });
+      await decideInvoice(v.as('holder'), r.id, true);
+    };
+    // July's bill came in August, so August holds two and July holds none.
+    await bill('2026-08-03', '2026-07', 90_000); await bill('2026-08-14', '2026-08', 100_000); await bill('2026-06-12', '2026-06', 110_000);
+    const p = await periodFor(v.as('manager'), '2026-09-30'), a = (await suggestAccruals(v.as('accountant'), p)).find((x) => x.accountId === v.acc('7020'))!;
+    expect(a).toMatchObject({ amount: 100_000, description: expect.stringContaining('Electricity, September 2026') });
+    await postAccrual(v.as('accountant'), p.id, a.key);
+    const cost = async (from: string, to: string) => (await activity(v.as('manager'), from, to)).find((x) => x.code === '7020')!.amount;
+    expect([await cost('2026-09-01', '2026-09-30'), await cost('2026-10-01', '2026-10-31')]).toEqual([100_000, -100_000]);
+    // An unrelated bill on the same account leaves it alone. The electricity bill replaces it.
+    await bill('2026-09-20', 'METER-1', 5_000, 'New meter fitted');
+    expect(await cost('2026-09-01', '2026-09-30')).toBe(105_000);
+    await bill('2026-09-28', '2026-09', 104_000);
+    expect([await cost('2026-09-01', '2026-09-30'), await cost('2026-10-01', '2026-10-31')]).toEqual([109_000, 0]);
+    expect((await trialBalance(v.as('manager'), '2026-09-30')).find((x) => x.code === '2120')?.balance ?? 0).toBe(0);
+    expect(await invariants(v)).toEqual({ ok: true, why: [] });
   });
   it('depreciates in equal parts that add back to the cost', async () => {
     const a = { acquired: '2026-04-10', cost: 100_000, residual: 0, life_months: 36, accumulated: 0, disposed_on: null } as Asset;

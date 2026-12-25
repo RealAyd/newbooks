@@ -66,3 +66,25 @@ export async function raiseNotices(ctx: Ctx, ahead = 60): Promise<number> {
   }
   return rows.length;
 }
+
+export interface Reconsider { contract: Contract; notice: Day; days: number; saving: number; reasons: string[] }
+/** Contracts worth a second look before they renew: unused licences, bills above the agreed price, and notice dates coming up. */
+export async function worthReviewing(ctx: Ctx, ahead = 120): Promise<Reconsider[]> {
+  const out: Reconsider[] = [];
+  for (const k of await contracts(ctx)) {
+    if (k.end_date < ctx.today || k.decision === 'end' || k.decision === 'renew') continue;
+    const notice = noticeBy(k), days = daysBetween(ctx.today, notice), reasons: string[] = [], unused = unusedCost(k);
+    let saving = unused;
+    if (unused) reasons.push(`${k.licences_bought! - k.licences_used!} of ${k.licences_bought} licences are not used, which costs ${money(unused)} a year`);
+    const [last] = await ctx.db.q<{ net: number }>("select net from ap_invoices where org_id = $1 and supplier_id = $2 and kind = 'invoice' and po_id is null and not opening and status in ('posted','paid','approval') and invoice_date > $3::date - 120 order by invoice_date desc limit 1", [ctx.org.id, k.supplier_id, ctx.today]);
+    // The bill could be monthly, quarterly, half-yearly or yearly. The closest fit to the agreed amount says which.
+    if (last) {
+      const n = [12, 4, 2, 1].reduce((a, b) => (Math.abs(last.net * b - k.annual_value) < Math.abs(last.net * a - k.annual_value) ? b : a)), over = last.net * n - k.annual_value;
+      if (over > k.annual_value * 0.02 && over < k.annual_value * 0.6) { reasons.push(`the latest bill of ${money(last.net)} is above the agreed ${money(Math.round(k.annual_value / n))}, which adds ${money(over)} a year`); saving += over; }
+    }
+    if (days >= 0 && days <= ahead) reasons.push(k.auto_renews ? `it renews by itself unless notice is given by ${showDate(notice)}` : `it ends on ${showDate(k.end_date)}`);
+    else if (days < 0 && k.auto_renews) reasons.push(`the notice date of ${showDate(notice)} has passed, so it will renew on ${showDate(k.end_date)}`);
+    if (reasons.length) out.push({ contract: k, notice, days, saving, reasons });
+  }
+  return out.sort((a, b) => b.saving - a.saving || a.days - b.days);
+}

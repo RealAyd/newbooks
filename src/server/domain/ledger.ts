@@ -1,3 +1,4 @@
+import { kindOf } from './coding';
 import { Ctx, UserError, inTx, need, asSystem } from '../context';
 import { audit, maybe, nextNumber, one, raiseTask, finishTasks } from '../core';
 import { addDays, addMonths, Day, endOfMonth, fyLabel, fyOf, fyStart, isDay, showDate, showMonth } from '@/lib/dates';
@@ -157,6 +158,28 @@ export async function reverse(ctx: Ctx, id: string, date: Day, reason: string): 
   });
   await ctx.db.q('update journals set reversed_by = $2 where id = $1', [id, r.id]);
   return r;
+}
+/**
+ * A bill can arrive while the month it was accrued in is still open. The bill then posts to that month, so the
+ * accrual and its reversal are both undone. Otherwise the cost would count twice in one month and be missing from the next.
+ */
+export async function withdrawAccruals(ctx: Ctx, bill: { supplierId: string; ref: string; date: Day; lines: { accountId: string; description: string }[] }): Promise<string[]> {
+  const p = await periodFor(ctx, bill.date);
+  const held = await ctx.db.q<{ id: string; number: string; date: Day; reversed_by: string | null; account_id: string; description: string }>(
+    `select j.id, j.number, j.date, j.reversed_by, l.account_id, l.description from journals j join journal_lines l on l.journal_id = j.id
+     where j.org_id = $1 and j.source = 'accrual' and j.status = 'posted' and j.period_id = $2 and l.supplier_id = $3 and l.debit > 0
+       and not exists (select 1 from journals x where x.org_id = j.org_id and x.source = 'reversal' and x.source_id = j.id and x.period_id = j.period_id)`, [ctx.org.id, p.id, bill.supplierId]);
+  const out: string[] = [];
+  for (const a of held) {
+    const kind = kindOf(a.description.slice(a.description.indexOf(': ') + 2));
+    if (!a.description.includes(bill.ref) && !bill.lines.some((l) => l.accountId === a.account_id && kindOf(l.description) === kind)) continue;
+    const lines = await ctx.db.q('select * from journal_lines where journal_id = $1 order by line_no', [a.id]);
+    await post(ctx, { date: a.date, description: `${a.number} taken out: the bill it stood in for has arrived`, source: 'reversal', sourceId: a.id, lines: lines.map((l) => ({ accountId: l.account_id, debit: l.credit, credit: l.debit, description: l.description, departmentId: l.department_id, fundId: l.fund_id, supplierId: l.supplier_id })) });
+    if (a.reversed_by) await reverse(ctx, a.reversed_by, (await one<{ date: Day }>(ctx, 'select date from journals where org_id = $1 and id = $2', [ctx.org.id, a.reversed_by])).date, 'the accrual it ended has been taken out');
+    await audit(ctx, 'journal', a.id, 'withdrawn', `${a.number} taken out because ${bill.ref} has arrived`);
+    out.push(a.number);
+  }
+  return out;
 }
 export async function reverseManual(ctx: Ctx, id: string, date: Day, reason: string) {
   need(ctx, 'journal.approve');

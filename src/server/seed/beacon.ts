@@ -205,7 +205,7 @@ export async function beacon(db: Db, today: Day, people: People): Promise<void> 
     const when = day(i, 21);
     if (when < s.back(2)) s.on(plus(when, -1), '14:00', async () => {
       let r: { id: string };
-      try { r = await proposeRun(s.as('tessa'), when, current, addDays(when, 7)); } catch (e) { if (e instanceof UserError) return; throw e; }
+      try { r = await proposeRun(s.as('tessa'), when, current, addDays(when, 30)); } catch (e) { if (e instanceof UserError) return; throw e; }
       s.on(s.day, '16:20', () => approveRun(s.as('naomi'), r.id));
       s.on(when, '09:15', async () => { await releaseRun(s.as('tessa'), r.id); for (const p of await s.q('select number, amount from payments where run_id = $1', [r.id])) pay(plus(s.day, 1), `FASTER PAYMENT ${p.number}`, -p.amount); });
     });

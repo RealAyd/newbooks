@@ -190,8 +190,9 @@ export async function reconcile(ctx: Ctx, bankId: string, at: Day): Promise<Reco
 
 // Cash forecast ----------------------------------------------------------------------------------
 
-export interface CashItem { date: Day; what: string; amount: number; kind: 'Customers' | 'Suppliers' | 'Orders' | 'Payroll and PAYE' | 'Regular payments' | 'VAT' | 'Corporation tax' | 'Contracts'; href?: string }
-export interface Forecast { opening: number; weeks: { start: Day; end: Day; in: number; out: number; close: number; items: CashItem[] }[]; assumptions: string[]; lowest: { amount: number; week: Day } }
+export interface CashItem { date: Day; what: string; amount: number; kind: 'Customers' | 'Regular receipts' | 'Suppliers' | 'Orders' | 'Payroll and PAYE' | 'Regular payments' | 'VAT' | 'Corporation tax' | 'Contracts' | 'Budgeted'; href?: string }
+/** "close" counts only what is already known. "planned" adds the sales and costs still in the budget that nobody has invoiced or ordered. */
+export interface Forecast { opening: number; weeks: { start: Day; end: Day; in: number; out: number; close: number; items: CashItem[]; planned: number; budgeted: CashItem[] }[]; assumptions: string[]; lowest: { amount: number; week: Day }; lowestPlanned: { amount: number; week: Day } }
 export async function cashForecast(ctx: Ctx, from: Day, weeks = 13): Promise<Forecast> {
   const end = addDays(from, weeks * 7 - 1);
   const items: CashItem[] = [];
@@ -214,6 +215,9 @@ export async function cashForecast(ctx: Ctx, from: Day, weeks = 13): Promise<For
   const lastMonth = addMonths(startOfMonth(from), -1);
   const pay = await ctx.db.q<{ date: Day; code: string; name: string; amount: number }>("select l.date, l.account_code as code, l.account_name as name, sum(l.amount) as amount from ledger_lines l where l.org_id = $1 and l.debit > 0 and l.date between $2 and $3 and (l.account_code in ('2210','2220','2230') or (l.source = 'bank' and l.account_code not in ('2202','2240') and l.control is distinct from 'bank' and exists (select 1 from ledger_lines e where e.org_id = l.org_id and e.account_id = l.account_id and e.source = 'bank' and e.debit > 0 and e.date between $4 and $2::date - 1))) and exists (select 1 from ledger_lines b where b.journal_id = l.journal_id and b.control = 'bank' and b.credit > 0) group by l.date, l.account_code, l.account_name", [ctx.org.id, lastMonth, endOfMonth(lastMonth), addMonths(lastMonth, -1)]);
   for (const p of pay) for (let m = 1; m <= 5; m++) { const d = addMonths(p.date, m); if (d > from && d <= end) items.push({ date: d, what: p.name, amount: -p.amount, kind: ['2210', '2220', '2230'].includes(p.code) ? 'Payroll and PAYE' : 'Regular payments' }); }
+  // Grants and other income that arrive the same way every month, once they have come two months running.
+  const come = await ctx.db.q<{ date: Day; code: string; name: string; amount: number }>("select l.date, l.account_code as code, l.account_name as name, sum(l.credit) as amount from ledger_lines l where l.org_id = $1 and l.credit > 0 and l.source = 'bank' and l.account_type = 'income' and l.date between $2 and $3 and exists (select 1 from ledger_lines e where e.org_id = l.org_id and e.account_id = l.account_id and e.source = 'bank' and e.credit > 0 and e.date between $4 and $2::date - 1) group by l.date, l.account_code, l.account_name", [ctx.org.id, lastMonth, endOfMonth(lastMonth), addMonths(lastMonth, -1)]);
+  for (const p of come) for (let m = 1; m <= 5; m++) { const d = addMonths(p.date, m); if (d > from && d <= end) items.push({ date: d, what: p.name, amount: p.amount, kind: 'Regular receipts' }); }
   const vat = await ctx.db.q<{ control: string; amount: number }>("select control, sum(amount) as amount from ledger_lines where org_id = $1 and control in ('vat_out','vat_in','vat_hmrc') and date <= $2 group by control", [ctx.org.id, from]);
   const v = (c: string) => vat.find((x) => x.control === c)?.amount ?? 0;
   const lastReturn = await maybe<{ end_date: Day }>(ctx, 'select end_date from vat_returns where org_id = $1 order by end_date desc limit 1', [ctx.org.id]);
@@ -235,18 +239,43 @@ export async function cashForecast(ctx: Ctx, from: Day, weeks = 13): Promise<For
     if (![1, 3, 6, 12].includes(gap)) continue;
     for (let k = 1; k <= 6; k++) { const inv = addMonths(c.last, gap * k), d = addDays(inv, c.terms_days); if (inv > from && inv <= c.end_date && d <= end) items.push({ date: d, what: `${c.name}, ${c.title}`, amount: -c.gross, kind: 'Contracts', href: `/contracts/${c.id}` }); }
   }
-  let run = opening;
+  const budgeted = await stillInBudget(ctx, from, end, [...pay, ...come].map((p) => p.code));
+  let run = opening, plan = opening;
   const out = Array.from({ length: weeks }, (_, i) => {
     const start = addDays(from, i * 7), stop = addDays(start, 6);
     const xs = items.filter((x) => (i === 0 ? x.date <= stop : x.date >= start && x.date <= stop)).sort((a, b) => a.amount - b.amount);
     const inn = sum(xs.filter((x) => x.amount > 0), (x) => x.amount), o = sum(xs.filter((x) => x.amount < 0), (x) => x.amount);
     run += inn + o;
-    return { start, end: stop, in: inn, out: o, close: run, items: xs };
+    const more = budgeted.filter((x) => (i === 0 ? x.date <= stop : x.date >= start && x.date <= stop)).sort((a, b) => a.amount - b.amount);
+    plan += inn + o + sum(more, (x) => x.amount);
+    return { start, end: stop, in: inn, out: o, close: run, items: xs, planned: plan, budgeted: more };
   });
-  const low = out.reduce((a, b) => (b.close < a.close ? b : a));
+  const low = out.reduce((a, b) => (b.close < a.close ? b : a)), lowPlan = out.reduce((a, b) => (b.planned < a.planned ? b : a));
   return {
-    opening, weeks: out, lowest: { amount: low.close, week: low.start },
-    assumptions: ['Customers pay as late as they usually do. Disputed invoices are left out.', 'Suppliers are paid on their due dates. Anything already due is paid within a week.', 'Open orders are invoiced on delivery and paid on the supplier\'s terms.', 'Net pay, PAYE, pensions, loan repayments and regular direct debits repeat last month\'s payments.', 'Corporation tax already set aside for finished years is paid on its due date. Tax on this year\'s profit falls after this forecast.', 'Contract charges continue at their latest invoiced amount until the contract ends.', 'Sales that have not been invoiced yet are not included.'],
+    opening, weeks: out, lowest: { amount: low.close, week: low.start }, lowestPlanned: { amount: lowPlan.planned, week: lowPlan.start },
+    assumptions: ['Customers pay as late as they usually do. Disputed invoices are left out.', 'Suppliers are paid on their due dates. Anything already due is paid within a week.', 'Open orders are invoiced on delivery and paid on the supplier\'s terms.', 'Net pay, PAYE, pensions, loan repayments and regular direct debits repeat last month\'s payments.', 'Corporation tax already set aside for finished years is paid on its due date. Tax on this year\'s profit falls after this forecast.', 'Contract charges continue at their latest invoiced amount until the contract ends.', 'Grants and other income that come every month continue at last month\'s amount.', 'The known line stops there. The second line adds sales and costs still in the budget: sales are invoiced at the end of the month and paid as slowly as usual, and costs are paid 30 days after the month they fall in.'],
   };
+}
+/**
+ * What the budget still expects in each month and nothing above covers: sales not invoiced yet, and costs not
+ * ordered yet. Kept apart from the known figures, because a budget is a hope and an invoice is a fact.
+ */
+async function stillInBudget(ctx: Ctx, from: Day, end: Day, covered: string[]): Promise<CashItem[]> {
+  const [{ days }] = await ctx.db.q<{ days: number | null }>("select round(avg(r.date - i.invoice_date)) as days from ar_allocations a join receipts r on r.id = a.receipt_id join ar_invoices i on i.id = a.invoice_id where a.org_id = $1", [ctx.org.id]);
+  const rows = await ctx.db.q<{ name: string; type: string; month: string; end_date: Day; budget: number; actual: number; ordered: number; blocked: boolean }>(
+    `select a.name, a.type, p.name as month, p.end_date, a.vat_blocked as blocked, sum(b.amount) as budget,
+       coalesce((select sum(case when a.type = 'income' then -l.amount else l.amount end) from ledger_lines l where l.org_id = $1 and l.account_id = a.id and l.date between p.start_date and p.end_date),0) as actual,
+       case when p.start_date <= $2 then coalesce((select sum(round((x.qty - x.received) * x.unit_price)) from po_line_position x where x.org_id = $1 and x.account_id = a.id and x.po_status in ('open','part_received')),0) else 0 end as ordered
+     from budgets b join accounts a on a.id = b.account_id join periods p on p.org_id = b.org_id and p.fy = b.fy and p.number = b.period_no
+     where b.org_id = $1 and p.end_date >= $2 and p.start_date <= $3 and a.fs_line not in ('staff_costs','depreciation','tax') and not (a.code = any($4::text[]))
+       and not exists (select 1 from ledger_lines l join contracts c on c.org_id = l.org_id and c.supplier_id = l.supplier_id and c.end_date >= $2 where l.org_id = $1 and l.account_id = a.id and l.source = 'ap_invoice' and l.date > $2::date - 100)
+     group by a.id, p.id order by p.end_date, a.code`, [ctx.org.id, from, end, covered]);
+  const vat = ctx.org.vat_number && ctx.org.sector === 'business';
+  return rows.flatMap((r): CashItem[] => {
+    const left = r.budget - r.actual - r.ordered, date = addDays(r.end_date, r.type === 'income' ? days ?? 30 : 30);
+    if (left <= 0 || date > end) return [];
+    const gross = left + (vat ? vatOn(left, 'S') : 0);
+    return [{ date, what: `${r.name} budgeted for ${r.month}`, amount: r.type === 'income' ? gross : -gross, kind: 'Budgeted', href: '/budgets' }];
+  });
 }
 export const overdueDays = (due: Day, at: Day): number => Math.max(0, daysBetween(due, at));

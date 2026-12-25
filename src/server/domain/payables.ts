@@ -1,6 +1,6 @@
 import { Ctx, UserError, asSystem, inTx, need, allowed } from '../context';
 import { audit, automated, finishTasks, maybe, nextNumber, one, raiseTask, sendMessage } from '../core';
-import { control, post, postingDate, Line } from './ledger';
+import { control, post, postingDate, withdrawAccruals, Line } from './ledger';
 import { similarity, suggestAccount } from './coding';
 import { isTaxCode, vatOn } from './tax-codes';
 import { askReceiver } from './purchasing';
@@ -376,6 +376,7 @@ async function postInvoice(ctx: Ctx, id: string): Promise<void> {
   await ctx.db.q("update ap_invoices set status = 'posted', hold_reason = case when disputed then hold_reason else null end, journal_id = $2, posted_at = nb_now() where id = $1", [id, j.id]);
   await audit(ctx, 'ap_invoice', id, 'posted', `${inv.number} posted by ${j.number}${date !== inv.invoice_date ? `, dated ${showDate(date)} because the invoice month is closed` : ''}`);
   await automated(ctx, 'invoice_post', 'ap_invoice', id);
+  if (!credit && !inv.po_id) await withdrawAccruals(asSystem(ctx), { supplierId: inv.supplier_id, ref: inv.supplier_ref, date, lines: lines.map((l) => ({ accountId: l.account_id, description: l.description })) });
   const capital = lines.filter((l) => l.ct_treatment === 'capital' && l.net > 0);
   if (!credit && capital.length) await raiseTask(ctx, { kind: 'register_asset', title: `Add ${capital[0].description} to the asset register`, detail: `${money(sum(capital, (l) => l.net))} from ${sup.name} was posted to fixed assets.`, entity: 'ap_invoice', entityId: id, role: 'management_accountant', due: addDays(ctx.today, 14) });
 }

@@ -11,6 +11,7 @@ import { codeLine, importStatement, receiveLine, StatementLine } from '../domain
 import { receive, sendDraft } from '../domain/mail';
 import { sweep } from '../domain/automation';
 import { addAsset, runDepreciation, verifyAsset } from '../domain/assets';
+import { saveScenario } from '../domain/scenarios';
 import { closePeriod, postAccrual, suggestAccruals } from '../domain/close';
 import { finaliseVat, nextVatPeriod } from '../domain/tax';
 import { answerRequest, closeRequest, createRequest } from '../domain/auditing';
@@ -42,6 +43,7 @@ const SUPPLIERS = {
   penrose: sup('Penrose Legal LLP', '1 Chancery Row, Eastmere EM1 9PL', 'penroselegal', 'GB 900 0018 18', 30, 'PL/', 1180, [0.90, 0.88, 0.93]),
   brightside: sup('Brightside Print Ltd', '26 Dyeworks, Tarnwick TW3 5BP', 'brightsideprint', 'GB 900 0019 19', 30, 'BP-', 3307, [0.99, 0.90, 0.82]),
   standform: sup('Standform Exhibitions Ltd', '6 Hangar Way, Eastmere EM7 7SE', 'standform', 'GB 900 0020 20', 30, 'SE', 1450, [0.85, 0.92, 0.90]),
+  whitlock: sup('Whitlock Audit LLP', '11 Exchange Row, Eastmere EM1 4WA', 'whitlockaudit', 'GB 900 0021 21', 30, 'WA-', 860, [0.88, 0.90, 0.93]),
 };
 type S = keyof typeof SUPPLIERS;
 const CUSTOMERS = {
@@ -104,7 +106,7 @@ export async function calder(db: Db, today: Day, people: People): Promise<void> 
     ['6000', 'DES', flat(13_900)], ['6010', 'DES', flat(1_610)], ['6020', 'DES', flat(420)], ['6040', 'DES', flat(250)], ['7100', 'DES', flat(600)], ['7110', 'DES', flat(960)], ['7400', 'DES', flat(850)],
     ['6000', 'OPS', flat(4_250)], ['6010', 'OPS', flat(495)], ['6020', 'OPS', flat(130)], ['7000', 'OPS', flat(6_250)], ['7010', 'OPS', flat(1_480)], ['7030', 'OPS', flat(950)], ['7040', 'OPS', flat(680)], ['7120', 'OPS', flat(320)], ['7320', 'OPS', [2_460, 0, 0, 2_460, 0, 0, 2_460, 0, 0, 2_460, 0, 0].map((v) => v * P)], ['7600', 'OPS', flat(260)], ['8000', 'OPS', flat(1_260)],
     ['7020', 'OPS', Array.from({ length: 12 }, (_, i) => season(addMonths(S0, i)))],
-    ['6000', 'FIN', flat(9_900)], ['6010', 'FIN', flat(1_150)], ['6020', 'FIN', flat(300)], ['6030', 'FIN', flat(350)], ['7210', 'FIN', flat(150)], ['7300', 'FIN', flat(350)], ['7310', 'FIN', flat(500)], ['7500', 'FIN', flat(230)],
+    ['6000', 'FIN', flat(9_900)], ['6010', 'FIN', flat(1_150)], ['6020', 'FIN', flat(300)], ['6030', 'FIN', flat(350)], ['7210', 'FIN', flat(150)], ['7300', 'FIN', flat(350)], ['7310', 'FIN', flat(1_075)], ['7500', 'FIN', flat(230)],
     ['4000', 'PRJ', flat(122_000)], ['4010', 'DES', flat(14_500)], ['4020', 'OPS', flat(4_350)],
   ];
   s.on(day(0, 1), '09:30', async () => { for (const [a, d, m] of BUDGET) await setBudget(s.as('tom'), +S0.slice(0, 4) + (S0.slice(5, 7) === '01' ? 0 : 1), acc[a], dept[d], m); });
@@ -123,12 +125,12 @@ export async function calder(db: Db, today: Day, people: People): Promise<void> 
     ['10', 'Leasehold improvements', '0010', cost('10')], ['11', 'Leasehold improvements depreciation', '0011', -dep('10')], ['20', 'Computers', '0020', cost('20')], ['21', 'Computers depreciation', '0021', -dep('20')],
     ['30', 'Furniture', '0030', cost('30')], ['31', 'Furniture depreciation', '0031', -dep('30')], ['40', 'Workshop machinery', '0040', cost('40')], ['41', 'Workshop machinery depreciation', '0041', -dep('40')],
     ['1100', 'Debtors control account', '1100', sum(OPEN_AR, (a) => a[3] * P)], ['1200', 'Bank current account', '1200', 86_420_15], ['1210', 'Savings account', '1210', 60_000_00],
-    ['2100', 'Creditors control account', '2100', -sum(OPEN_AP, (a) => (a[4] === 'credit' ? -a[3] : a[3]) * P)], ['2109', 'Goods received not invoiced', '2110', -1_700_00], ['2202', 'VAT liability', '2202', -24_310_42],
+    ['2100', 'Creditors control account', '2100', -sum(OPEN_AP, (a) => (a[4] === 'credit' ? -a[3] : a[3]) * P)], ['2109', 'Goods received not invoiced', '2110', -1_700_00], ['2115', 'Accruals', '2120', -6_500_00], ['2202', 'VAT liability', '2202', -24_310_42],
     ['2210', 'PAYE liability', '2210', -14_860_00], ['2220', 'Pensions payable', '2220', -3_790_00], ['2240', 'Corporation tax', '2240', -45_990_00], ['2300', 'Bank loan', '2300', -40_000_00], ['3000', 'Ordinary shares', '3000', -100_00],
     ['4000', 'Sales: contracts', '4000', -1_362_400_00], ['4001', 'Sales: design', '4010', -214_800_00], ['4002', 'Sales: maintenance', '4020', -47_300_00], ['4904', 'Interest receivable', '4910', -1_420_00],
     ['5000', 'Materials purchased', '5000', 276_300_00], ['5100', 'Sub-contractors', '5010', 262_500_00], ['5200', 'Plant hire', '5020', 22_800_00], ['7003', 'Staff salaries', '6000', 602_000_00], ['7006', 'Employers NI', '6010', 69_200_00], ['7007', 'Employers pensions', '6020', 18_100_00],
     ['7100', 'Rent', '7000', 72_000_00], ['7103', 'General rates', '7010', 17_100_00], ['7200', 'Electricity', '7020', 13_260_00], ['7800', 'Repairs and renewals', '7030', 8_950_00], ['7801', 'Cleaning', '7040', 7_920_00], ['7802', 'Small equipment', '7100', 4_300_00],
-    ['7505', 'Software and subscriptions', '7110', 11_040_00], ['7550', 'Telephone and fax', '7120', 3_720_00], ['7400', 'Travelling', '7200', 5_310_00], ['7403', 'Entertainment', '7210', 2_480_00], ['7600', 'Legal fees', '7300', 3_900_00], ['7601', 'Audit and accountancy fees', '7310', 6_000_00],
+    ['7505', 'Software and subscriptions', '7110', 11_040_00], ['7550', 'Telephone and fax', '7120', 3_720_00], ['7400', 'Travelling', '7200', 5_310_00], ['7403', 'Entertainment', '7210', 2_480_00], ['7600', 'Legal fees', '7300', 3_900_00], ['7601', 'Audit and accountancy fees', '7310', 12_500_00],
     ['8204', 'Insurance', '7320', 9_480_00], ['6201', 'Advertising', '7400', 9_700_00], ['7901', 'Bank charges', '7500', 2_640_00], ['7504', 'Office stationery', '7600', 2_950_00], ['8001', 'Depreciation', '8000', 19_896_00], ['9001', 'Taxation', '9000', 45_990_00],
   ];
   TB.push(['3200', 'Profit and loss account', '3100', -sum(TB, (t) => t[3])]);
@@ -208,15 +210,19 @@ export async function calder(db: Db, today: Day, people: People): Promise<void> 
     const m = showMonth(addMonths(S0, i));
     direct(day(i, 4), 'meridian', 'OPS', [[`Rent for ${m}, Unit 4`, 1, 6_250 * P]]);
     direct(day(i, 5), 'kestrel', 'DES', [[`Design software licences, ${m}`, 40, 24 * P]]);
-    direct(day(i, 8), 'swift', 'OPS', [[`Broadband and phones, ${m}`, 1, 320 * P]]);
+    // Last month's phone bill never came, and nobody has noticed yet.
+    if (i !== 7) direct(day(i, 8), 'swift', 'OPS', [[`Broadband and phones, ${m}`, 1, 320 * P]]);
     direct(day(i, 11), 'pike', 'FIN', [[`Accountancy services, ${m}`, 1, 500 * P]]);
-    direct(day(i, 12), 'volt', 'OPS', [[`Electricity, ${m}`, kwh[i] * 4, 27]]);
+    // Two of the electricity bills turn up after the month has ended, so those months need an accrual.
+    const late = i === 3 || i === 6;
+    direct(late ? day(i + 1, 3) : day(i, 12), 'volt', 'OPS', [[`Electricity, ${m}`, kwh[i] * 4, 27]]);
     // The cleaning price goes up part way through the year, so it stops matching the agreed charge and asks for a person.
     direct(day(i, 24), 'brightway', 'OPS', [[`Office and workshop cleaning, ${m}`, 1, (i < 5 ? 680 : 745) * P]]);
     direct(day(i, 17), 'inkwell', 'OPS', [['Paper, toner and kitchen supplies', 1, [212, 188, 241, 176, 265, 233, 254, 298, 219][i] * P]]);
     if (i % 3 === 0) { direct(day(i, 6), 'fairholm', 'OPS', [[`Business insurance premium, quarter from ${m}`, 1, 2_460 * P, 0]]); direct(day(i, 9), 'stonebridge', 'OPS', [['Lift maintenance, quarterly visit', 1, 450 * P]]); }
   }
   direct(day(1, 16), 'stonebridge', 'OPS', [['Boiler repair, workshop', 1, 640 * P]]);
+  direct(day(1, 19), 'whitlock', 'FIN', [[`Audit of the year ended ${showDate(cut)}`, 1, 6_900 * P]]);
   direct(day(1, 18), 'brightside', 'DES', [['Marketing brochures, 2,000 copies', 2_000, 58]]);
   direct(day(2, 13), 'larder', 'FIN', [['Client dinner, Harbour Hotels', 1, 310 * P]]);
   direct(day(2, 19), 'penrose', 'FIN', [['Legal advice on subcontract terms', 1, 950 * P]]);
@@ -372,7 +378,7 @@ export async function calder(db: Db, today: Day, people: People): Promise<void> 
   const run = (when: Day) => {
     s.on(plus(when, -1), '10:20', async () => {
       let r: { id: string; total: number };
-      try { r = await proposeRun(s.as('priya'), when, current, addDays(when, 3)); } catch (e) { if (e instanceof UserError) return; throw e; }
+      try { r = await proposeRun(s.as('priya'), when, current, addDays(when, 13)); } catch (e) { if (e instanceof UserError) return; throw e; }
       s.on(s.day, '15:45', () => approveRun(s.as(r.total > 100_000 * P ? 'daniel' : 'grace'), r.id));
       s.on(when, '09:10', async () => {
         await releaseRun(s.as('priya'), r.id);
@@ -391,6 +397,14 @@ export async function calder(db: Db, today: Day, people: People): Promise<void> 
   s.on(s.back(1), '09:05', import_);
 
   // Month end. It takes a little less time each month. The last one is left for whoever is looking -----------------
+  const journal = async (date: Day, description: string, from: string, to: string, amount: number) => {
+    const j = await submitJournal(s.as('tom'), { date, description, lines: [{ accountId: acc[from], debit: amount * P, departmentId: from < '3' ? null : dept.FIN }, { accountId: acc[to], credit: amount * P, departmentId: to < '3' ? null : dept.FIN }] });
+    s.on(s.day, '12:20', () => decideJournal(s.as('grace'), j.id, true));
+  };
+  // The next audit is paid for a month at a time, so that it doesn't all land when the bill comes.
+  const audit = (i: number) => journal(addDays(addMonths(S0, i + 1), -1), `Audit fee, one month's share for ${showMonth(addMonths(S0, i))}`, '7310', '2120', 575);
+  s.on(day(1, 23), '10:30', () => journal(s.day, "Release last year's audit accrual, now the bill has arrived", '2120', '7310', 6_500));
+  s.on(s.back(4), '10:15', () => audit(7));
   [12, 11, 10, 9, 8, 8, 7].forEach((d, i) => {
     const when = day(i + 1, d), id = async () => (await periodFor(s.system, addMonths(S0, i))).id;
     s.on(when, '09:00', import_);
@@ -398,6 +412,7 @@ export async function calder(db: Db, today: Day, people: People): Promise<void> 
       const p = await periodFor(s.as('tom'), addMonths(S0, i));
       await runDepreciation(s.as('tom'), p.id);
       for (const a of await suggestAccruals(s.as('tom'), p)) await postAccrual(s.as('tom'), p.id, a.key);
+      await audit(i);
     });
     s.on(when, '16:10', async () => closePeriod(s.as('grace'), await id()));
   });
@@ -423,6 +438,11 @@ export async function calder(db: Db, today: Day, people: People): Promise<void> 
     const [i] = await s.q("select supplier_ref from ap_invoices where org_id = $1 and supplier_id = $2 and status = 'paid' order by invoice_date desc limit 1", [org.id, supplier.copperline]);
     const r = await receive(s.system, { from: SUPPLIERS.copperline.mail, to: org.email!, subject: `Has ${i.supplier_ref} been paid?`, body: `Hi, could you confirm whether invoice ${i.supplier_ref} has been paid?\n\nCopperline Electrical`, attachments: [] });
     if (r.replyId) { const [m] = await s.q('select body from messages where id = $1', [r.replyId]); s.on(s.day, '14:32', () => sendDraft(s.as('priya'), r.replyId!, m.body)); }
+  });
+  // Two questions the directors asked at the last meeting.
+  s.on(s.back(6), '11:20', async () => {
+    await saveScenario(s.as('tom'), { name: 'Council work stops in February', base: 'budget', changes: [{ accountId: acc['4000'], kind: 'amount', value: -28_000 * P, from: 11 }, { accountId: acc['5010'], kind: 'percent', value: -1_500, from: 11 }, { accountId: acc['5000'], kind: 'percent', value: -1_500, from: 11 }] });
+    await saveScenario(s.as('tom'), { name: 'Two carpenters on the payroll', base: 'budget', changes: [{ accountId: acc['6000'], kind: 'amount', value: 5_600 * P, from: 10 }, { accountId: acc['6010'], kind: 'amount', value: 640 * P, from: 10 }, { accountId: acc['6020'], kind: 'amount', value: 170 * P, from: 10 }, { accountId: acc['5010'], kind: 'percent', value: -2_500, from: 10 }] });
   });
   // New bank details are held until a second person has called the supplier.
   s.on(s.back(5), '15:10', async () => { const x = SUPPLIERS.sternhaul; await saveSupplier(s.as('priya'), { name: x.name, email: x.mail, address: x.address, vatNumber: x.vat, termsDays: x.terms, sortCode: '00-00-61', accountNumber: '00093310' }, supplier.sternhaul); });

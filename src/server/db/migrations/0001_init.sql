@@ -426,6 +426,11 @@ create table budgets (
   foreign key (org_id, account_id) references accounts(org_id, id),
   foreign key (org_id, department_id) references departments(org_id, id)
 );
+create table scenarios (
+  id uuid primary key default gen_random_uuid(), org_id uuid not null references organisations(id),
+  fy int not null, name text not null, base text not null check (base in ('budget','trend')), changes jsonb not null default '[]',
+  created_by uuid references users(id), created_at timestamptz not null default nb_now(), unique (org_id, fy, name), unique (org_id, id)
+);
 create table budget_transfers (
   id uuid primary key default gen_random_uuid(), org_id uuid not null references organisations(id),
   number text not null, fy int not null, period_no int not null, amount bigint not null check (amount > 0), reason text not null,
