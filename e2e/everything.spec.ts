@@ -7,11 +7,15 @@ const opens = async (p: Page, path: string) => {
   const r = await p.goto(path); expect.soft(r!.status(), path).toBe(200);
   await expect.soft(p.locator('h1').first(), path).toBeVisible(); expect.soft(new URL(p.url()).pathname, path).not.toMatch(/not-allowed|login/);
 };
-/** How far anything reaches past the edge of the paper it would be printed on. Wide reports print sideways. */
+/**
+ * How far anything reaches past the edge of the paper it would be printed on. Wide reports print sideways.
+ * Computers draw the same letters slightly wider or narrower, so this allows for text 2% of its size further apart.
+ */
 async function pastTheEdge(p: Page): Promise<number> {
   await p.emulateMedia({ media: 'print' }); await p.setViewportSize(await p.locator('.report.many').count() ? { width: 1039, height: 710 } : { width: 688, height: 1016 });
+  const wider = await p.addStyleTag({ content: '* { letter-spacing: .02em !important; }' });
   const over = await p.locator('main').evaluate((m) => Math.max(0, ...[...m.querySelectorAll('*')].filter((e) => e.checkVisibility() && e.getBoundingClientRect().width > 1).map((e) => Math.round(e.getBoundingClientRect().right - document.documentElement.clientWidth))));
-  await p.emulateMedia({ media: null }); await p.setViewportSize({ width: 1280, height: 720 }); return over;
+  await wider.evaluate((e) => (e as Element).remove()); await p.emulateMedia({ media: null }); await p.setViewportSize({ width: 1280, height: 720 }); return over;
 }
 const paths = (p: Page, within: string) => p.locator(`${within} a[href^="/"]`).evaluateAll((as) => [...new Set(as.map((a) => a.getAttribute('href')!))].filter((h) => !h.startsWith('/api/')));
 
@@ -43,5 +47,13 @@ test('the management accounts and an invoice print whole, without buttons', asyn
   for (const path of ['/pack', bill!, '/budgets', '/banking/forecast', '/tax/corporation']) {
     await p.goto(path); await p.waitForLoadState('networkidle'); expect.soft(await pastTheEdge(p), `${path} fits on paper`).toBeLessThanOrEqual(1);
     await p.emulateMedia({ media: 'print' }); for (const b of await p.locator('main :is(button, input, select, textarea, .btn)').all()) await expect.soft(b, path).toBeHidden(); await p.emulateMedia({ media: null });
+  }
+  const trust = await as(browser, 'Naomi Field'); await trust.goto('/budgets'); await trust.waitForLoadState('networkidle'); expect.soft(await pastTheEdge(trust), 'the trust\'s budgets fit on paper').toBeLessThanOrEqual(1);
+});
+
+test('a page that isn\'t there says so, inside the books and outside them', async ({ browser }) => {
+  const p = await as(browser, 'Grace Okafor');
+  for (const path of ['/payables/00000000-0000-4000-8000-000000000000', '/reports/nothing-like-this', '/nothing-like-this']) {
+    await p.goto(path); await expect.soft(p.getByRole('heading', { name: 'That page or record isn\'t here' }), path).toBeVisible(); await expect.soft(p.getByRole('main'), `${path} has one main part`).toHaveCount(1);
   }
 });
