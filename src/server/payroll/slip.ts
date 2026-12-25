@@ -1,0 +1,69 @@
+import type { Plan, TaxYear } from './years';
+import { FREQUENCIES, Frequency, taxPeriod } from './calendar';
+import { TaxOut, readCode, taxFor } from './paye';
+import { Letter, Limits, Nic, limits, nicOn, partYear } from './ni';
+import { Contribution, Order, Scheme, Taken, loans, orders, pension } from './deductions';
+import type { Day } from '@/lib/dates';
+import { bp, sum } from '@/lib/money';
+
+/** What each kind of line on a payslip counts towards. Everything on a payslip is worked out from its lines. */
+const PAY = { tax: true, ni: true, cash: true, basic: false, attach: true };
+const FAMILY = { ...PAY, basic: true, attach: false };
+export const LINES = {
+  salary: { name: 'Salary', ...PAY, basic: true }, hours: { name: 'Hours worked', ...PAY, basic: true }, overtime: { name: 'Overtime', ...PAY }, bonus: { name: 'Bonus', ...PAY }, commission: { name: 'Commission', ...PAY },
+  holiday: { name: 'Holiday pay', ...PAY, basic: true }, notice: { name: 'Pay in place of notice', ...PAY }, other: { name: 'Other pay', ...PAY }, away: { name: 'Time off', ...PAY, basic: true },
+  ssp: { name: 'Statutory sick pay', ...PAY, basic: true }, smp: { name: 'Statutory maternity pay', ...FAMILY }, sap: { name: 'Statutory adoption pay', ...FAMILY }, spp: { name: 'Statutory paternity pay', ...FAMILY }, shpp: { name: 'Statutory shared parental pay', ...FAMILY },
+  spbp: { name: 'Statutory parental bereavement pay', ...FAMILY }, sncp: { name: 'Statutory neonatal care pay', ...FAMILY },
+  sacrifice: { name: 'Given up from salary', ...PAY }, benefit: { name: 'Taxed benefit', ...PAY, ni: false, cash: false, attach: false },
+  expenses: { name: 'Expenses repaid', tax: false, ni: false, cash: true, basic: false, attach: false }, leaving: { name: 'Compensation for losing their job', tax: false, ni: false, cash: true, basic: false, attach: false },
+  deduct: { name: 'Deduction', tax: false, ni: false, cash: true, basic: false, attach: false },
+} as const;
+export type LineKind = keyof typeof LINES;
+export const STATUTORY = ['smp', 'sap', 'spp', 'shpp', 'spbp', 'sncp'] as const;
+export interface Line { kind: LineKind; name: string; amount: number; quantity?: number | null; rate?: number | null; itemId?: string | null; accountId?: string | null }
+/** Compensation up to this much, across every payment for the same job, is free of tax. */
+export const LEAVING_FREE = 3_000_000;
+
+export interface NiToDate extends Nic { letter: Letter; earned: number }
+export interface SoFar { taxable: number; tax: number; ni: NiToDate[]; leaving: number }
+export interface SlipIn {
+  y: TaxYear; pays: Day; frequency: Frequency; /** Pay periods this covers, normally one. */ covers: number; code: string; week1: boolean; letter: Letter;
+  /** A director's National Insurance is worked out over the year, or over the weeks left when they were appointed. */ director?: { weeks: number; way: 'yearly' | 'usual'; last: boolean } | null;
+  /** A one-off payment after somebody has left counts as a week's earnings for National Insurance, however they used to be paid. */ after?: boolean;
+  plan: Plan | null; postgrad: boolean; scheme: Scheme | null; usual?: number; /** Whether pension contributions come off before court orders are worked out. */ occupational?: boolean;
+  lines: Line[]; orders: Order[]; before: SoFar;
+}
+export interface Slip {
+  /** Pay before deductions. */ gross: number; taxable: number; niable: number; basic: number; tax: TaxOut; letter: Letter; limits: Limits; ni: Nic; class1a: number;
+  student: number; postgrad: number; pension: Contribution | null; taken: Taken[]; deducted: number; net: number; attachable: number;
+}
+
+/** Works out one payslip. The same function gives the figures people are paid, the workings they can open, and what HMRC is told. */
+export function work(i: SlipIn): Slip {
+  const code = readCode(i.code), total = (k: 'tax' | 'ni' | 'cash' | 'basic' | 'attach') => sum(i.lines, (l) => (LINES[l.kind][k] ? l.amount : 0));
+  if (!code) throw new RangeError(`${i.code} isn't a tax code`);
+  const scheme = i.scheme, given = sum(i.lines, (l) => (l.kind === 'sacrifice' ? l.amount : 0)), contribution = scheme ? pension(i.y, scheme, i.frequency, i.covers, { all: total('ni') - given, basic: total('basic') }, i.usual) : null;
+  const upFront = scheme?.relief === 'sacrifice' ? contribution!.employee : 0, beforeTax = scheme?.relief === 'net' ? contribution!.employee : 0;
+  const leaving = sum(i.lines, (l) => (l.kind === 'leaving' ? l.amount : 0)), over = (n: number) => Math.max(0, n - LEAVING_FREE), taxedLeaving = over(i.before.leaving + leaving) - over(i.before.leaving);
+  const benefit = sum(i.lines, (l) => (l.kind === 'benefit' ? l.amount : 0)), taxable = total('tax') + taxedLeaving - upFront - beforeTax, niable = total('ni') - upFront;
+
+  const p = taxPeriod(i.pays, i.frequency), one = i.frequency === 'month' ? 1 : FREQUENCIES[i.frequency].weeks;
+  const tax = taxFor(i.y, { code, week1: i.week1, pay: taxable, benefit, number: p.number, of: p.of, extra: p.extra, covers: one * i.covers, payBefore: i.before.taxable, taxBefore: i.before.tax });
+
+  const yearly = i.director && (i.director.way === 'yearly' || i.director.last), l = yearly ? partYear(i.y, i.director!.weeks) : i.after ? limits(i.y, 1, 52) : limits(i.y, one * i.covers, p.of);
+  let ni = nicOn(i.y, i.letter, niable, l);
+  if (yearly) {
+    // Earnings under an earlier letter use up the lower bands first. What has been paid already comes off.
+    const mine = i.before.ni.find((x) => x.letter === i.letter), others = sum(i.before.ni.filter((x) => x.letter !== i.letter), (x) => x.earned), all = nicOn(i.y, i.letter, others + (mine?.earned ?? 0) + niable, l), first = nicOn(i.y, i.letter, others, l);
+    const now = (k: keyof Nic) => all[k] - first[k] - (mine?.[k] ?? 0) || 0;
+    ni = { employee: now('employee'), employer: now('employer'), atLel: now('atLel'), toPt: now('toPt'), toUel: now('toUel') };
+  }
+  const loan = i.after ? { student: 0, postgrad: 0 } : loans(i.y, i.plan, i.postgrad, niable, i.frequency, i.covers);
+  const attachable = total('attach') - upFront - tax.tax - ni.employee - (i.occupational && scheme?.relief !== 'sacrifice' ? contribution?.employee ?? 0 : 0);
+  const held = orders(i.orders, attachable, loan, i.frequency, i.covers), deducted = -sum(i.lines, (x) => (x.kind === 'deduct' ? x.amount : 0)), gross = total('cash') + deducted - upFront;
+  const net = gross - tax.tax - ni.employee - held.student - held.postgrad - (contribution?.employee ?? 0) + upFront - sum(held.taken, (t) => t.amount + t.fee) - deducted;
+  return {
+    gross, taxable, niable, basic: total('basic'), tax, letter: i.letter, limits: l, ni, class1a: bp(taxedLeaving, i.y.ni.employer), student: held.student, postgrad: held.postgrad,
+    pension: contribution && (upFront ? { ...contribution, employer: contribution.employer + upFront, employee: 0 } : contribution), taken: held.taken, deducted, net, attachable,
+  };
+}
