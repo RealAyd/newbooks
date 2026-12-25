@@ -14,6 +14,7 @@ import { Check, closeChecksFor } from '@/server/domain/close';
 import { contracts, looksAfter, noticeBy } from '@/server/domain/contracts';
 import type { Period } from '@/server/domain/ledger';
 import { decisions, Pack } from '@/server/reports/pack';
+import { SHORT } from '@/server/domain/quotes';
 import { nextVatPeriod, vatReturn } from '@/server/domain/tax';
 import { Day, addDays, daysBetween, showDate, showDay } from '@/lib/dates';
 import { acc, money, sum } from '@/lib/money';
@@ -95,8 +96,8 @@ export async function MyContracts({ c }: { c: Ctx }) {
   return rows.length ? <Sect title="Contracts you look after"><Table caption="Contracts you look after" rows={rows.map((k) => ({ ...k, by: noticeBy(k) }))} href={(k) => `/contracts/${k.id}`} cols={[{ key: 'title', label: 'What' }, { key: 'supplier', label: 'With' }, { key: 'annual_value', label: 'A year', kind: 'money' }, { key: 'by', label: 'Notice by', kind: 'date' }, { key: 'decision', label: 'Decision', cell: (k) => <Status of="contract" is={k.decision} /> }]} /></Sect> : null;
 }
 export async function MyRequests({ c }: { c: Ctx }) {
-  const rows = await c.db.q("select r.id, r.number, r.title, r.date, r.status, s.name as supplier, (select o.status from purchase_orders o where o.requisition_id = r.id limit 1) as order_status, (select sum(round(l.qty * l.unit_price)) from requisition_lines l where l.requisition_id = r.id) as amount from requisitions r join suppliers s on s.id = r.supplier_id where r.org_id = $1 and (r.requester_id = $2 or r.receiver_id = $2) order by r.date desc, r.number desc limit 8", [c.org.id, c.userId]);
-  return <Sect title="Your requests" aside={<Link href="/purchasing/requisitions">All requests</Link>}><Table caption="Your requests" rows={rows} href={(r) => `/purchasing/requisitions/${r.id}`} empty="You haven't asked for anything yet." cols={[{ key: 'title', label: 'What' }, { key: 'supplier', label: 'From' }, { key: 'date', label: 'Asked', kind: 'date' }, { key: 'amount', label: 'Before VAT', kind: 'money' }, { key: 'status', label: 'Where it is', cell: (r) => (r.order_status ? <Status of="po" is={r.order_status} /> : <Status of="requisition" is={r.status} />) }]} /></Sect>;
+  const rows = await c.db.q(`select r.id, r.number, r.title, r.date, r.status, ${SHORT} as short, s.name as supplier, (select o.status from purchase_orders o where o.requisition_id = r.id limit 1) as order_status, (select sum(round(l.qty * l.unit_price)) from requisition_lines l where l.requisition_id = r.id) as amount from requisitions r join suppliers s on s.id = r.supplier_id where r.org_id = $1 and (r.requester_id = $2 or r.receiver_id = $2) order by r.date desc, r.number desc limit 8`, [c.org.id, c.userId]);
+  return <Sect title="Your requests" aside={<Link href="/purchasing/requisitions">All requests</Link>}><Table caption="Your requests" rows={rows} href={(r) => `/purchasing/requisitions/${r.id}`} empty="You haven't asked for anything yet." cols={[{ key: 'title', label: 'What' }, { key: 'supplier', label: 'From' }, { key: 'date', label: 'Asked', kind: 'date' }, { key: 'amount', label: 'Before VAT', kind: 'money' }, { key: 'status', label: 'Where it is', cell: (r) => (r.order_status ? <Status of="po" is={r.order_status} /> : <Status of="requisition" is={r.short ? 'quotes' : r.status} />) }]} /></Sect>;
 }
 
 export interface Client { id: string; name: string; month: string | null; left: number; vatDue: Day | null; vat: number; tasks: number; asks: number; role: string }

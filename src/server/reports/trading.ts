@@ -4,9 +4,11 @@ import { grniSchedule } from '../domain/close';
 import { kindOf, plain } from '../domain/coding';
 import { BUCKETS, age, openPurchases, openSales } from '../domain/receivables';
 import { cashForecast, reconcile, bankAccounts } from '../domain/banking';
+import { SHORT, quotesOf } from '../domain/quotes';
 import { Report, Row, col, make } from './types';
 import { daysBetween, showDate, showDay } from '@/lib/dates';
 import { lineTotal, money, sum } from '@/lib/money';
+import { full } from '@/lib/words';
 
 /** An item bought more than once, with its first and latest price. Prices come from orders and from bills without one. */
 export interface PriceChange { supplier_id: string; supplier: string; item: string; first: number; latest: number; since: string; on: string; change: number; qty: number; extra: number; href: string }
@@ -40,8 +42,21 @@ const aged = (xs: ReturnType<typeof age>, base: string) => make(xs.map((x) => ({
 
 export const TRADING: Report[] = [
   { id: 'requests-waiting', area: 'Purchasing', title: 'Requests waiting for a decision', what: 'Who each purchase request is with, and for how long', needs: [], allow: 'purchasing.view', module: 'purchasing', async run(ctx) {
-    const rows = await ctx.db.q<any>("select r.id, r.number, r.title, r.date, u.name as requester, d.name as department, r.over_budget, (select sum(nb_cost(l.qty, l.unit_price, l.cost_vat_rate)) from requisition_lines l where l.requisition_id = r.id) as value, coalesce(w.name, replace(a.approver_role, '_', ' ')) as waiting from requisitions r join users u on u.id = r.requester_id join departments d on d.id = r.department_id left join lateral (select * from approvals x where x.entity_id = r.id and x.status = 'waiting' order by step limit 1) a on true left join users w on w.id = a.approver_id where r.org_id = $1 and r.status = 'submitted' order by r.date", [ctx.org.id]);
+    const rows = await ctx.db.q<any>(`select r.id, r.number, r.title, r.date, u.name as requester, d.name as department, r.over_budget, (select sum(nb_cost(l.qty, l.unit_price, l.cost_vat_rate)) from requisition_lines l where l.requisition_id = r.id) as value, case when ${SHORT} then 'more quotes (' || u.name || ')' else coalesce(w.name, replace(a.approver_role, '_', ' ')) end as waiting from requisitions r join users u on u.id = r.requester_id join departments d on d.id = r.department_id left join lateral (select * from approvals x where x.entity_id = r.id and x.status = 'waiting' order by step limit 1) a on true left join users w on w.id = a.approver_id where r.org_id = $1 and r.status = 'submitted' order by r.date`, [ctx.org.id]);
     return make(rows.map((r) => ({ ...r, days: daysBetween(r.date, ctx.today), over: r.over_budget ? 'Over budget' : null })), [col('number', 'Request'), col('title', 'What for'), col('department', 'Department'), col('requester', 'Raised by'), col('value', 'Value', 'money'), col('over', 'Budget'), col('waiting', 'Waiting for'), col('days', 'Days', 'count')], { href: (r) => `/purchasing/requisitions/${r.id}`, total: ['value'] });
+  } },
+  { id: 'quotes', area: 'Purchasing', title: 'Quotes compared', what: 'What each supplier asked for, and why the cheapest was not chosen', needs: ['range'], allow: 'purchasing.view', module: 'purchasing', async run(ctx, p) {
+    const rs = await ctx.db.q<any>("select r.id, r.number, r.title, r.date, (select array_agg(u.name || ': ' || a.comment order by a.step) from approvals a join users u on u.id = a.decided_by where a.org_id = r.org_id and a.entity_type = 'requisition' and a.entity_id = r.id and a.status = 'approved' and a.comment is not null) as said from requisitions r where r.org_id = $1 and r.date between $2 and $3 and r.status in ('submitted','approved','ordered') and (r.quotes_needed > 0 or exists (select 1 from quotes q where q.requisition_id = r.id and q.net is not null)) order by r.date desc, r.number desc", [ctx.org.id, p.from, p.to]);
+    const all = await quotesOf(ctx, rs.map((r) => r.id));
+    const rows = rs.map((r) => {
+      const q = all.get(r.id)!, [mine] = q.rows, other = q.rows.slice(1).find((x) => x.price !== null), waiting = q.short > 0 && !q.reason;
+      return { ...r, supplier: mine!.company, price: mine!.price, has: q.has, needed: q.needed || null, other: other?.company ?? null, asked: other?.price ?? null, saving: q.saving || null, waiting, fewer: !!q.reason, why: [waiting && 'Still waiting for quotes.', q.reason && `${q.by}: ${full(q.reason)}`, ...(q.cheaper ? (r.said ?? []).map(full) : [])].filter(Boolean).join(' ') || null };
+    });
+    const n = (f: (r: any) => unknown) => rows.filter(f).length, compared = n((r) => r.other), dear = n((r) => r.saving), fewer = n((r) => r.fewer), waiting = n((r) => r.waiting), less = `which would cost ${money(sum(rows, (r) => r.saving ?? 0))} less`;
+    const headline = [compared === 1 ? `The one request with other prices ${dear ? `isn't for the lowest, ${less}` : 'is for the lowest'}` : compared ? (dear === compared ? `None of the ${compared} requests with other prices is for the lowest, ${less}` : dear ? `${dear} of the ${compared} requests with other prices ${dear === 1 ? 'isn\'t' : 'aren\'t'} for the lowest, ${less}` : `All ${compared} requests with other prices are for the lowest`) : rows.length ? 'No request has another price to compare' : 'No quotes were compared',
+      [fewer && `${fewer} went ahead with fewer quotes than needed`, waiting && `${waiting} ${waiting === 1 ? 'is' : 'are'} still waiting for quotes`].filter(Boolean).join(', and ')].filter(Boolean).join('. ');
+    return make(rows,
+      [col('number', 'Request'), col('title', 'What for'), col('supplier', 'Chosen'), col('price', 'Price', 'money'), col('has', 'Quotes', 'count'), col('needed', 'Needed', 'count'), col('other', 'Lowest of the others'), col('asked', 'Their price', 'money'), col('saving', 'Cheaper by', 'money'), col('why', 'What was said')], { href: (r) => `/purchasing/requisitions/${r.id}`, total: ['price', 'saving'], headline });
   } },
   { id: 'open-orders', area: 'Purchasing', title: 'Orders still to be delivered', what: 'What has been ordered and not received, which is money already promised', needs: ['department'], allow: 'purchasing.view', module: 'purchasing', async run(ctx, p) {
     const rows = await ctx.db.q<any>("select o.id, o.number, o.date, o.title, o.needed_by, s.name as supplier, d.name as department, sum(nb_cost(l.qty, l.unit_price, l.cost_vat_rate)) as ordered, sum(nb_cost(l.received, l.unit_price, l.cost_vat_rate)) as received from purchase_orders o join po_line_position l on l.po_id = o.id join suppliers s on s.id = o.supplier_id join departments d on d.id = o.department_id where o.org_id = $1 and o.status in ('open','part_received') and ($2::uuid is null or o.department_id = $2) group by o.id, s.name, d.name order by o.needed_by nulls last", [ctx.org.id, p.department ?? null]);

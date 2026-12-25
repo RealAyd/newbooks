@@ -15,7 +15,7 @@ export const AREAS = [...new Set(REPORTS.map((r) => r.area))];
 export const available = (ctx: Ctx): Report[] => REPORTS.filter((r) => allowed(ctx, 'reports.view') && allowed(ctx, r.allow) && (!r.module || hasModule(ctx.org, r.module)) && (!r.sector || r.sector.includes(ctx.org.sector)));
 
 /** Reports that look back over behaviour need a longer run than one month to say anything. */
-export const LONG = ['price-changes', 'payment-performance', 'possible-duplicates', 'bank-detail-changes', 'customer-payment-days', 'work-removed', 'spend-by-supplier', 'spend-without-order', 'sales-by-customer', 'supplier-account', 'customer-account', 'budget-transfers', 'asset-movements', 'paid-in-advance', 'fund-statement', 'cash-movement', 'approvals'];
+export const LONG = ['price-changes', 'payment-performance', 'possible-duplicates', 'bank-detail-changes', 'customer-payment-days', 'work-removed', 'spend-by-supplier', 'spend-without-order', 'quotes', 'sales-by-customer', 'supplier-account', 'customer-account', 'budget-transfers', 'asset-movements', 'paid-in-advance', 'fund-statement', 'cash-movement', 'approvals'];
 /** Fills in what wasn't chosen. Reports start with the latest finished month, because part of a month compares badly with a whole one. */
 export function params(ctx: Ctx, r: Report, q: Record<string, string | undefined>): Params {
   const m = lastMonth(ctx), pick = (k: string) => (q[k] && /^[0-9a-f-]{36}$/.test(q[k]!) ? q[k]! : null), day = (k: string, d: string) => (q[k] && isDay(q[k]!) ? q[k]! : d);

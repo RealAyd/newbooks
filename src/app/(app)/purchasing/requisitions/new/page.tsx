@@ -1,17 +1,23 @@
 import { RequestForm } from '@/components/request-form';
-import { Page } from '@/components/ui';
+import { Note, Page } from '@/components/ui';
 import { hasModule } from '@/server/context';
 import { accountsFor, departmentList, fundList, people, supplierList } from '@/server/choices';
 import { mayOpen } from '@/server/domain/purchasing';
+import { quoteRule, quotesFor } from '@/server/domain/quotes';
 import { reclaims } from '@/server/domain/tax-codes';
 import { Query, isId, query, screen } from '@/server/session';
+import { money } from '@/lib/money';
 
 export default async function NewRequest({ searchParams }: { searchParams: Query }) {
   const c = await screen('req.create', 'purchasing'), q = await query(searchParams), again = isId(q.again) && await mayOpen(c, 'requisition', q.again) ? q.again : null;
   const [departments, suppliers, colleagues, accounts, funds] = await Promise.all([departmentList(c), supplierList(c), people(c), accountsFor(c, 'buying'), fundList(c)]);
-  const [old] = again ? await c.db.q('select title, supplier_id from requisitions where org_id = $1 and id = $2', [c.org.id, again]) : [], lines = again ? await c.db.q('select * from requisition_lines where org_id = $1 and requisition_id = $2 order by line_no', [c.org.id, again]) : [];
-  return <Page title="Ask for something" back={{ href: '/purchasing/requisitions', label: 'Requests' }} lead="Say what you need. NewBooks suggests the account, checks the budget and sends it to the right person.">
-    {suppliers.length ? <RequestForm departments={departments} suppliers={suppliers} people={colleagues} accounts={accounts} funds={funds} department={c.departmentId ?? (departments.length === 1 ? departments[0].id : '')} me={c.userId!} budgets={hasModule(c.org, 'budgeting')} kept={!reclaims(c.org, c.today)}
-      start={old && { title: old.title, supplier: old.supplier_id, lines: lines.map((l) => ({ description: l.description, qty: String(l.qty), unitPrice: (l.unit_price / 100).toFixed(2), taxCode: l.tax_code, accountId: l.account_id, fundId: l.fund_id ?? '' })) }} /> : <p className="empty">There are no suppliers to buy from yet. Finance can add them under Suppliers.</p>}
+  const [old] = again ? await c.db.q('select number, title, status, justification, needed_by, supplier_id, department_id, receiver_id, requester_id from requisitions where org_id = $1 and id = $2', [c.org.id, again]) : [], lines = again ? await c.db.q('select * from requisition_lines where org_id = $1 and requisition_id = $2 order by line_no', [c.org.id, again]) : [];
+  // Buying from one of the others means asking again, so whoever approves it sees who it is really for. A price for several lines is theirs to share out.
+  const mine = old?.requester_id === c.userId, quote = mine && isId(q.quote) ? (await quotesFor(c, again!)).rows.find((x) => x.id === q.quote && x.price !== null && x.supplierId && !x.chosen) : undefined, [row] = quote ? await c.db.q('select net from quotes where org_id = $1 and id = $2', [c.org.id, quote.id]) : [];
+  const each = row && lines.length === 1 && Number.isInteger(row.net / lines[0].qty) ? row.net / lines[0].qty : null, price = (p: number) => (p / 100).toFixed(2);
+  return <Page title={quote ? `Buy from ${quote.company}` : 'Ask for something'} back={{ href: '/purchasing/requisitions', label: 'Requests' }} lead="Say what you need. NewBooks suggests the account, checks the budget and sends it to the right person.">
+    {mine && ['submitted', 'rejected', 'cancelled'].includes(old.status) && <Note>{`This replaces ${old.number}${old.status === 'submitted' ? ', which is withdrawn when you send this' : ''}. Any quotes for it come too.${quote && each === null ? ` ${quote.company} asked for ${money(row.net)} before VAT, so enter their price on the lines.` : ''}`}</Note>}
+    {suppliers.length ? <RequestForm departments={departments} suppliers={suppliers} people={colleagues} accounts={accounts} funds={funds} department={old?.department_id ?? c.departmentId ?? (departments.length === 1 ? departments[0].id : '')} me={c.userId!} budgets={hasModule(c.org, 'budgeting')} kept={!reclaims(c.org, c.today)} rule={quoteRule(c.org)}
+      start={old && { title: old.title, supplier: quote?.supplierId ?? old.supplier_id, justification: old.justification, needed: old.needed_by, receiver: old.receiver_id, replaces: mine ? again! : undefined, quotes: mine ? (await quotesFor(c, again!)).has : 1, lines: lines.map((l) => ({ description: l.description, qty: String(l.qty), unitPrice: quote ? (each === null ? '' : price(each)) : price(l.unit_price), taxCode: l.tax_code, accountId: l.account_id, fundId: l.fund_id ?? '' })) }} /> : <p className="empty">There are no suppliers to buy from yet. Finance can add them under Suppliers.</p>}
   </Page>;
 }

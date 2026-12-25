@@ -13,7 +13,7 @@ export const Mark = ({ tone }: { tone: Tone }) => <svg className={`mark ${tone}`
 
 type Known = Record<string, [string, Tone]>;
 const SAYS: Record<string, Known> = {
-  requisition: { draft: ['Draft', 'quiet'], submitted: ['Waiting for approval', 'wait'], approved: ['Approved', 'good'], rejected: ['Declined', 'bad'], ordered: ['Ordered', 'good'], cancelled: ['Cancelled', 'quiet'] },
+  requisition: { draft: ['Draft', 'quiet'], submitted: ['Waiting for approval', 'wait'], quotes: ['Waiting for quotes', 'hold'], approved: ['Approved', 'good'], rejected: ['Declined', 'bad'], ordered: ['Ordered', 'good'], cancelled: ['Cancelled', 'quiet'] },
   po: { open: ['Waiting for delivery', 'wait'], part_received: ['Partly delivered', 'hold'], received: ['Delivered', 'good'], closed: ['Closed', 'quiet'], cancelled: ['Cancelled', 'quiet'] },
   ap_invoice: { captured: ['Being checked', 'wait'], on_hold: ['On hold', 'hold'], approval: ['Waiting for approval', 'wait'], posted: ['Approved', 'good'], paid: ['Paid', 'good'], rejected: ['Rejected', 'bad'] },
   run: { proposed: ['Waiting for approval', 'wait'], approved: ['Approved, not paid yet', 'wait'], released: ['Paid', 'good'], cancelled: ['Cancelled', 'quiet'] },

@@ -2,8 +2,10 @@ import { Ctx, UserError } from '../context';
 import { maybe, one } from '../core';
 import { docsFor, Doc } from './documents';
 import { explain } from './payables';
+import { Quotes, quotesFor } from './quotes';
 import { Day, showDate } from '@/lib/dates';
 import { lineTotal, money, qtyText, sum } from '@/lib/money';
+import { full } from '@/lib/words';
 
 export type Stage = 'requisition' | 'order' | 'receipt' | 'invoice' | 'credit' | 'payment' | 'bank' | 'sale' | 'journal';
 export interface Slip {
@@ -41,6 +43,15 @@ export async function trail(ctx: Ctx, type: string, id: string): Promise<Trail> 
   return purchaseTrail(ctx, req, po, inv);
 }
 
+/** The prices that were set side by side, and what was said when they were too few or the cheapest wasn't taken. */
+function compared(q: Quotes, approvals: { status: string; name: string | null; comment: string | null }[]): Evidence {
+  const said = approvals.filter((a) => a.status === 'approved' && a.comment).map((a) => `${a.name}: ${full(a.comment!)}`);
+  return { what: q.needed ? `At least ${q.needed} quotes compared` : 'Quotes compared', ok: !q.short, detail: [
+    `${q.rows.filter((x) => x.price !== null).map((x) => `${x.company} ${money(x.price!)}`).join(', ')}, ${q.withVat ? 'with VAT' : 'before VAT'}.`,
+    q.reason ? `${q.by}: ${full(q.reason)}` : '', q.cheaper ? [`${q.cheaper.company} was ${money(q.saving)} cheaper.`, ...said].join(' ') : '',
+  ].filter(Boolean).join(' ') };
+}
+
 async function purchaseTrail(ctx: Ctx, reqId: string | null, poId: string | null, invId: string | null): Promise<Trail> {
   const o = ctx.org.id;
   const slips: Slip[] = [], related: { type: string; id: string }[] = [], evidence: Evidence[] = [];
@@ -54,10 +65,11 @@ async function purchaseTrail(ctx: Ctx, reqId: string | null, poId: string | null
     const r = await one(ctx, 'select r.*, u.name as requester, s.name as supplier, d.name as department from requisitions r join users u on u.id = r.requester_id join suppliers s on s.id = r.supplier_id join departments d on d.id = r.department_id where r.org_id = $1 and r.id = $2', [o, reqId]);
     party ||= r.supplier;
     const ls = await ctx.db.q('select * from requisition_lines where requisition_id = $1 order by line_no', [reqId]);
-    const ap = await ctx.db.q("select a.*, u.name from approvals a left join users u on u.id = a.decided_by where a.org_id = $1 and a.entity_type = 'requisition' and a.entity_id = $2 order by step", [o, reqId]);
+    const ap = await ctx.db.q("select a.*, u.name from approvals a left join users u on u.id = a.decided_by where a.org_id = $1 and a.entity_type = 'requisition' and a.entity_id = $2 order by step", [o, reqId]), q = await quotesFor(ctx, reqId), short = r.status === 'submitted' && q.short && !q.reason;
     related.push({ type: 'requisition', id: reqId });
     slips.push({ stage: 'requisition', state: r.status === 'rejected' || r.status === 'cancelled' ? 'held' : r.status === 'submitted' ? 'waiting' : 'done', title: 'Requisition', number: r.number, date: r.date, amount: sum(ls, (l: any) => lineTotal(l.qty, l.unit_price)), who: r.requester, href: `/purchasing/requisitions/${reqId}`, entity: { type: 'requisition', id: reqId }, docs: await docsFor(ctx, 'requisition', reqId), journal: null,
-      lines: [...ls.map((l: any) => `${qtyText(l.qty)} x ${l.description}`), ...ap.map((a) => (a.status === 'approved' ? `Approved by ${a.name}` : a.status === 'rejected' ? `Turned down by ${a.name}` : `${a.status === 'skipped' ? 'Not needed' : 'Waiting'}: ${a.reason}`))] });
+      lines: [...ls.map((l: any) => `${qtyText(l.qty)} x ${l.description}`), ...(short ? [`Waiting for ${q.short === 1 ? 'one more quote' : `${q.short} more quotes`}`] : q.has > 1 ? [`${q.has} quotes compared`] : []), ...(short ? [] : ap).map((a) => (a.status === 'approved' ? `Approved by ${a.name}` : a.status === 'rejected' ? `Turned down by ${a.name}` : `${a.status === 'skipped' ? 'Not needed' : 'Waiting'}: ${a.reason}`))] });
+    if (q.needed || q.has > 1) evidence.push(compared(q, ap));
     const asked = ap.filter((a) => a.status !== 'skipped');
     evidence.push({ what: 'Request approved by someone other than the requester', ok: asked.length > 0 && asked.every((a) => a.status === 'approved' && a.decided_by !== r.requester_id), detail: ap.filter((a) => a.name).map((a) => `${a.name}, ${showDate(a.decided_at?.slice(0, 10))}`).join('; ') || 'Not approved yet' });
   }

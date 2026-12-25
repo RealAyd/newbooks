@@ -1,10 +1,11 @@
 import type { Db } from '../db/client';
 import { UserError } from '../context';
-import { createOrganisation, departments, saveBank, saveDepartment, systemCtx } from '../org';
+import { createOrganisation, departments, saveBank, saveDepartment, saveSettings, systemCtx } from '../org';
 import { addFile, attachEvidence, commitMigration, createProject, FileKind, rehearse, saveMapping } from '../domain/migration';
 import { decideJournal, periodFor, submitJournal } from '../domain/ledger';
 import { decideBudget, decideTransfer, requestTransfer, setBudget, submitBudget } from '../domain/budgets';
 import { createRequisition, decideRequisition, recordReceipt } from '../domain/purchasing';
+import { addQuote, askForQuotes, goWithout } from '../domain/quotes';
 import { approveRun, decideInvoice, proposeRun, recodeInvoice, releaseRun, saveSupplier, verifyBank } from '../domain/payables';
 import { createSale, setSaleDispute } from '../domain/receivables';
 import { codeLine, importStatement, receiveLine, StatementLine } from '../domain/banking';
@@ -16,7 +17,7 @@ import { saveScenario } from '../domain/scenarios';
 import { closePeriod, postAccrual, suggestAccruals } from '../domain/close';
 import { finaliseVat, nextVatPeriod } from '../domain/tax';
 import { answerRequest, closeRequest, createRequest } from '../domain/auditing';
-import { Bill, BillLine as L, People, Sup, csv, nextRef, plus, pounds, Story, sup, supplierBill } from './story';
+import { Bill, BillLine as L, People, Sup, csv, nextRef, plus, pounds, Story, sup, supplierBill, supplierQuote } from './story';
 import { paper } from '@/lib/pdf';
 import { addDays, addMonths, Day, daysBetween, showDate, showMonth, startOfMonth } from '@/lib/dates';
 import { bp, lineTotal, money, spread, sum } from '@/lib/money';
@@ -47,6 +48,8 @@ const SUPPLIERS = {
   whitlock: sup('Whitlock Audit LLP', '11 Exchange Row, Eastmere EM1 4WA', 'whitlockaudit', 'GB 900 0021 21', 30, 'WA-', 860, [0.88, 0.90, 0.93]),
 };
 type S = keyof typeof SUPPLIERS;
+/** Gave a price, and has never been paid for anything. */
+const ORBIT = sup('Orbit Displays', '2 Viaduct Arches, Eastmere EM6 4AD', 'orbitdisplays', 'GB 900 0022 22', 30, 'OD', 1, [0.90, 0.86, 0.94]);
 const CUSTOMERS = {
   harbour: { name: 'Harbour Hotels Ltd', address: '1 Harbour Parade\nEastmere EM3 4HH', terms: 30, lag: 3, bank: 'HARBOUR HOTELS' },
   council: { name: 'Eastmere Council', address: 'Civic Centre\nEastmere EM1 1EC', terms: 30, lag: 18, bank: 'EASTMERE COUNCIL BACS' },
@@ -248,6 +251,7 @@ export async function calder(db: Db, today: Day, people: People): Promise<void> 
   interface Order { by: string; to?: string; dept: string; from: S; title: string; why?: string; items: Item[]; parts?: number[][]; wait?: number; priced?: number; after?: (invoice: string) => void }
   const buy = (when: Day, o: Order) => s.on(when, '09:20', async () => {
     const r = await createRequisition(s.as(o.by), { title: o.title, justification: o.why, neededBy: plus(when, (o.wait ?? 4) + 3), departmentId: dept[o.dept], supplierId: supplier[o.from], receiverId: s.as(o.to ?? o.by).userId, lines: o.items.map(([description, qty, unitPrice, a]) => ({ description, qty, unitPrice, taxCode: 'S', accountId: acc[a] })) });
+    if (r.short) await goWithout(s.as(o.by), r.id, 'Their prices are fixed for the year by our agreement with them');
     s.on(s.day, '14:10', () => approve(r.id, o));
   });
   async function approve(id: string, o: Order): Promise<void> {
@@ -296,9 +300,21 @@ export async function calder(db: Db, today: Day, people: People): Promise<void> 
   });
   // Two more requests: one for the budget holder, and one that goes over budget and has reached finance.
   s.on(s.back(2), '11:10', () => createRequisition(s.as('aisha'), { title: 'Colour calibration kits', justification: 'Client samples are not matching the screen.', neededBy: plus(today, 10), departmentId: dept.DES, supplierId: supplier.northlight, lines: [{ description: 'Screen calibration kit', qty: 4, unitPrice: 169_00, taxCode: 'S', accountId: acc['7100'] }] }));
+  // The finance director had just asked for three quotes on anything large, so the second one arrives with prices to compare.
+  s.on(s.back(5), '11:30', async () => { await saveSettings(s.as('daniel'), { quotes: { count: 3, above: 5_000 * P } }); await s.reload(); });
+  const us = { name: org.name, lines: ['Unit 4, Foundry Yard', 'Tarnwick TW4 2BD'] }, writes = (k: S, number: string, body: string, attachments: { name: string; bytes: Buffer }[] = []) => receive(s.system, { from: `${SUPPLIERS[k].name} <${SUPPLIERS[k].mail}>`, to: org.email!, subject: `Re: Request for a quote, ${number}`, body: `${body}\n\n${SUPPLIERS[k].name}`, attachments });
   s.on(s.back(5), '13:15', async () => {
     const r = await createRequisition(s.as('aisha'), { title: 'Stand for the spring interiors show', justification: 'Last year\'s show brought in two hotel clients.', neededBy: plus(today, 25), departmentId: dept.DES, supplierId: supplier.standform, lines: [{ description: 'Exhibition stand, 6m by 3m', qty: 1, unitPrice: 6_800 * P, taxCode: 'S', accountId: acc['7400'] }] });
-    s.on(s.back(4), '09:50', () => decideRequisition(s.as('marcus'), r.id, true, 'Worth doing if finance can find the money').then(() => undefined));
+    await askForQuotes(s.as('aisha'), r.id, [supplier.brightside], plus(s.day, 3), 'It has to go up in one evening and come down in one morning.');
+    s.on(s.back(5), '16:05', () => addQuote(s.as('aisha'), r.id, { company: '', net: null, note: 'Taking it down is extra. They wouldn\'t say how much.', file: { name: 'Orbit Displays quote.pdf', bytes: supplierQuote(ORBIT, us, { ref: 'OD-0418', date: s.day, about: r.number, lines: [['Exhibition stand, 6m by 3m, delivered and put up', 1, 6_350 * P]], notes: ['Taking down after the show is charged at cost.'] }) } }));
+    s.on(s.back(4), '09:10', () => writes('brightside', r.number, 'Our quote is attached. It includes putting the stand up and taking it down.', [{ name: 'BQ-771.pdf', bytes: supplierQuote(SUPPLIERS.brightside, us, { ref: 'BQ-771', date: s.day, about: r.number, lines: [['Exhibition stand, 6m by 3m, up and down', 1, 7_150 * P]] }) }]));
+    s.on(s.back(4), '09:50', () => decideRequisition(s.as('marcus'), r.id, true, 'Orbit leaves out taking it down, so Standform is the safer price. Worth doing if finance can find the money').then(() => undefined));
+  });
+  // And one that has two prices out of three, so it hasn't reached anyone for a decision yet.
+  s.on(s.back(3), '10:25', async () => {
+    const r = await createRequisition(s.as('leah'), { title: 'Oak panelling for the town hall entrance', justification: 'The council chose oak over the painted panels.', neededBy: plus(today, 15), departmentId: dept.PRJ, supplierId: supplier.ashdown, receiverId: s.as('leah').userId, lines: [{ description: 'Oak wall panel, 2.4m by 0.6m', qty: 24, unitPrice: 232_50, taxCode: 'S', accountId: acc['5000'] }] });
+    await askForQuotes(s.as('leah'), r.id, [supplier.finlay, supplier.castleton], plus(today, 3));
+    s.on(s.back(1), '11:35', () => writes('finlay', r.number, `We can make these for £5,940 plus VAT, delivered to your workshop by ${showDate(plus(today, 12))}.`));
   });
 
   // Sales ------------------------------------------------------------------------------------------

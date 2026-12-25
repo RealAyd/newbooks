@@ -1,11 +1,13 @@
 import { Ctx, UserError, asSystem, inTx, need } from '../context';
 import { audit, canEmail, finishTasks, keepsMail, mailReady, maybe, noEmail, one, raiseTask, sendMessage } from '../core';
 import { InvoiceIn, answerEnquiry, captureInvoice, recorded } from './payables';
-import { Reading, Transcript, check, transcribe } from './extract';
-import { Opened, openFile, shaOf, store } from './documents';
+import { Reading, Transcript, check, isBill, transcribe } from './extract';
+import { Opened, openFile, remember, shaOf, store } from './documents';
 import { attachmentFor } from './papers';
+import { answering, fileAnswer } from './quotes';
 import { addDays } from '@/lib/dates';
 import { money } from '@/lib/money';
+import { ownWords, quoting } from '@/lib/words';
 
 const PUBLIC = new Set(['gmail.com', 'googlemail.com', 'outlook.com', 'hotmail.com', 'hotmail.co.uk', 'live.co.uk', 'live.com', 'yahoo.com', 'yahoo.co.uk', 'icloud.com', 'me.com', 'aol.com', 'btinternet.com', 'proton.me', 'protonmail.com']);
 export const addressOf = (s: string): string => (/<([^<>\s]+@[^<>\s]+)>/.exec(s)?.[1] ?? /[^\s<>"',;]+@[^\s<>"',;]+/.exec(s)?.[0] ?? '').toLowerCase();
@@ -21,7 +23,7 @@ async function sender(ctx: Ctx, table: 'suppliers' | 'customers', address: strin
 }
 
 export interface Incoming { from: string; to?: string; subject: string; body: string; attachments: { name: string; bytes: Uint8Array }[]; /** The mail service's own reference, so a message it delivers twice is only taken in once. */ ref?: string | null; /** Known because they signed in, so nothing has to be worked out from the address. */ supplierId?: string }
-export interface Outcome { messageId: string; outcome: string; invoices: string[]; replyId: string | null; files: { name: string; invoiceId: string | null; /** A copy of one that was already here. */ had: boolean; problem: string | null }[] }
+export interface Outcome { messageId: string; outcome: string; invoices: string[]; replyId: string | null; files: { name: string; invoiceId: string | null; /** A copy of one that was already here. */ had: boolean; problem: string | null; /** The request it was filed with, when it is a quote. */ quoteFor?: string }[] }
 
 type Ready = { name: string; file: Opened; read: Transcript } | { name: string; problem: string };
 /** Opens and reads files before any transaction starts, a few at a time, so a slow document never holds up other work. */
@@ -39,7 +41,7 @@ async function readAhead(ctx: Ctx, files: { name: string; bytes: Uint8Array }[])
 async function enterFile(ctx: Ctx, r: Ready, source: 'email' | 'upload', links: { type: string; id: string }[], supplierId: string | null): Promise<{ documentId: string } & Entered> {
   if ('problem' in r) throw new UserError(r.problem);
   const doc = await store(ctx, r.file, links);
-  await ctx.db.q('update documents set reading = $2 where id = $1 and reading is null', [doc.id, JSON.stringify(r.read)]);
+  await remember(ctx, doc.id, r.read);
   return { documentId: doc.id, ...(await enterReading(ctx, await check(ctx, r.read.raw, doc.text, r.read.readBy, supplierId), doc.id, source)) };
 }
 
@@ -90,6 +92,7 @@ export async function setAside(ctx: Ctx, documentId: string, why: string): Promi
 
 /** A database can't hold a null character, and one sent by mistake shouldn't lose the message. */
 const whole = (s: string): string => s.replace(/\u0000/g, '').trim();
+const namesInvoice = async (ctx: Ctx, supplierId: string, text: string): Promise<boolean> => quoting(await ctx.db.q<{ ref: string }>("select supplier_ref as ref from ap_invoices where org_id = $1 and supplier_id = $2", [ctx.org.id, supplierId]), (i) => i.ref)(text).length > 0;
 const ASKS = /\?(\s|$)|\bwhen\s+(will|can|are|is|do|should|might)\b|\b(still|remains?|is|are)\s+(outstanding|unpaid|overdue|waiting)\b|\bnot\s+(yet\s+)?(been\s+)?(paid|received)\b|\bplease\s+(advise|confirm|update|let\s+(me|us)\s+know)\b|\bchas(e|ing)\b/i;
 /** Everything that arrives by email comes through here: invoices are read and entered, questions get a prepared reply. */
 export async function receive(ctx: Ctx, given: Incoming): Promise<Outcome> {
@@ -106,7 +109,10 @@ export async function receive(ctx: Ctx, given: Incoming): Promise<Outcome> {
       [c.org.id, m.attachments.length ? 'documents' : s ? 'enquiry' : k ? 'customer' : 'other', from, m.to ? addressOf(m.to) : null, m.subject.slice(0, 300) || 'No subject', m.body.slice(0, 50_000), s?.id ?? null, k?.id ?? null, c.today, m.ref ?? null]);
     await audit(c, 'message', row.id, 'received', `Message from ${s?.name ?? k?.name ?? from}: ${m.subject}`);
     const said: string[] = [], invoices: string[] = [], done: Outcome['files'] = [];
-    for (const a of files) {
+    // A price we asked for goes to the request, and to whoever is waiting for it. Any invoice that came with it is still entered.
+    const opened = files.filter((f) => 'read' in f), about = s && (await answering(c, s.id, m, opened)), prices = about ? opened.filter((f) => !isBill(f.read.raw)) : [];
+    if (s && about) { said.push(await fileAnswer(c, about, s, row.id, m.body, prices)); for (const f of prices) done.push({ name: f.name, invoiceId: null, had: false, problem: null, quoteFor: about.number }); }
+    for (const a of files.filter((f) => !prices.some((p) => p === f))) {
       try {
         // Each attachment stands alone, so one that can't be read never loses the others.
         await c.db.tx(async (d) => {
@@ -122,8 +128,8 @@ export async function receive(ctx: Ctx, given: Incoming): Promise<Outcome> {
     }
     let replyId: string | null = null;
     // Suppliers often attach a copy when they chase, or ask about one invoice while sending another.
-    if (s && (!m.attachments.length || ASKS.test(m.body))) {
-      if (m.attachments.length) await c.db.q("update messages set kind = 'enquiry' where id = $1", [row.id]);
+    if (s && (about ? ASKS.test(m.body) && (await namesInvoice(c, s.id, ownWords(m.body))) : !m.attachments.length || ASKS.test(m.body))) {
+      if (m.attachments.length && !about) await c.db.q("update messages set kind = 'enquiry' where id = $1", [row.id]);
       replyId = await answerEnquiry(c, row.id); said.push('A reply has been prepared for you to check.');
     }
     if (!m.attachments.length && !s) {
@@ -151,7 +157,7 @@ export async function enterReading(ctx: Ctx, r: Reading, documentId: string, sou
       return { invoiceId: res.id, had: false, said: `read and entered as ${res.number}, ${res.status === 'posted' ? 'matched and posted' : res.status === 'on_hold' ? 'on hold' : 'waiting for approval'}.` };
     } catch (e) { if (!(e instanceof UserError)) throw e; problems.push(e.message); }
   }
-  await raiseTask(ctx, { kind: 'review_document', title: `Check ${r.kind === 'credit_note' ? 'a credit note' : 'an invoice'}${r.supplierName ? ` from ${r.supplierName}` : ''}`, detail: problems.join(' '), entity: 'document', entityId: documentId, role: 'finance_assistant', due: addDays(ctx.today, 1) });
+  await raiseTask(ctx, { kind: 'review_document', title: `Check ${r.called ?? (r.kind === 'credit_note' ? 'a credit note' : 'an invoice')}${r.supplierName ? ` from ${r.supplierName}` : ''}`, detail: problems.join(' '), entity: 'document', entityId: documentId, role: 'finance_assistant', due: addDays(ctx.today, 1) });
   return { invoiceId: null, had: false, said: `needs checking. ${problems.join(' ')}` };
 }
 

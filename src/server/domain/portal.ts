@@ -58,7 +58,7 @@ export async function sendInvoices(ctx: Ctx, files: { name: string; bytes: Uint8
   own(ctx);
   if (!files.length) throw new UserError('Choose at least one file.');
   const r = await send(ctx, `${files.length === 1 ? 'An invoice' : `${files.length} files`} from ${ctx.userName}`, '', files);
-  return r.files.map((f) => ({ name: f.name, said: f.problem ?? (f.had ? 'We already have this one, so nothing has changed.' : f.invoiceId ? 'Received and entered. It is in the list above.' : 'Received. Somebody will check it before it goes in the list.'), tone: f.problem ? 'bad' as const : f.invoiceId ? 'good' as const : 'hold' as const }));
+  return r.files.map((f) => ({ name: f.name, said: f.problem ?? (f.had ? 'We already have this one, so nothing has changed.' : f.invoiceId ? 'Received and entered. It is in the list above.' : f.quoteFor ? `Received, and filed as your quote for ${f.quoteFor}.` : 'Received. Somebody will check it before it goes in the list.'), tone: f.problem ? 'bad' as const : f.invoiceId ? 'good' as const : 'hold' as const }));
 }
 export async function askAbout(ctx: Ctx, invoiceId: string | null, question: string): Promise<void> {
   const id = own(ctx);

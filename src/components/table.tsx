@@ -36,7 +36,7 @@ export function ResultTable({ result, caption, limit, sort }: { result: Result; 
   const { cols, rows, total } = result, first = cols.findIndex((c) => !c.kind || c.kind === 'text' || c.kind === 'date'), at = first < 0 ? 0 : first;
   const number = (c?: Col) => !!c?.kind && NUMBER.has(c.kind), num = (c: Col) => (number(c) ? 'n' : c.kind === 'date' ? 'date' : undefined), some = limit && rows.length > limit ? rows.slice(0, limit) : rows;
   // On a phone, records made mostly of words become short blocks. Figures keep their columns, with the names held still while they scroll.
-  const words = cols.filter((c) => (!c.kind || c.kind === 'text') && !brief(c)).length, stack = words > 1 && cols.filter(number).length < 3;
+  const words = cols.filter((c) => (!c.kind || c.kind === 'text') && !brief(c)).length, figures = cols.filter(number).length, stack = words > 1 && (figures < 3 || words >= figures);
   const code = cols.findIndex((c) => c.key === 'code'), pin = stack ? -1 : code >= 0 && code + 1 < cols.length ? code + 1 : at;
   const blank = (r: Row, c?: Col) => number(c) && !shown(r.cells[c!.key], c!.kind);
   // Words with no figures beside them, such as a reason or a heading, run across the empty columns.

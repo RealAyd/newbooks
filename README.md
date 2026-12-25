@@ -50,6 +50,7 @@ Open <http://localhost:3000>. The first start takes about half a minute, because
 | --- | --- |
 | Grace Okafor, finance manager | What is waiting, and what is left before November can be closed |
 | Aisha Rahman, staff | The two missing monitors. Confirm them, and the invoice releases itself. |
+| Leah Marsh, staff | A large request that needs one more quote before it goes for approval |
 | Marcus Lee, budget holder | What is left to spend, and who has asked for what |
 | Helen Calder, chief executive | How the month went, and why |
 | Sam Whitlock, auditor | Any transaction, with its evidence |
@@ -68,7 +69,7 @@ To see it with records of your own, choose **Set up a new organisation** on the 
 | Area | |
 | --- | --- |
 | Accounts | Double-entry ledger, journals with a second person's approval, bills and income shared over the months they cover, month end with its checks, and financial statements |
-| Purchasing | Requisitions, approval limits, orders, deliveries and commitments |
+| Purchasing | Requisitions, suppliers' quotes side by side, approval limits, orders, deliveries and commitments |
 | Paying suppliers | Invoices read and matched line by line, payment runs, remittances and answers to suppliers' questions |
 | Getting paid | Invoices, reminders, disputes, credit notes and matching what customers pay |
 | Bank | Statement import, matching, and a cash forecast from what is already known |
@@ -80,7 +81,7 @@ To see it with records of your own, choose **Set up a new organisation** on the 
 | Audit | Evidence for any transaction, samples and requests |
 | Moving in | Opening balances and unfinished business from another system, rehearsed until they agree, with a trial copy to use first |
 
-There are 58 reports. All of them download as Excel or CSV. The monthly pack also comes as a PowerPoint presentation.
+There are 59 reports. All of them download as Excel or CSV. The monthly pack also comes as a PowerPoint presentation.
 
 ![The management accounts for November, with the main figures and a written summary that links to the detail.](docs/images/pack.webp)
 
@@ -101,7 +102,7 @@ NewBooks answers common questions with its own rules. With Claude connected, peo
 - **Moving money.** You pay an approved run at your bank, using the list NewBooks gives you, then record it as paid.
 - **Live bank feeds.** Statements are imported as CSV files.
 - **Direct links to other systems**, such as HR, payment providers or other accounting software. Records come in as CSV files.
-- **Comparing suppliers' quotes, stock control, and currencies other than sterling.**
+- **Stock control, and currencies other than sterling.**
 - **Statutory accounts** in the format Companies House takes.
 
 [UK rules in NewBooks](docs/uk-rules.md) lists every tax and funding rule it uses, with the source, and the ones it leaves out.
@@ -136,7 +137,7 @@ Set `SMTP_URL` and `MAIL_FROM`. Until both are set, nothing is sent. NewBooks sa
 
 ### Receiving email
 
-Suppliers can email invoices and questions straight in. You need a mail service that calls a web address for each message. Set `INBOUND_SECRET`, and `INBOUND_DOMAIN` to the domain it receives for. Settings then shows each organisation its own address.
+Suppliers can email invoices, quotes and questions straight in. You need a mail service that calls a web address for each message. Set `INBOUND_SECRET`, and `INBOUND_DOMAIN` to the domain it receives for. Settings then shows each organisation its own address.
 
 NewBooks understands two formats at `/api/inbound`:
 

@@ -3,9 +3,11 @@ import { act, linesFrom, type Said } from '@/server/act';
 import { UserError, need } from '@/server/context';
 import { BudgetCheck, checkBudget, closeOrder, createRequisition, decideRequisition, recordReceipt, withdraw } from '@/server/domain/purchasing';
 import { suggestAccount } from '@/server/domain/coding';
+import { addQuote, askForQuotes, goWithout, noQuote, removeQuote } from '@/server/domain/quotes';
 import { unsent } from '@/server/domain/mail';
 import { isId, me } from '@/server/session';
-import { parseMoney } from '@/lib/money';
+import { money, parseMoney } from '@/lib/money';
+import { listed } from '@/lib/words';
 
 /** While someone types, so they know before they ask whether there is money for it. */
 export async function budgetFor(departmentId: string, lines: { accountId: string; qty: string; unitPrice: string; taxCode: string }[]): Promise<BudgetCheck[]> {
@@ -21,9 +23,28 @@ export async function suggest(description: string, supplierId: string | null): P
 }
 export async function ask(f: FormData): Promise<Said> {
   return act(f, async (c, v) => {
-    const r = await createRequisition(c, { title: v.need('title', 'What you need'), justification: v.text('justification'), neededBy: v.dayOr('needed'), departmentId: v.id('department', 'a department'), supplierId: v.id('supplier', 'a supplier'), receiverId: v.idOrNone('receiver'), lines: linesFrom(v.rows()) });
-    return { go: `/purchasing/requisitions/${r.id}`, said: `${r.number} sent for approval.` };
+    const r = await createRequisition(c, { title: v.need('title', 'What you need'), justification: v.text('justification'), neededBy: v.dayOr('needed'), departmentId: v.id('department', 'a department'), supplierId: v.id('supplier', 'a supplier'), receiverId: v.idOrNone('receiver'), lines: linesFrom(v.rows()), replaces: v.idOrNone('replaces') });
+    return { go: `/purchasing/requisitions/${r.id}${r.short ? '#quotes' : ''}`, said: r.short ? `${r.number} saved. It needs ${toGo(r.short)} before it goes for approval.` : `${r.number} sent for approval.` };
   });
+}
+const toGo = (n: number): string => (n === 1 ? 'one more quote' : `${n} more quotes`);
+export async function addAQuote(f: FormData): Promise<Said> {
+  return act(f, async (c, v) => {
+    const [file] = await v.files(), r = await addQuote(c, v.id(), { company: v.text('company'), net: v.text('net') ? v.money('net', 'Their price') : null, taxCode: v.text('tax') || undefined, note: v.text('note'), file });
+    return `${r.company}'s price of ${money(r.price)} added.${r.ready ? ' It has gone for approval.' : r.quotes.short && !r.quotes.reason ? ` It needs ${toGo(r.quotes.short)}.` : ''}`;
+  });
+}
+export async function askSuppliers(f: FormData): Promise<Said> {
+  return act(f, async (c, v) => `Asked ${listed(await askForQuotes(c, v.id(), v.all('who').filter(isId), v.dayOr('by'), v.text('extra')))}.`);
+}
+export async function noPrice(f: FormData): Promise<Said> {
+  return act(f, async (c, v) => `Noted that ${await noQuote(c, v.id())} won't be giving a price.`);
+}
+export async function dropQuote(f: FormData): Promise<Said> {
+  return act(f, async (c, v) => `${await removeQuote(c, v.id())} removed.`);
+}
+export async function goAhead(f: FormData): Promise<Said> {
+  return act(f, async (c, v) => { await goWithout(c, v.id(), v.text('reason')); return 'Sent for approval, with your reason.'; });
 }
 export async function decide(f: FormData): Promise<Said> {
   return act(f, async (c, v) => {

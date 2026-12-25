@@ -37,6 +37,16 @@ export function supplierBill(x: Sup, to: { name: string; lines: string[] }, o: B
   });
 }
 
+/** What a supplier sends back when it is asked for a price. */
+export function supplierQuote(x: Pick<Sup, 'name' | 'address' | 'mail' | 'tint'>, to: { name: string; lines: string[] }, o: { ref: string; date: Day; about?: string; lines: BillLine[]; notes?: string[] }): Buffer {
+  const ls = o.lines.map(([d, q, u]) => ({ d, q, u, net: lineTotal(q, u) })), net = sum(ls, (l) => l.net), vat = bp(net, 2000);
+  return paper({
+    title: 'Quotation', from: { name: x.name, lines: [x.address, x.mail] }, to, tint: x.tint, meta: [['Quote number', o.ref], ['Date', showDate(o.date)], ...(o.about ? [['Your reference', o.about] as [string, string]] : [])],
+    columns: [{ label: 'Description', w: 285 }, { label: 'Quantity', w: 60, right: true }, { label: 'Unit price', w: 77, right: true }, { label: 'Net', w: 77, right: true }],
+    rows: ls.map((l) => [l.d, String(l.q), money(l.u), money(l.net)]), totals: [['Subtotal', money(net)], ['VAT at 20%', money(vat)], ['Total', money(net + vat)]], notes: o.notes,
+  });
+}
+
 /** People belong to more than one organisation, so users are shared and memberships are not. */
 export type People = Map<string, string>;
 
@@ -76,5 +86,7 @@ export class Story {
     await addMember(this.system, { name, email, role, departmentId: o.departmentId, supplierId: o.supplierId, approvalLimit: o.limit ?? 0 });
     this.ctxs.set(key, (await ctxFor(this.db, this.org.id, this.users.get(email)!, this.day))!);
   }
+  /** After a setting changes, everybody works with the new one, as they would from their next page. */
+  async reload(): Promise<void> { for (const [k, c] of this.ctxs) this.ctxs.set(k, (await ctxFor(this.db, this.org.id, c.userId!, this.day))!); Object.assign(this.org, [...this.ctxs.values()][0].org); }
   q<T = any>(sql: string, params: unknown[] = []): Promise<T[]> { return this.db.q<T>(sql, params); }
 }

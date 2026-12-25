@@ -2,13 +2,14 @@ import { Ctx, type Role, UserError, asSystem, can, inTx, need, allowed } from '.
 import { audit, automated, finishTasks, maybe, nextNumber, one, raiseTask, roleFor, second, sendMessage, signOff, unsend } from '../core';
 import { control, post, postingDate } from './ledger';
 import { position } from './budgets';
+import { carry, quotesFor, quotesNeeded, sendOn } from './quotes';
 import { rematch } from './payables';
 import { addDays, Day, isDay, showDate } from '@/lib/dates';
 import { lineTotal, money, qtyText, sum } from '@/lib/money';
 import { costOf, costVatRate, isTaxCode } from './tax-codes';
 
 export interface ReqLine { description: string; qty: number; unitPrice: number; taxCode: string; accountId: string; fundId?: string | null }
-export interface NewRequisition { title: string; justification?: string; neededBy?: Day | null; departmentId: string; supplierId: string; receiverId?: string | null; lines: ReqLine[] }
+export interface NewRequisition { title: string; justification?: string; neededBy?: Day | null; departmentId: string; supplierId: string; receiverId?: string | null; lines: ReqLine[]; /** The request this one is a changed version of. Its quotes come with it, and it is withdrawn if it is still open. */ replaces?: string | null }
 const DIRECTOR_LIMIT = 2_500_000;
 
 export interface BudgetCheck { accountId: string; account: string; asked: number; available: number; enough: boolean }
@@ -25,7 +26,7 @@ export async function checkBudget(ctx: Ctx, departmentId: string, lines: { accou
   return out;
 }
 
-export async function createRequisition(ctx: Ctx, r: NewRequisition): Promise<{ id: string; number: string; status: string }> {
+export async function createRequisition(ctx: Ctx, r: NewRequisition): Promise<{ id: string; number: string; status: string; /** Quotes still to get before it goes for approval. */ short: number }> {
   need(ctx, 'req.create');
   if (!r.title.trim()) throw new UserError('Give the request a short title.');
   if (!r.lines.length) throw new UserError('Add at least one item.');
@@ -54,19 +55,21 @@ export async function createRequisition(ctx: Ctx, r: NewRequisition): Promise<{ 
       total += costOf(l.qty, l.unitPrice, rate);
       await c.db.q('insert into requisition_lines (org_id, requisition_id, line_no, description, qty, unit_price, tax_code, account_id, fund_id, cost_vat_rate) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)', [c.org.id, row.id, ++n, l.description.trim(), l.qty, l.unitPrice, l.taxCode, l.accountId, l.fundId || null, rate]);
     }
+    await c.db.q('update requisitions set quotes_needed = $2 where id = $1', [row.id, quotesNeeded(c.org, total)]);
     await audit(c, 'requisition', row.id, 'submitted', `${number} submitted for ${money(total)}: ${r.title}`);
     const sys = asSystem(c);
     await audit(sys, 'requisition', row.id, 'budget_checked', over
       ? `Budget check: ${checks.filter((k) => !k.enough).map((k) => `${k.account} has ${money(k.available)} left against ${money(k.asked)} requested`).join('; ')}. Sent to finance as well.`
       : `Budget check passed. ${checks.map((k) => `${k.account}: ${money(k.available)} left before this request`).join('; ')}.`, { checks });
     await automated(sys, 'budget_check', 'requisition', row.id);
-    await route(sys, row.id, number, total, over, dept, c.userId!);
-    return { id: row.id, number, status: 'submitted' };
+    await route(sys, row.id, total, over, dept, c.userId!);
+    if (r.replaces) await carry(c, r.replaces, { id: row.id, number, supplierId: r.supplierId });
+    return { id: row.id, number, status: 'submitted', short: (await sendOn(c, row.id)).short };
   });
 }
 
 /** Who needs to approve, and why. Written down as steps so the reason is visible to everyone. */
-async function route(ctx: Ctx, id: string, number: string, total: number, over: boolean, dept: any, requester: string): Promise<void> {
+async function route(ctx: Ctx, id: string, total: number, over: boolean, dept: any, requester: string): Promise<void> {
   let steps: { approver?: string; role?: Role; reason: string }[] = [];
   const holder = dept.manager_user_id ? await maybe(ctx, 'select user_id, role, approval_limit from memberships where org_id = $1 and user_id = $2 and active', [ctx.org.id, dept.manager_user_id]) : null, mgr = holder && can(holder.role, 'req.approve') ? holder : null;
   const ownRequest = mgr?.user_id === requester;
@@ -83,18 +86,18 @@ async function route(ctx: Ctx, id: string, number: string, total: number, over: 
     steps = [{ approver: requester, reason: 'Nobody else can approve it' }]; able = [true];
   }
   for (const [i, s] of steps.entries()) await ctx.db.q('insert into approvals (org_id, entity_type, entity_id, step, reason, approver_id, approver_role, status, comment) values ($1,$2,$3,$4,$5,$6,$7,$8,$9)', [ctx.org.id, 'requisition', id, i + 1, s.reason, s.approver ?? null, s.role ?? null, able[i] ? 'waiting' : 'skipped', able[i] ? null : 'Nobody but the person asking could decide this step']);
-  await askNext(ctx, id, number, total);
 }
 export interface Step { id: string; step: number; reason: string; approver_id: string | null; approver_role: Role | null; status: 'waiting' | 'approved' | 'rejected' | 'skipped'; decided_by: string | null }
 const stepsOf = (ctx: Ctx, id: string): Promise<Step[]> => ctx.db.q<Step>("select * from approvals where org_id = $1 and entity_type = 'requisition' and entity_id = $2 order by step", [ctx.org.id, id]);
 /** The role that can take a step now. It may not be the one it was meant for, because nobody approves their own request or decides twice. */
 const nextRole = (ctx: Ctx, s: Step, steps: Step[], requester: string): Promise<Role | null> => roleFor(ctx, s.approver_role!, [requester, ...steps.map((x) => x.decided_by)], 'req.approve');
 export const askedOf = async (ctx: Ctx, s: Step, steps: Step[], requester: string): Promise<Role | null> => (await nextRole(ctx, s, steps, requester)) ?? roleFor(ctx, s.approver_role!, [], 'req.approve');
-async function askNext(ctx: Ctx, id: string, number: string, total: number): Promise<boolean> {
+/** Puts the request on the list of whoever has the next step. False when every step is done. */
+export async function askNext(ctx: Ctx, id: string): Promise<boolean> {
   const steps = await stepsOf(ctx, id), next = steps.find((s) => s.status === 'waiting');
   if (!next) return false;
-  const r = await one(ctx, 'select r.title, r.requester_id, u.name from requisitions r join users u on u.id = r.requester_id where r.org_id = $1 and r.id = $2', [ctx.org.id, id]);
-  await raiseTask(ctx, { kind: 'approve_requisition', title: `Approve ${number}: ${r.title}`, detail: `${money(total)} requested by ${r.name}.${/budget holder$/.test(next.reason) ? '' : ` ${next.reason}.`}`, entity: 'requisition', entityId: id, assignee: next.approver_id, role: next.approver_role, not: [r.requester_id, ...steps.map((s) => s.decided_by)], due: addDays(ctx.today, 2) });
+  const r = await one(ctx, 'select r.number, r.title, r.requester_id, u.name, (select sum(nb_cost(qty, unit_price, cost_vat_rate)) from requisition_lines where requisition_id = r.id) as total from requisitions r join users u on u.id = r.requester_id where r.org_id = $1 and r.id = $2', [ctx.org.id, id]);
+  await raiseTask(ctx, { kind: 'approve_requisition', title: `Approve ${r.number}: ${r.title}`, detail: `${money(r.total ?? 0)} requested by ${r.name}.${/budget holder$/.test(next.reason) ? '' : ` ${next.reason}.`}`, entity: 'requisition', entityId: id, assignee: next.approver_id, role: next.approver_role, not: [r.requester_id, ...steps.map((s) => s.decided_by)], due: addDays(ctx.today, 2) });
   return true;
 }
 
@@ -116,12 +119,17 @@ export async function withdraw(ctx: Ctx, id: string): Promise<void> {
     const r = await one(c, 'select * from requisitions where org_id = $1 and id = $2 for update', [c.org.id, id]);
     if (r.requester_id !== c.userId) throw new UserError('Only the person who asked can withdraw a request.');
     if (!['draft', 'submitted'].includes(r.status)) throw new UserError(`${r.number} has already been ${r.status === 'rejected' ? 'declined' : r.status}.`);
-    await c.db.q("update requisitions set status = 'cancelled' where id = $1", [id]);
-    await c.db.q("update approvals set status = 'skipped' where org_id = $1 and entity_type = 'requisition' and entity_id = $2 and status = 'waiting'", [c.org.id, id]);
-    await finishTasks(c, 'approve_requisition', id, 'cancelled');
-    await audit(c, 'requisition', id, 'withdrawn', `${r.number} withdrawn by the person who asked`);
+    await withdrawn(c, r, `${r.number} withdrawn by the person who asked`);
   });
 }
+export async function withdrawn(ctx: Ctx, r: { id: string }, summary: string): Promise<void> {
+  await ctx.db.q("update requisitions set status = 'cancelled' where id = $1", [r.id]);
+  await ctx.db.q("update approvals set status = 'skipped' where org_id = $1 and entity_type = 'requisition' and entity_id = $2 and status = 'waiting'", [ctx.org.id, r.id]);
+  await finishTasks(ctx, 'approve_requisition', r.id, 'cancelled'); await decided(ctx, r.id, 'cancelled');
+  await audit(ctx, 'requisition', r.id, 'withdrawn', summary);
+}
+/** Nobody has to gather prices for something that is settled. */
+async function decided(ctx: Ctx, id: string, how: 'done' | 'cancelled'): Promise<void> { await finishTasks(ctx, ['get_quotes', 'enter_quote'], id, how); await unsend(ctx, 'quote_request', id); }
 
 export async function canDecide(ctx: Ctx, requisitionId: string): Promise<{ ok: boolean; why?: string; step?: Step }> {
   const r = await one(ctx, 'select * from requisitions where org_id = $1 and id = $2', [ctx.org.id, requisitionId]);
@@ -134,6 +142,8 @@ export async function canDecide(ctx: Ctx, requisitionId: string): Promise<{ ok: 
   const alone = await second(ctx, 'req.approve', r.requester_id, 'You raised this request, so someone else needs to approve it.');
   if (!alone.ok) return { ok: false, step, why: alone.why };
   if (steps.some((s) => s.decided_by === ctx.userId)) return { ok: false, step, why: 'You approved an earlier step, so a different person needs to approve this one.' };
+  const q = await quotesFor(ctx, requisitionId);
+  if (q.short && !q.reason) return { ok: false, step, why: `It needs ${q.needed} quotes and has ${q.has}, so it isn't ready for a decision.` };
   return { ok: true, step, why: alone.why };
 }
 
@@ -144,12 +154,16 @@ export async function decideRequisition(ctx: Ctx, id: string, approve: boolean, 
     const d = await canDecide(c, id);
     if (!d.ok || !d.step) throw new UserError(d.why ?? 'This request is not waiting for you.');
     if (!approve && !comment.trim()) throw new UserError('Say why you are turning it down, so the requester knows what to change.');
+    // Where the organisation asks for quotes, taking a dearer one is a judgement that somebody has to put into words.
+    const q = await quotesFor(c, id);
+    if (approve && q.needed && q.cheaper && !comment.trim() && !(await maybe(c, "select 1 from approvals where org_id = $1 and entity_type = 'requisition' and entity_id = $2 and status = 'approved' and comment is not null", [c.org.id, id]))) throw new UserError(`${q.cheaper.company} is ${money(q.saving)} cheaper. Say why ${q.rows[0].company} is the better choice.`);
     await c.db.q('update approvals set status = $2, decided_by = $3, decided_at = nb_now(), comment = $4 where id = $1', [d.step.id, approve ? 'approved' : 'rejected', c.userId, comment || null]);
     const alone = await signOff(c, 'req.approve', r.requester_id, 'You raised this request, so someone else needs to approve it.');
     await audit(c, 'requisition', id, approve ? 'approved' : 'rejected', `${r.number} ${approve ? `approved${alone}` : 'turned down'}${comment ? `: ${comment}` : ''}`);
     await finishTasks(c, 'approve_requisition', id);
     const sys = asSystem(c);
     if (!approve) {
+      await decided(sys, id, 'cancelled');
       await c.db.q("update requisitions set status = 'rejected' where id = $1", [id]);
       await raiseTask(sys, { kind: 'requisition_declined', title: `${r.number} was turned down`, detail: comment, entity: 'requisition', entityId: id, assignee: r.requester_id });
       return {};
@@ -157,8 +171,8 @@ export async function decideRequisition(ctx: Ctx, id: string, approve: boolean, 
     // A director's approval as finance also counts as the director's own. So does anyone's, when nobody else is left to ask.
     const steps = await stepsOf(c, id);
     for (const s of steps) if (s.status === 'waiting' && s.approver_role && ((d.step.approver_role && s.approver_role === c.role) || !(await nextRole(c, s, steps, r.requester_id)))) await c.db.q("update approvals set status = 'skipped', comment = $2 where id = $1", [s.id, `${c.userName} had already approved it`]);
-    const [{ total }] = await c.db.q<{ total: number }>('select coalesce(sum(nb_cost(qty, unit_price, cost_vat_rate)),0) as total from requisition_lines where requisition_id = $1', [id]);
-    if (await askNext(sys, id, r.number, total)) return {};
+    if (await askNext(sys, id)) return {};
+    await decided(sys, id, 'done');
     await c.db.q("update requisitions set status = 'approved' where id = $1", [id]);
     return raiseOrder(sys, id);
   });

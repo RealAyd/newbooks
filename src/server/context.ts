@@ -64,7 +64,7 @@ export const inTx = <T>(ctx: Ctx, fn: (c: Ctx) => Promise<T>): Promise<T> => ctx
 export const still = <T>(ctx: Ctx, fn: (c: Ctx) => Promise<T>): Promise<T> => ctx.db.snapshot((d) => fn({ ...ctx, db: d }));
 
 export const MODULES = {
-  purchasing: { name: 'Purchasing', what: 'Requisitions, approvals, purchase orders, goods received and commitments' },
+  purchasing: { name: 'Purchasing', what: 'Requisitions, quotes, approvals, purchase orders, goods received and commitments' },
   payables: { name: 'Accounts payable', what: 'Invoice capture, matching, payment runs, remittances and supplier enquiries' },
   receivables: { name: 'Accounts receivable', what: 'Invoicing, collection, chasing, disputes and receipt allocation' },
   banking: { name: 'Banking', what: 'Statement import, reconciliation and cash forecast' },

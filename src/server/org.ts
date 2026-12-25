@@ -158,10 +158,11 @@ export async function saveModules(ctx: Ctx, modules: string[]): Promise<void> {
   });
 }
 /** Merges one set of settings at a time, under a lock, so two people saving at once don't undo each other. */
-export async function saveSettings(ctx: Ctx, patch: { directorLimit?: number; priceTolerancePercent?: number; priceTolerancePence?: number; /** The smallest amount for later months that is worth sharing out. */ advanceFrom?: number; /** One person runs everything here. */ alone?: boolean; ai?: boolean; hourlyCost?: number; effort?: Record<string, number> }): Promise<void> {
+export async function saveSettings(ctx: Ctx, patch: { directorLimit?: number; priceTolerancePercent?: number; priceTolerancePence?: number; /** The smallest amount for later months that is worth sharing out. */ advanceFrom?: number; /** How many quotes a request needs above an amount, counting the supplier it names. Null for no rule. */ quotes?: { count: number; above: number } | null; /** One person runs everything here. */ alone?: boolean; ai?: boolean; hourlyCost?: number; effort?: Record<string, number> }): Promise<void> {
   need(ctx, 'settings.manage');
   for (const [k, v] of Object.entries(patch)) if (typeof v === 'number' && !(v >= 0)) throw new UserError(`${k === 'priceTolerancePercent' ? 'The price tolerance' : 'Each amount'} must be zero or more.`);
   if ((patch.priceTolerancePercent ?? 0) > 25) throw new UserError('A price tolerance above 25% would let real errors through.');
+  if (patch.quotes && !(Number.isInteger(patch.quotes.count) && patch.quotes.count >= 2 && patch.quotes.count <= 5 && patch.quotes.above >= 0)) throw new UserError('Choose from two to five quotes, and an amount of zero or more.');
   const effort = patch.effort && Object.fromEntries(Object.entries(patch.effort).filter(([k, v]) => k in EFFORT && Number.isFinite(v) && v >= 0));
   await inTx(ctx, async (c) => {
     const o = await one(c, 'select settings from organisations where id = $1 for update', [c.org.id]);

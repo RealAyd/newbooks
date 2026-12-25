@@ -27,3 +27,12 @@ export function bill(o: { from: string; vat: string; ref: string; po?: string; d
     rows: [[o.item, String(o.qty), money(o.unit), '20%', money(net)]], totals: [['Net total', money(net)], ['VAT', money(vat)], ['Total due', money(net + vat)]],
   }) };
 }
+/** A quote as a supplier would send it. */
+export const quotation = (o: { from: string; ref: string; date: string; item: string; qty: number; unit: number }): { name: string; mimeType: string; buffer: Buffer } => {
+  const net = Math.round(o.qty * o.unit), vat = Math.round(net / 5);
+  return { name: `${o.ref}.pdf`, mimeType: 'application/pdf', buffer: paper({
+    title: 'Quotation', from: { name: o.from, lines: [] }, to: { name: 'Calder & Finch Ltd', lines: [] }, meta: [['Quote number', o.ref], ['Date', o.date]],
+    columns: [{ label: 'Description', w: 285 }, { label: 'Quantity', w: 60, right: true }, { label: 'Unit price', w: 77, right: true }, { label: 'Net', w: 77, right: true }],
+    rows: [[o.item, String(o.qty), money(o.unit), money(net)]], totals: [['Subtotal', money(net)], ['VAT at 20%', money(vat)], ['Total', money(net + vat)]],
+  }) };
+};

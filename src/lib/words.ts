@@ -5,6 +5,20 @@ export const listed = (xs: string[]): string => (xs.length < 2 ? xs.join('') : `
 /** Capitalises the first letter and leaves the rest alone. */
 export const upper = (s: string): string => (s ? s[0].toUpperCase() + s.slice(1) : s);
 
+/** What somebody wrote in a message themselves, without the one they were answering. */
+export function ownWords(body: string): string {
+  const at = body.search(/^[ \t]*(?:-{2,}[ ]?Original Message|_{10,}|On .{5,120}(?:\n.{0,120})?\bwrote:|From: .+\n[ \t]*(?:Sent|Date|To): )/im);
+  return (at > 0 ? body.slice(0, at) : body).split('\n').filter((l) => !/^\s*>/.test(l)).join('\n').trim() || body.trim();
+}
+const SIGNS = /^\W*(?:(?:(?:kind|kindest|best|warm|many) )?(?:regards|wishes|thanks)|thank you|cheers|sincerely|yours \w+)\W*$/i, GREETS = /^\W*(?:hi|hello|hey|dear|good (?:morning|afternoon|evening))\b/i;
+/** A message without its greeting line and signature. Whatever could be part of the answer stays, even if that leaves some clutter. */
+export function gist(words: string, from: string): string {
+  const ls = words.split('\n'), n = (l: string) => l.trim().split(/\s+/).length, name = bare(from);
+  const start = ls.length > 1 && GREETS.test(ls[0]) && n(ls[0]) < 6 && !/£|\d/.test(ls[0]) ? 1 : 0;
+  const end = ls.findIndex((l, i) => i > start && (SIGNS.test(l) || bare(l) === name) && ls.slice(start, i).some((x) => n(x) > 2) && !ls.slice(i).some((x) => x.includes('£')) && !ls.slice(i + 1).filter((x) => x.trim()).slice(0, 5).some((x) => n(x) > 3 && /[.!?]\s*$/.test(x)));
+  return ls.slice(start, end < 0 ? undefined : end).join('\n').trim() || words;
+}
+
 // Numbers and names in other people's words -------------------------------------------------------
 
 /** Letters and digits only, so spacing and punctuation make no difference. */

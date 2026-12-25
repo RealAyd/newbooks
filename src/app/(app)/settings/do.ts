@@ -15,7 +15,7 @@ export async function modules(f: FormData): Promise<Said> {
   return act(f, async (c, v) => { await saveModules(c, v.all('module').filter((m) => m in MODULES)); return 'Saved. The menu has changed to match.'; });
 }
 export async function limits(f: FormData): Promise<Said> {
-  return act(f, async (c, v) => { await saveSettings(c, { directorLimit: v.money('director', 'The amount a finance director approves'), priceTolerancePercent: v.number('percent', 'The percentage'), priceTolerancePence: v.money('pence', 'The amount'), advanceFrom: v.money('advance', 'The amount to share out'), alone: v.yes('alone') }); return 'Limits saved. They apply from now on.'; });
+  return act(f, async (c, v) => { await saveSettings(c, { directorLimit: v.money('director', 'The amount a finance director approves'), priceTolerancePercent: v.number('percent', 'The percentage'), priceTolerancePence: v.money('pence', 'The amount'), advanceFrom: v.money('advance', 'The amount to share out'), quotes: v.text('quotes') ? { count: v.number('quotes', 'The number of quotes'), above: v.moneyOr('quotesAbove', 'The amount above which quotes are needed', 0) } : null, alone: v.yes('alone') }); return 'Limits saved. They apply from now on.'; });
 }
 export async function assistant(f: FormData): Promise<Said> {
   return act(f, async (c, v) => { const on = v.yes('ai'); await saveSettings(c, { ai: on }); return on ? 'Claude is on.' : 'Claude is off. Nothing is sent to it.'; });

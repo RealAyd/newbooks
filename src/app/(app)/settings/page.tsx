@@ -10,6 +10,7 @@ import { EFFORT } from '@/server/core';
 import { smallest } from '@/server/domain/advance';
 import { bankAccounts } from '@/server/domain/banking';
 import { inboxOf, keepsMail, mailReady } from '@/server/domain/mail';
+import { quoteRule } from '@/server/domain/quotes';
 import { reclaims } from '@/server/domain/tax-codes';
 import { screen } from '@/server/session';
 import { MONTHS } from '@/lib/dates';
@@ -23,7 +24,7 @@ function BankForm({ b }: { b?: { id: string; name: string; sort_code: string | n
     <div className="buttons"><Send kind={b ? 'plain' : 'main'}>{b ? 'Save this account' : 'Add the account'}</Send></div></Form>;
 }
 export default async function Settings() {
-  const c = await screen('settings.manage'), o = c.org, s = o.settings, [banks, [{ swept }]] = await Promise.all([bankAccounts(c), c.db.q<{ swept: string | null }>('select swept_at as swept from organisations where id = $1', [o.id])]);
+  const c = await screen('settings.manage'), o = c.org, s = o.settings, rule = quoteRule(o), [banks, [{ swept }]] = await Promise.all([bankAccounts(c), c.db.q<{ swept: string | null }>('select swept_at as swept from organisations where id = $1', [o.id])]);
   const paid = banks.find((b) => b.sort_code && b.account_number), kept = keepsMail(o), inbox = inboxOf(o), effort = (k: string) => Math.round(((s.effort?.[k] ?? EFFORT[k]!.seconds) / 60) * 100) / 100, key = aiAvailable();
   return <Page title="Settings" lead={`How NewBooks works for ${o.name}. Every change here is kept in the audit trail.`}>
     <SettingsTabs on="organisation" />
@@ -39,6 +40,7 @@ export default async function Settings() {
     <Sect title="Limits" lead="What NewBooks lets through by itself, and what it passes to a person."><Form act={limits} keep>
       <div className="row"><Field label="A finance director also approves requests above" hint={`${reclaims(o, c.today) ? 'Before VAT' : 'With VAT'}, whoever has approved it already.`}><input name="director" className="n" inputMode="decimal" required defaultValue={plain(Number(s.directorLimit ?? 2_500_000))} /></Field><Field label="Share out amounts paid in advance from" hint="Suggested at month end when at least this much of a bill or a sale belongs to later months."><input name="advance" className="n" inputMode="decimal" required defaultValue={plain(smallest(c))} /></Field></div>
       <div className="row"><Field label="Accept a price this much higher (%)" hint="Compared with the price on the order. No more than 25."><input name="percent" className="n" inputMode="decimal" required defaultValue={Number(s.priceTolerancePercent ?? 1)} /></Field><Field label="And this much in total on a line" hint="An increase has to be within both. Set either to 0 to question every one."><input name="pence" className="n" inputMode="decimal" required defaultValue={plain(Number(s.priceTolerancePence ?? 1000))} /></Field></div>
+      <div className="row"><Field label="Quotes a request needs" hint="Counting the supplier it names. It waits until it has them, or somebody says why it can't."><select name="quotes" defaultValue={rule?.count ?? ''}><option value="">None</option>{[2, 3, 4, 5].map((n) => <option key={n} value={n}>{n}</option>)}</select></Field><Field label="When it is for more than" hint={`${reclaims(o, c.today) ? 'Before VAT' : 'With VAT'}. Only matters when quotes are needed.`}><input name="quotesAbove" className="n" inputMode="decimal" defaultValue={rule ? plain(rule.above) : ''} /></Field></div>
       <label className="tick"><input type="checkbox" name="alone" defaultChecked={byOnePerson(o)} /><span>One person runs everything here<small>They can approve payments, bills, journals and budgets that they prepared themself, and it is recorded that they did both. It only applies while nobody else is able to approve them.</small></span></label>
       <div className="buttons"><Send>Save limits</Send></div></Form></Sect>
     <Sect id="assistant" title="Claude" lead="NewBooks answers common questions and reads PDF invoices with its own fixed rules. Claude adds questions in any wording, and invoices that were photographed or scanned.">

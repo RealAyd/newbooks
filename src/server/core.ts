@@ -29,6 +29,8 @@ export async function audit(ctx: Ctx, entity: string, id: string | null, action:
  */
 export const EFFORT: Record<string, { label: string; seconds: number }> = {
   budget_check: { label: 'Budget checked and coding suggested on a requisition', seconds: 240 },
+  quote_request: { label: 'Supplier asked for a quote', seconds: 240 },
+  quote_read: { label: 'Quote filed and its price entered', seconds: 180 },
   po_raised: { label: 'Purchase order raised from an approved requisition', seconds: 300 },
   receipt_request: { label: 'Receiver asked to confirm a delivery', seconds: 180 },
   accrual: { label: 'Goods-received accrual posted', seconds: 300 },

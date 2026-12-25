@@ -61,6 +61,7 @@ const TOPICS: [RegExp, string][] = [
   [/(grn|goods received|deliver|receipt).*(outstanding|waiting|missing|overdue|late|not)|(outstanding|waiting|missing|overdue|late).*(grn|goods received|deliver|receipt)/, 'receipts-outstanding'],
   [/received (but|and) not (yet )?invoiced|\bgrni\b/, 'grni'], [/duplicate|paid twice|billed twice/, 'possible-duplicates'],
   [/(invoice|bill).*(hold|held|stuck|blocked|waiting|approv)|(hold|held|stuck|blocked).*(invoice|bill)/, 'invoices-on-hold'],
+  [/\bquot(e|es|ation|ations)\b.*(waiting|missing|still|need)|(waiting|missing|still|need).*\bquot(e|es|ation|ations)\b/, 'requests-waiting'], [/\bquot(e|es|ation|ations)\b/, 'quotes'],
   [/(request|requisition).*(waiting|approv|pending|outstanding)|waiting for (my |an? )?approval/, 'requests-waiting'], [/(open|outstanding).*(order|po)s?\b|\border.*(open|outstanding)/, 'open-orders'],
   [/disput/, 'disputed-sales'], [/(owe|owes|owed|owing).*\b(us|we)\b.*|debtor|receivable|overdue (customer|sales|invoice)|late (customer|payer)|who (hasn't|has not) paid/, 'aged-debtors'],
   [/(we|do we) owe|creditor|payable|owed to supplier/, 'aged-creditors'], [/chas/, 'chasing'], [/how (long|quickly|fast).*(customer|pay)/, 'customer-payment-days'],

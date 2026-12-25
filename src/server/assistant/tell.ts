@@ -20,7 +20,8 @@ export function tell(r: Report, x: Result): string {
     case 'corporation-tax': return add(`How it is worked out:\n${upTo(rows, 14, (k) => `${k} more below`, (v) => `${v.cells.label}: ${m(v.cells.amount)}${v.cells.note ? `. ${String(v.cells.note).replace(/\.?$/, '.')}` : ''}`)}`);
     case 'invoices-on-hold': return add(upTo(c, 6, (k) => `${k} more below`, (v) => `${v.supplier_ref} from ${v.supplier}, ${m(v.amount)}. ${String(v.why ?? '')}`));
     case 'chasing': return add(upTo(c, 6, (k) => `${k} more below`, (v) => `${v.number} from ${v.customer}, ${m(v.left)}, ${n(v.late)} days late.`));
-    case 'requests-waiting': return add(upTo(c, 6, (k) => `${k} more below`, (v) => `${v.number}, ${v.title}, ${m(v.value)}: waiting for the ${v.waiting}${v.over ? `. ${v.over}` : ''}.`));
+    case 'requests-waiting': return add(upTo(c, 6, (k) => `${k} more below`, (v) => `${v.number}, ${v.title}, ${m(v.value)}: waiting for ${/^(?!more quotes)[a-z]/.test(String(v.waiting)) ? 'the ' : ''}${v.waiting}${v.over ? `. ${v.over}` : ''}.`));
+    case 'quotes': return add(upTo([...c].sort((a, b) => n(b.saving) - n(a.saving)), 6, (k) => `${k} more below`, (v) => `${v.number}, ${v.title}: ${v.supplier} at ${m(v.price)}${v.other ? `, against ${m(v.asked)} from ${v.other}` : ', with no other price'}.${v.why ? ` ${v.why}` : ''}`));
     default: return first;
   }
 }
