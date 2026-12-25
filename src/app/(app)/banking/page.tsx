@@ -12,6 +12,7 @@ import { reclaims } from '@/server/domain/tax-codes';
 import { Query, isId, query, screen } from '@/server/session';
 import { isDay, showDate, showDay } from '@/lib/dates';
 import { acc, money, sum } from '@/lib/money';
+import { listed } from '@/lib/words';
 
 const PATH = '/banking';
 export default async function Bank({ searchParams }: { searchParams: Query }) {
@@ -33,10 +34,10 @@ export default async function Bank({ searchParams }: { searchParams: Query }) {
       const s = t.suggestion, found = pick?.[4][t.id] ?? [], ways = pick?.[5][t.id] ?? [], name = s?.kind === 'customer' ? names.get(s.id) : found.find((x) => x.id === s?.id)?.number;
       return <li key={t.id}>
         <div className="bank-line"><span className="when">{showDate(t.date)}</span><b>{t.description}</b><span className="n">{money(Math.abs(t.amount))}<small>{t.amount > 0 ? 'paid in' : 'paid out'}</small></span></div>
-        <p>{s?.text ?? (t.by_hand ? 'Someone undid the match NewBooks made, so it is waiting for a person.' : found.length ? `${found.length === 1 ? 'One entry' : `${found.length} entries`} in the ledger for this amount, but the dates are far apart.` : 'Nothing in the ledger is for this amount, and no rule covers it.')}</p>
+        <p>{s?.text ?? (t.by_hand ? 'Someone undid the match NewBooks made, so it is waiting for a person.' : ways.length ? `Payroll is waiting to pay this amount for ${listed(ways.map((w) => w.text), 'or')}.` : found.length ? `${found.length === 1 ? 'One entry' : `${found.length} entries`} in the ledger for this amount, but the dates are far apart.` : 'Nothing in the ledger is for this amount, and no rule covers it.')}</p>
         {pick && <div className="buttons">
           {s && name && <Form act={s.kind === 'customer' ? toCustomer : toJournal} className="plain-form"><input type="hidden" name="id" value={t.id} /><input type="hidden" name={s.kind === 'customer' ? 'customer' : 'journal'} value={s.id} /><Send>{s.kind === 'customer' ? `Yes, it is from ${name}` : `Match it to ${name}`}</Send></Form>}
-          {ways.map((w) => <Form key={w.key} act={toPay} className="plain-form"><input type="hidden" name="id" value={t.id} /><input type="hidden" name="way" value={w.key} /><Send>{ways.length > 1 ? `It paid ${w.text}` : 'Yes, that is what it paid'}</Send></Form>)}
+          {ways.map((w) => <Form key={w.key} act={toPay} className="plain-form"><input type="hidden" name="id" value={t.id} /><input type="hidden" name="way" value={w.key} /><Send>{ways.length > 1 || s?.kind !== 'pay' ? `It paid ${w.text}` : 'Yes, that is what it paid'}</Send></Form>)}
           <Open label={(s && name) || ways.length ? 'It was something else' : 'Say what it was'}><Answer id={t.id} into={t.amount > 0} text={t.description} vat={reclaims(c.org, t.date)} customers={pick[0]} accounts={pick[1].filter((a) => a.id !== bank.account_id)} departments={pick[2]} funds={pick[3]} found={found.map((x) => ({ id: x.id, label: `${showDate(x.date)}, ${x.number}, ${x.description}` }))} /></Open>
         </div>}
       </li>; })}</ul>{waiting > open.length && <p className="more">{`Showing the oldest ${open.length} of ${waiting}.`}</p>}</Sect>}

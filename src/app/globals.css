@@ -328,7 +328,7 @@ input[type=file]::file-selector-button { font: inherit; font-weight: 560; paddin
   .week { grid-template-columns: 1fr 1fr 1fr; gap: 0 10px; } .week > span:first-child { grid-column: 1 / -1; } .week.head { display: none; } .week .n { text-align: left; } .phone-only { display: block; color: var(--ink-2); font-size: 13.5px; } .week-box > .scroll, .week-box > p { margin-left: 0; }
 }
 /* Planning and month end */
-td .meter { margin-top: 5px; } td.code { white-space: nowrap; }
+td .meter { margin-top: 5px; } td.code { white-space: nowrap; } td.code .sub { white-space: normal; }
 .even table { table-layout: fixed; }
 .checks.close { gap: 0; } .checks.close li { padding: 11px 0; border-top: 1px solid var(--line); } .checks.close li:last-child { border-bottom: 1px solid var(--line); } .checks.close li > span { flex: 1; } .checks.close small { color: var(--ink-2); max-width: 70ch; }
 .accruals { border-bottom: 1px solid var(--line); margin-bottom: 16px; } .accruals li { display: flex; gap: 12px 24px; justify-content: space-between; align-items: center; padding: 11px 0; border-top: 1px solid var(--line); } .accruals .tick { flex: 1; } .accruals .field { width: 130px; margin: 0; } .accruals .dates { display: flex; gap: 14px; } .accruals .dates .field { width: 164px; } .accruals .dates input { width: 100%; min-width: 0; } .accruals .dates .field > span { font-weight: 400; font-size: 13.5px; color: var(--ink-2); }

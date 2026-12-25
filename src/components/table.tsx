@@ -25,7 +25,7 @@ export function Table<T extends Record<string, any>>({ cols, rows, href, total, 
     <thead><tr>{cols.map((c) => <th key={c.key} scope="col" className={c.kind && NUMBER.has(c.kind) ? 'n' : undefined}>{c.label || <span className="unseen">Action</span>}</th>)}</tr></thead>
     <tbody>{rows.map((r, i) => { const to = href?.(r); return <tr key={keyOf?.(r, i) ?? r.id ?? i} className={tone?.(r)}>{cols.map((c, j) => {
       const made = c.cell?.(r), body = c.cell ? (made || made === 0 ? <div className="v">{made}</div> : null) : shown(r[c.key], c.kind) || null;
-      return <td key={c.key} data-label={c.label} className={[c.kind && NUMBER.has(c.kind) ? 'n' : c.kind === 'date' ? 'date' : '', c.wide ? 'wide' : '', isCode(body) ? 'code' : ''].filter(Boolean).join(' ') || undefined}>{to && j === 0 ? <Link href={to}>{body}</Link> : body}</td>;
+      return <td key={c.key} data-label={c.label} className={[c.kind && NUMBER.has(c.kind) ? 'n' : c.kind === 'date' ? 'date' : '', c.wide ? 'wide' : '', isCode(body) || isCode(r[c.key]) ? 'code' : ''].filter(Boolean).join(' ') || undefined}>{to && j === 0 ? <Link href={to}>{body}</Link> : body}</td>;
     })}</tr>; })}</tbody>
     {last && <tfoot><tr>{cols.map((c) => <td key={c.key} data-label={c.label} className={c.kind && NUMBER.has(c.kind) ? 'n' : undefined}>{total![c.key] ?? ''}</td>)}</tr></tfoot>}
   </table></div>;
