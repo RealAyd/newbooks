@@ -15,7 +15,7 @@ export function Slips({ slips, on }: { slips: Slip[]; on?: string }) {
       {s.who && <span className="slip-who">{s.who}</span>}
       <span className="slip-foot"><span>{showDate(s.date)}</span>{s.amount !== null && <b>{money(s.amount)}</b>}</span>
     </>;
-    return <li key={i} className={`slip part-${PART[s.stage]} is-${s.state}${here ? ' here' : ''}`}>{s.href && !here ? <Link href={s.href}>{inside}</Link> : <div aria-current={here ? 'step' : undefined}>{inside}</div>}</li>;
+    return <li key={i} className={`slip part-${PART[s.stage]} is-${s.state}${s.number || s.state === 'done' ? '' : ' blank'}${here ? ' here' : ''}`}>{s.href && !here ? <Link href={s.href}>{inside}</Link> : <div aria-current={here ? 'step' : undefined}>{inside}</div>}</li>;
   })}</ol>;
 }
 export function Checks({ evidence }: { evidence: Evidence[] }) {

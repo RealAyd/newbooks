@@ -1,0 +1,58 @@
+'use server';
+import { act, Fields, inWords, linesFrom, type Said } from '@/server/act';
+import { UserError } from '@/server/context';
+import type { InvoiceIn } from '@/server/domain/payables';
+import { acceptDifference, approveRun, cancelRun, captureInvoice, decideInvoice, proposeRun, recodeInvoice, rejectInvoice, releaseRun, saveSupplier, setDispute, toggleRunItem, verifyBank } from '@/server/domain/payables';
+import { enterChecked, setAside, upload } from '@/server/domain/mail';
+import { isId, me } from '@/server/session';
+import { money } from '@/lib/money';
+
+const landed = (r: { number: string; status: string }) => `${r.number} entered. ${r.status === 'posted' ? 'It matched its order and is ready to pay.' : r.status === 'on_hold' ? 'It is on hold until it matches its order.' : r.status === 'approval' ? 'It has gone to be approved, because there is no order.' : ''}`.trim();
+export interface Read { name: string; documentId: string | null; invoiceId: string | null; said: string }
+/** Reads a few files at a time, so progress shows and one bad file never loses the others. */
+export async function readFiles(f: FormData): Promise<{ error?: string; read?: Read[] }> {
+  const c = await me();
+  try { return { read: await upload(c, await new Fields(f).files()) }; } catch (e) { return { error: inWords(e) }; }
+}
+const typed = (v: Fields): Omit<InvoiceIn, 'documentId' | 'source'> => ({
+  kind: v.text('kind') === 'credit_note' ? 'credit_note' : 'invoice', supplierId: v.id('supplier', 'a supplier'), supplierRef: v.text('ref'), invoiceDate: v.day('date', 'The invoice date'), dueDate: v.dayOr('due'),
+  poNumber: v.maybe('po'), creditsRef: v.maybe('credits'), departmentId: v.idOrNone('department'), lines: linesFrom(v.rows(), false).map((l) => ({ ...l, accountId: l.accountId || null })),
+  vat: v.text('vat') ? v.money('vat', 'The VAT') : null, gross: v.text('gross') ? v.money('gross', 'The total') : null,
+});
+export async function enter(f: FormData): Promise<Said> {
+  return act(f, async (c, v) => {
+    const doc = v.idOrNone('document'), r = doc ? await enterChecked(c, doc, typed(v)) : await captureInvoice(c, { ...typed(v), source: 'manual' });
+    return { go: `/payables/${r.id}`, said: landed(r) };
+  });
+}
+export async function putAside(f: FormData): Promise<Said> { return act(f, async (c, v) => { await setAside(c, v.id(), v.text('why')); return { go: '/work', said: 'Set aside. The file is still on record.' }; }); }
+export async function decide(f: FormData): Promise<Said> {
+  return act(f, async (c, v) => { const yes = v.text('decision') === 'approve'; await decideInvoice(c, v.id(), yes, v.text('comment')); return yes ? 'Approved.' : 'Rejected. It won\'t be paid.'; });
+}
+export async function accept(f: FormData): Promise<Said> {
+  return act(f, async (c, v) => { await acceptDifference(c, v.id(), v.text('reason'), Object.fromEntries(v.all('extra').filter(isId).map((id) => [id, v.id(`account:${id}`, 'an account for the unordered item')]))); return 'Accepted. The invoice is ready to pay, and your reason is on record.'; });
+}
+export async function dispute(f: FormData): Promise<Said> {
+  return act(f, async (c, v) => { const on = v.text('on') === 'yes'; await setDispute(c, v.id(), on, v.text('reason')); return on ? 'Marked as in dispute. It won\'t be paid until the dispute is settled.' : 'The dispute is settled, and the invoice has been checked again.'; });
+}
+export async function reject(f: FormData): Promise<Said> { return act(f, async (c, v) => { await rejectInvoice(c, v.id(), v.text('reason')); return 'Rejected. It won\'t be paid.'; }); }
+export async function recode(f: FormData): Promise<Said> {
+  return act(f, async (c, v) => { await recodeInvoice(c, v.id(), v.all('line').filter(isId).map((id) => ({ id, accountId: v.id(`account:${id}`, 'an account'), departmentId: v.idOrNone(`department:${id}`), fundId: v.idOrNone(`fund:${id}`) }))); return 'Coding changed.'; });
+}
+export async function propose(f: FormData): Promise<Said> {
+  return act(f, async (c, v) => { const r = await proposeRun(c, v.day('on', 'The payment date'), v.id('bank', 'the account to pay from'), v.dayOr('upto') ?? undefined); return { go: `/payables/runs/${r.id}`, said: `${r.number} proposes ${money(r.total)} across ${r.count} item${r.count === 1 ? '' : 's'}.` }; });
+}
+export async function toggle(f: FormData): Promise<Said> { return act(f, async (c, v) => { const on = v.text('on') === 'yes'; await toggleRunItem(c, v.id('run'), v.id('item'), on); return on ? 'Put back into the run.' : 'Taken out of the run.'; }); }
+export async function approve(f: FormData): Promise<Said> { return act(f, async (c, v) => { await approveRun(c, v.id()); return 'Approved. It can now be paid.'; }); }
+export async function release(f: FormData): Promise<Said> { return act(f, async (c, v) => { const r = await releaseRun(c, v.id()); return `${money(r.total)} recorded as paid to ${r.payments} supplier${r.payments === 1 ? '' : 's'}. Remittance advice is on its way.`; }); }
+export async function cancel(f: FormData): Promise<Said> { return act(f, async (c, v) => { await cancelRun(c, v.id()); return 'Cancelled. The invoices can go into another run.'; }); }
+export async function supplier(f: FormData): Promise<Said> {
+  return act(f, async (c, v) => {
+    const old = v.idOrNone('id'), terms = v.number('terms', 'Payment terms');
+    const id = await saveSupplier(c, { name: v.text('name'), email: v.text('email'), address: v.text('address'), vatNumber: v.text('vat'), termsDays: terms, sortCode: v.text('sort'), accountNumber: v.text('account'), defaultAccountId: v.idOrNone('usual') }, old ?? undefined);
+    if (old) return 'Supplier saved.';
+    const back = v.idOrNone('document');
+    return { go: back ? `/documents/${back}` : `/payables/suppliers/${id}`, said: 'Supplier added.' };
+  });
+}
+export async function verify(f: FormData): Promise<Said> { return act(f, async (c, v) => { if (!v.yes('called')) throw new UserError('Tick the box once you have called the supplier on a number you already hold.'); await verifyBank(c, v.id(), v.text('how')); return 'Verified. This supplier can be paid.'; }); }

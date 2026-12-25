@@ -12,6 +12,8 @@ export interface Slip {
 }
 export interface Evidence { what: string; ok: boolean; detail: string }
 export interface Event { id: number; at: string; actor: string; actor_name: string; action: string; summary: string; entity_type: string; entity_id: string }
+/** Everything recorded about these records, oldest first. */
+export const eventsFor = (ctx: Ctx, ids: string[]): Promise<Event[]> => ctx.db.q<Event>('select id, at, actor, actor_name, action, summary, entity_type, entity_id from audit_log where org_id = $1 and entity_id = any($2::uuid[]) order by id', [ctx.org.id, ids]);
 export interface Trail { title: string; party: string; slips: Slip[]; evidence: Evidence[]; events: Event[]; messages: { id: string; direction: string; kind: string; subject: string; status: string; on_date: Day }[]; related: { type: string; id: string }[] }
 
 const journalOf = async (ctx: Ctx, id: string | null) => (id ? maybe<{ id: string; number: string }>(ctx, 'select id, number from journals where org_id = $1 and id = $2', [ctx.org.id, id]) : null);
@@ -127,7 +129,7 @@ async function saleTrail(ctx: Ctx, id: string): Promise<Trail> {
 
 async function finish(ctx: Ctx, title: string, party: string, slips: Slip[], evidence: Evidence[], related: { type: string; id: string }[]): Promise<Trail> {
   const ids = related.map((r) => r.id);
-  const events = await ctx.db.q<Event>("select id, at, actor, actor_name, action, summary, entity_type, entity_id from audit_log where org_id = $1 and entity_id = any($2::uuid[]) order by id", [ctx.org.id, ids]);
+  const events = await eventsFor(ctx, ids);
   const messages = await ctx.db.q("select id, direction, kind, subject, status, on_date from messages where org_id = $1 and (entity_id = any($2::uuid[]) or id in (select in_reply_to from messages where org_id = $1 and entity_id = any($2::uuid[]))) and status <> 'discarded' order by created_at", [ctx.org.id, ids]);
   return { title, party, slips, evidence, events, messages, related };
 }

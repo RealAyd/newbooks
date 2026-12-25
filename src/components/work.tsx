@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import type { Ctx } from '@/server/context';
+import { ROLES, type Ctx, type Role } from '@/server/context';
 import { recordLink } from '@/server/reports/control';
 import { Day, daysBetween, showDay } from '@/lib/dates';
 
@@ -10,5 +10,5 @@ export const taskLink = (t: Pick<Task, 'kind' | 'entity_type' | 'entity_id'>): s
 export const dueWords = (d: Day | null, now: Day): { text: string; late: boolean } => { if (!d) return { text: '', late: false }; const n = daysBetween(now, d); return { text: n < 0 ? `${-n} day${n === -1 ? '' : 's'} late` : n === 0 ? 'Due today' : n === 1 ? 'Due tomorrow' : `Due ${showDay(d)}`, late: n < 0 }; };
 
 export function WorkList({ tasks, now, who }: { tasks: Task[]; now: Day; who?: boolean }) {
-  return <ul className="work">{tasks.map((t) => { const d = dueWords(t.due_on, now); return <li key={t.id}><Link href={taskLink(t)}>{t.title}</Link><span className={d.late ? 'due late' : 'due'}>{d.text}</span>{(t.detail || who) && <p>{[who && (t.assignee ?? 'Anyone in the role'), t.detail].filter(Boolean).join(': ')}</p>}</li>; })}</ul>;
+  return <ul className="work">{tasks.map((t) => { const d = dueWords(t.due_on, now); return <li key={t.id}><Link href={taskLink(t)}>{t.title}</Link><span className={d.late ? 'due late' : 'due'}>{d.text}</span>{(t.detail || who) && <p>{[who && (t.assignee ?? `Any ${(ROLES[t.assignee_role as Role] ?? 'colleague').toLowerCase()}`), t.detail].filter(Boolean).join(': ')}</p>}</li>; })}</ul>;
 }

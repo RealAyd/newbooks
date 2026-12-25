@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
-import { Ctx, UserError, need } from '../context';
-import { audit, maybe } from '../core';
+import { Ctx, UserError, allowed, inTx, need } from '../context';
+import { audit, maybe, one } from '../core';
+import { mayOpen } from './purchasing';
 
 export const MAX_BYTES = 10 * 1024 * 1024;
 const KINDS: Record<string, { mime: string; magic?: (b: Uint8Array) => boolean }> = {
@@ -52,6 +53,22 @@ export const shaOf = (bytes: Uint8Array): string => createHash('sha256').update(
 
 export async function store(ctx: Ctx, file: { name: string; bytes: Uint8Array } | Opened, links: { type: string; id: string }[] = []): Promise<{ id: string; text: string; mime: string; duplicate: boolean }> {
   need(ctx, 'documents.add');
+  return keep(ctx, file, links);
+}
+const HOLDS: Record<string, string> = { requisition: 'requisitions', po: 'purchase_orders', ap_invoice: 'ap_invoices', ar_invoice: 'ar_invoices', supplier: 'suppliers', customer: 'customers', contract: 'contracts', asset: 'assets', journal: 'journals', bursary: 'bursary_awards', audit_request: 'audit_requests', receipt: 'receipts', payment: 'payments', bank_transaction: 'bank_transactions' };
+/** Adds papers to a record. Someone outside finance can add a quote or a delivery note to their own request or order. */
+export async function attach(ctx: Ctx, type: string, id: string, files: { name: string; bytes: Uint8Array }[]): Promise<number> {
+  if (!files.length) throw new UserError('Choose a file first.');
+  if (files.length > 10) throw new UserError('Add up to ten files at a time.');
+  const table = HOLDS[type];
+  if (!table) throw new UserError('Files can\'t be added to that kind of record.');
+  if (!(allowed(ctx, 'documents.add') || ((type === 'requisition' || type === 'po') && await mayOpen(ctx, type, id)))) need(ctx, 'documents.add');
+  await one(ctx, `select 1 from ${table} where org_id = $1 and id = $2`, [ctx.org.id, id], 'That record was not found.');
+  const opened = await Promise.all(files.map(openFile));
+  await inTx(ctx, async (c) => { for (const f of opened) { await keep(c, f, [{ type, id }]); await audit(c, type, id, 'document added', `${f.name} added`); } });
+  return opened.length;
+}
+async function keep(ctx: Ctx, file: { name: string; bytes: Uint8Array } | Opened, links: { type: string; id: string }[]): Promise<{ id: string; text: string; mime: string; duplicate: boolean }> {
   const f = 'mime' in file ? file : await openFile(file), sha = shaOf(f.bytes);
   let doc = await maybe<{ id: string; text_content: string; mime: string }>(ctx, 'select id, text_content, mime from documents where org_id = $1 and sha256 = $2 limit 1', [ctx.org.id, sha]);
   const duplicate = !!doc;

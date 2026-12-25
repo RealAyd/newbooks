@@ -1,5 +1,5 @@
 import { Ctx, UserError, asSystem, inTx, need } from '../context';
-import { audit, finishTasks, maybe, one, raiseTask } from '../core';
+import { audit, finishTasks, maybe, one, raiseTask, sendMessage } from '../core';
 import { InvoiceIn, answerEnquiry, captureInvoice } from './payables';
 import { Reading, Transcript, check, transcribe } from './extract';
 import { Opened, openFile, shaOf, store } from './documents';
@@ -140,6 +140,28 @@ export async function sendDraft(ctx: Ctx, id: string, body: string): Promise<boo
     await audit(c, 'message', id, 'approved', `"${m.subject}" approved to send to ${m.to_addr}${body !== m.body ? ', after editing' : ''}`);
   });
   return (await deliver(ctx, [id])) > 0;
+}
+/** A reply that someone writes themselves, to a message NewBooks had no answer for. */
+export async function reply(ctx: Ctx, messageId: string, body: string): Promise<boolean> {
+  need(ctx, 'messages.manage');
+  if (body.trim().length < 2) throw new UserError('Write the reply first.');
+  const id = await inTx(ctx, async (c) => {
+    const m = await one(c, "select * from messages where org_id = $1 and id = $2 and direction = 'in' for update", [c.org.id, messageId], 'That message was not found.');
+    const out = await sendMessage(c, { kind: 'enquiry_reply', to: m.from_addr, status: 'queued', supplierId: m.supplier_id, customerId: m.customer_id, replyTo: messageId, subject: /^re:/i.test(m.subject) ? m.subject : `Re: ${m.subject}`, body: body.trim() });
+    await audit(c, 'message', messageId, 'answered', `Reply sent to ${m.from_addr}`, { replyId: out });
+    await finishTasks(c, 'read_message', messageId);
+    return out;
+  });
+  return (await deliver(ctx, [id])) > 0;
+}
+/** For a message that needs no reply. */
+export async function dealtWith(ctx: Ctx, messageId: string): Promise<void> {
+  need(ctx, 'messages.manage');
+  await inTx(ctx, async (c) => {
+    const m = await one(c, "select subject from messages where org_id = $1 and id = $2 and direction = 'in'", [c.org.id, messageId], 'That message was not found.');
+    await finishTasks(c, 'read_message', messageId);
+    await audit(c, 'message', messageId, 'dealt with', `"${m.subject}" marked as dealt with`);
+  });
 }
 export async function discardDraft(ctx: Ctx, id: string): Promise<void> {
   need(ctx, 'messages.manage');

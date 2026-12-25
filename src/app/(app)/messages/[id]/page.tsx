@@ -1,0 +1,41 @@
+import Link from 'next/link';
+import { notFound } from 'next/navigation';
+import { answer, finish, send } from '../do';
+import { Field, Form, Open, Send } from '@/components/form';
+import { Papers } from '@/components/papers';
+import { Facts, Note, Page, Sect, Status } from '@/components/ui';
+import { recordLink } from '@/server/reports/control';
+import { idOf, screen } from '@/server/session';
+import { showDate } from '@/lib/dates';
+
+const Letter = ({ m, who }: { m: any; who: string }) => <article className="letter"><header><b>{who}</b><time dateTime={m.on_date}>{showDate(m.on_date)}</time></header><p>{m.body}</p></article>;
+export default async function Message({ params }: { params: Promise<{ id: string }> }) {
+  const c = await screen('messages.manage'), id = await idOf(params);
+  const [m] = await c.db.q('select m.*, s.name as supplier, k.name as customer from messages m left join suppliers s on s.id = m.supplier_id left join customers k on k.id = m.customer_id where m.org_id = $1 and m.id = $2', [c.org.id, id]);
+  if (!m) notFound();
+  const incoming = m.direction === 'in', party = m.supplier ?? m.customer;
+  const [before, replies, invoices, tasks] = await Promise.all([
+    m.in_reply_to ? c.db.q('select * from messages where org_id = $1 and id = $2', [c.org.id, m.in_reply_to]) : [],
+    c.db.q("select * from messages where org_id = $1 and in_reply_to = $2 and status <> 'discarded' order by created_at", [c.org.id, id]),
+    incoming ? c.db.q("select distinct i.id, i.supplier_ref, i.status from document_links a join document_links b on b.document_id = a.document_id and b.entity_type = 'ap_invoice' join ap_invoices i on i.id = b.entity_id where a.org_id = $1 and a.entity_type = 'message' and a.entity_id = $2", [c.org.id, id]) : [],
+    c.db.q("select id from tasks where org_id = $1 and entity_id = $2 and kind = 'read_message' and status = 'open'", [c.org.id, id])]);
+  const editable = !incoming && ['draft', 'failed'].includes(m.status), about = recordLink(m.entity_type, m.entity_id);
+  return <Page title={m.subject} back={{ href: '/messages', label: 'Messages' }}>
+    <div className="main-side">
+      <div>
+        {m.error && <Note tone="bad"><p>This couldn't be sent. The mail server said: {m.error}</p></Note>}
+        {before.map((b) => <Letter key={b.id} m={b} who={party ?? b.from_addr} />)}
+        {editable ? <Form act={send} className="form letter-form"><input type="hidden" name="id" value={id} /><Field label={`Your reply to ${party ?? m.to_addr ?? 'them'}`} hint="NewBooks wrote this from the records as they stand. Change anything you like."><textarea name="body" rows={16} required defaultValue={m.body} /></Field><div className="buttons"><Send name="do" value="send">Send</Send><Send kind="stop" name="do" value="discard">Discard it</Send></div></Form>
+          : <Letter m={m} who={incoming ? party ?? m.from_addr : c.org.name} />}
+        {replies.map((r) => (r.status === 'draft' || r.status === 'failed' ? <Note key={r.id} tone="hold"><p>NewBooks has written a reply. <Link href={`/messages/${r.id}`}>Read it and send it</Link></p></Note> : <Letter key={r.id} m={r} who={c.org.name} />))}
+        {incoming && !replies.length && <Sect title="Reply"><Form act={answer} className="form letter-form"><input type="hidden" name="id" value={id} /><Field label={`To ${party ?? m.from_addr}`}><textarea name="body" rows={8} required /></Field><div className="buttons"><Send>Send the reply</Send></div></Form>{tasks.length > 0 && <Form act={finish} className="below"><input type="hidden" name="id" value={id} /><Send kind="plain">It needs no reply</Send></Form>}</Sect>}
+        {incoming && replies.length > 0 && <Open label="Write another reply"><Form act={answer}><input type="hidden" name="id" value={id} /><Field label="Reply"><textarea name="body" rows={6} required /></Field><div className="buttons"><Send>Send the reply</Send></div></Form></Open>}
+      </div>
+      <div>
+        <Sect title="Details"><Facts items={[['Status', <Status key="s" of="message" is={m.status} />], [incoming ? 'From' : 'To', incoming ? m.from_addr : m.to_addr ?? 'No address held'], m.supplier && ['Supplier', <Link key="p" href={`/payables/suppliers/${m.supplier_id}`}>{m.supplier}</Link>], m.customer && ['Customer', <Link key="k" href={`/receivables/customers/${m.customer_id}`}>{m.customer}</Link>], ['Date', showDate(m.on_date)], about && ['About', <Link key="a" href={about}>Open the record</Link>], ['Written by', !incoming && (m.prepared_by === 'system' ? 'NewBooks' : 'A colleague')]]} /></Sect>
+        {incoming && m.kind === 'documents' && <Sect title="Attached"><Papers c={c} type="message" id={id} none="The attachments were not kept." /></Sect>}
+        {invoices.length > 0 && <Sect title="Entered as"><ul className="papers">{invoices.map((i) => <li key={i.id}><Link href={`/payables/${i.id}`}>{i.supplier_ref}</Link><small><Status of="ap_invoice" is={i.status} /></small></li>)}</ul></Sect>}
+      </div>
+    </div>
+  </Page>;
+}

@@ -56,13 +56,13 @@ export function inWords(e: unknown): string {
   return 'Something went wrong and nothing was saved. Try again. If it keeps happening, tell your administrator.';
 }
 /** Rows from a line editor, as amounts. Blank rows are ignored. */
-export function linesFrom(rows: Record<string, string>[]): { description: string; qty: number; unitPrice: Pence; taxCode: string; accountId: string; departmentId: string | null; fundId: string | null }[] {
+export function linesFrom(rows: Record<string, string>[], needAccount = true): { description: string; qty: number; unitPrice: Pence; taxCode: string; accountId: string; departmentId: string | null; fundId: string | null }[] {
   return rows.filter((r) => r.description || r.unitPrice).map((r, i) => {
     const qty = Number((r.qty || '1').replace(/,/g, '')), unitPrice = parseMoney(r.unitPrice ?? '');
     if (!r.description) throw new UserError(`Describe line ${i + 1}.`);
     if (!Number.isFinite(qty) || qty <= 0) throw new UserError(`Line ${i + 1} needs a quantity above zero.`);
     if (unitPrice === null) throw new UserError(`Line ${i + 1} needs a price like 185.00.`);
-    if (!isId(r.accountId)) throw new UserError(`Choose an account for line ${i + 1}.`);
-    return { description: r.description, qty, unitPrice, taxCode: r.taxCode || 'S', accountId: r.accountId, departmentId: isId(r.departmentId) ? r.departmentId : null, fundId: isId(r.fundId) ? r.fundId : null };
+    if (needAccount && !isId(r.accountId)) throw new UserError(`Choose an account for line ${i + 1}.`);
+    return { description: r.description, qty, unitPrice, taxCode: r.taxCode || 'S', accountId: isId(r.accountId) ? r.accountId : '', departmentId: isId(r.departmentId) ? r.departmentId : null, fundId: isId(r.fundId) ? r.fundId : null };
   });
 }

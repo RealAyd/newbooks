@@ -81,8 +81,33 @@ async function askNext(ctx: Ctx, id: string, number: string, total: number): Pro
   const next = await maybe(ctx, "select * from approvals where org_id = $1 and entity_type = 'requisition' and entity_id = $2 and status = 'waiting' order by step limit 1", [ctx.org.id, id]);
   if (!next) return false;
   const r = await one(ctx, 'select r.title, u.name from requisitions r join users u on u.id = r.requester_id where r.org_id = $1 and r.id = $2', [ctx.org.id, id]);
-  await raiseTask(ctx, { kind: 'approve_requisition', title: `Approve ${number}: ${r.title}`, detail: `${money(total)} requested by ${r.name}. ${next.reason}.`, entity: 'requisition', entityId: id, assignee: next.approver_id, role: next.approver_role, due: addDays(ctx.today, 2) });
+  await raiseTask(ctx, { kind: 'approve_requisition', title: `Approve ${number}: ${r.title}`, detail: `${money(total)} requested by ${r.name}.${/budget holder$/.test(next.reason) ? '' : ` ${next.reason}.`}`, entity: 'requisition', entityId: id, assignee: next.approver_id, role: next.approver_role, due: addDays(ctx.today, 2) });
   return true;
+}
+
+/** A person outside finance sees what they asked for, what they receive, and what their department buys. */
+export const OWN = "(r.requester_id = $2 or r.receiver_id = $2 or r.department_id = $3 or exists (select 1 from departments m where m.id = r.department_id and m.manager_user_id = $2))";
+/** The same rule for a list. It always uses $2 and $3, for the person and their department. */
+export const scope = (ctx: Ctx): string => (allowed(ctx, 'ap.view') ? '($2::uuid is not null or $3::uuid is null)' : OWN);
+export async function mayOpen(ctx: Ctx, type: 'requisition' | 'po', id: string): Promise<boolean> {
+  need(ctx, 'purchasing.view');
+  if (allowed(ctx, 'ap.view')) return true;
+  const own = type === 'requisition' ? 'select 1 from requisitions r where r.org_id = $1 and r.id = $4' : 'select 1 from purchase_orders o join requisitions r on r.id = o.requisition_id where o.org_id = $1 and o.id = $4';
+  return !!(await maybe(ctx, `${own} and ${OWN}`, [ctx.org.id, ctx.userId, ctx.departmentId, id]))
+    || (type === 'po' && !!(await maybe(ctx, 'select 1 from purchase_orders where org_id = $1 and id = $2 and (receiver_id = $3 or department_id = $4)', [ctx.org.id, id, ctx.userId, ctx.departmentId])));
+}
+/** The person who asked can change their mind until it has been approved. The budget it held is released. */
+export async function withdraw(ctx: Ctx, id: string): Promise<void> {
+  need(ctx, 'req.create');
+  await inTx(ctx, async (c) => {
+    const r = await one(c, 'select * from requisitions where org_id = $1 and id = $2 for update', [c.org.id, id]);
+    if (r.requester_id !== c.userId) throw new UserError('Only the person who asked can withdraw a request.');
+    if (!['draft', 'submitted'].includes(r.status)) throw new UserError(`${r.number} has already been ${r.status === 'rejected' ? 'declined' : r.status}.`);
+    await c.db.q("update requisitions set status = 'cancelled' where id = $1", [id]);
+    await c.db.q("update approvals set status = 'skipped' where org_id = $1 and entity_type = 'requisition' and entity_id = $2 and status = 'waiting'", [c.org.id, id]);
+    await finishTasks(c, 'approve_requisition', id, 'cancelled');
+    await audit(c, 'requisition', id, 'withdrawn', `${r.number} withdrawn by the person who asked`);
+  });
 }
 
 export async function canDecide(ctx: Ctx, requisitionId: string): Promise<{ ok: boolean; why?: string; step?: any }> {

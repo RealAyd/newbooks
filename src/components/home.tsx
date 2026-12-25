@@ -15,7 +15,7 @@ import type { Period } from '@/server/domain/ledger';
 import { decisions, Pack } from '@/server/reports/pack';
 import { nextVatPeriod, vatReturn } from '@/server/domain/tax';
 import { Day, addDays, daysBetween, showDate, showDay } from '@/lib/dates';
-import { money, sum } from '@/lib/money';
+import { acc, money, sum } from '@/lib/money';
 
 const many = (n: number, one: string, more = `${one}s`): string => `${n} ${n === 1 ? one : more}`;
 
@@ -85,7 +85,7 @@ export async function FallsDue({ c }: { c: Ctx }) {
 export async function BudgetLeft({ c, dept }: { c: Ctx; dept: string }) {
   const rows = (await byAccount(c, c.today, dept)).filter((r) => r.budget || r.actual || r.committed || r.reserved);
   return <Sect title="What is left to spend" aside={<Link href="/budgets">Open budgets</Link>}><Table caption="What is left to spend on each account" rows={rows.map((r) => ({ ...r, id: r.account_id, promised: r.committed + r.reserved }))} tone={(r) => (r.available < 0 ? 'over' : undefined)} empty="No budget has been set for your department yet."
-    cols={[{ key: 'name', label: 'Account' }, { key: 'bar', label: 'Used and promised', cell: (r) => <Meter used={r.actual} promised={r.promised} of={r.budget} /> }, { key: 'budget', label: 'Budget', kind: 'money' }, { key: 'actual', label: 'Spent', kind: 'money' }, { key: 'promised', label: 'Promised', kind: 'money' }, { key: 'available', label: 'Left', kind: 'money', cell: (r) => <b className={r.available < 0 ? 'bad' : undefined}>{money(r.available, { round: true })}</b> }]} /></Sect>;
+    cols={[{ key: 'name', label: 'Account' }, { key: 'bar', label: 'Used and promised', cell: (r) => <Meter used={r.actual} promised={r.promised} of={r.budget} /> }, { key: 'budget', label: 'Budget', kind: 'money' }, { key: 'actual', label: 'Spent', kind: 'money' }, { key: 'promised', label: 'Promised', kind: 'money' }, { key: 'available', label: 'Left', kind: 'money', cell: (r) => <b className={r.available < 0 ? 'bad' : undefined}>{acc(r.available)}</b> }]} /></Sect>;
 }
 export async function MyRequests({ c }: { c: Ctx }) {
   const rows = await c.db.q("select r.id, r.number, r.title, r.date, r.status, s.name as supplier, (select o.status from purchase_orders o where o.requisition_id = r.id limit 1) as order_status, (select sum(round(l.qty * l.unit_price)) from requisition_lines l where l.requisition_id = r.id) as amount from requisitions r join suppliers s on s.id = r.supplier_id where r.org_id = $1 and (r.requester_id = $2 or r.receiver_id = $2) order by r.date desc, r.number desc limit 8", [c.org.id, c.userId]);

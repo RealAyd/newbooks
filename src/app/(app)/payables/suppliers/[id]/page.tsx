@@ -1,0 +1,45 @@
+import Link from 'next/link';
+import { verify } from '../../do';
+import { Field, Form, Open, Send } from '@/components/form';
+import { SupplierForm } from '@/components/supplier-form';
+import { Table } from '@/components/table';
+import { History } from '@/components/trail';
+import { Facts, Go, Note, Page, Sect, Status, Tell } from '@/components/ui';
+import { allowed, hasModule } from '@/server/context';
+import { accountsFor } from '@/server/choices';
+import { one } from '@/server/core';
+import { eventsFor } from '@/server/domain/trail';
+import { found, idOf, screen } from '@/server/session';
+import { showDate } from '@/lib/dates';
+import { money } from '@/lib/money';
+
+export default async function Supplier({ params }: { params: Promise<{ id: string }> }) {
+  const c = await screen('ap.view', 'payables'), id = await idOf(params), s = await found(one(c, 'select * from suppliers where org_id = $1 and id = $2', [c.org.id, id]));
+  const process = allowed(c, 'ap.process'), check = allowed(c, 'suppliers.bank');
+  const [[t], invoices, orders, contracts, messages, events, accounts] = await Promise.all([
+    c.db.q("select coalesce(sum(case when kind = 'credit_note' then paid - gross else gross - paid end) filter (where status not in ('paid','rejected')), 0) as owed, coalesce(sum(gross - paid) filter (where kind = 'invoice' and status not in ('paid','rejected') and due_date < $3), 0) as late, coalesce(sum(case when kind = 'credit_note' then -net else net end) filter (where status <> 'rejected' and invoice_date > ($3::date - 365)), 0) as bought, count(*) as n from ap_invoices where org_id = $1 and supplier_id = $2", [c.org.id, id, c.today]),
+    c.db.q("select id, supplier_ref, kind, invoice_date, due_date, status, disputed, case when kind = 'credit_note' then -gross else gross end as gross from ap_invoices where org_id = $1 and supplier_id = $2 order by (status not in ('paid','rejected')) desc, invoice_date desc, number desc limit 15", [c.org.id, id]),
+    c.db.q("select o.id, o.number, o.date, o.title, o.status from purchase_orders o where o.org_id = $1 and o.supplier_id = $2 order by (o.status in ('open','part_received')) desc, o.date desc limit 8", [c.org.id, id]),
+    hasModule(c.org, 'contracts') && allowed(c, 'contracts.view') ? c.db.q('select id, title, end_date, annual_value from contracts where org_id = $1 and supplier_id = $2 order by end_date', [c.org.id, id]) : [],
+    allowed(c, 'messages.manage') ? c.db.q("select id, subject, direction, status, on_date from messages where org_id = $1 and supplier_id = $2 and kind in ('enquiry','enquiry_reply','other') order by created_at desc limit 6", [c.org.id, id]) : [],
+    eventsFor(c, [id]), process ? accountsFor(c, 'buying') : []]);
+  const usual = accounts.find((a) => a.id === s.default_account_id), entered = [...events].reverse().find((e) => e.action === 'bank_changed'), mine = entered?.actor_name === c.userName;
+  return <Page title={s.name} back={{ href: '/payables/suppliers', label: 'Suppliers' }} lead={t.owed ? `You owe ${money(t.owed)}${t.late ? `, of which ${money(t.late)} is past due` : ', none of it past due'}.` : 'Nothing is owed at the moment.'} actions={process && <Go plain href={`/payables/add?supplier=${id}`}>Enter an invoice</Go>}>
+    {s.bank_account && !s.bank_verified && <Note tone="hold"><p>Payments to this supplier are stopped until someone other than the person who entered the bank details has checked them.</p></Note>}
+    <div className="main-side sect">
+      <div>
+        {s.bank_account && !s.bank_verified && check && (mine ? <Note>You entered these bank details, so someone else needs to check them.</Note> : <Sect title="Check the bank details" lead={`Sort code ${s.bank_sort_code.replace(/(\d\d)(?=\d)/g, '$1-')}, account ${s.bank_account}, entered by ${entered?.actor_name ?? 'the previous system'}. Ring the supplier and ask them to read theirs out before you compare.`}>
+          <Form act={verify}><input type="hidden" name="id" value={id} /><label className="tick"><input type="checkbox" name="called" /><span>I called on a number we already held, not one from the message that asked for the change.</span></label><Field label="Who you spoke to, and the number you called"><input name="how" required maxLength={300} /></Field><div className="buttons"><Send>They match. Allow payments</Send></div></Form></Sect>)}
+        <Sect title="Invoices" aside={t.n > 15 && <Link href={`/payables?view=all&q=${encodeURIComponent(s.name)}`}>{`All ${t.n}`}</Link>}><Table caption="Invoices" rows={invoices} href={(i) => `/payables/${i.id}`} empty="No invoices yet." cols={[{ key: 'supplier_ref', label: 'Their number', cell: (i) => <>{i.supplier_ref}{i.kind === 'credit_note' && ' (credit note)'}</> }, { key: 'invoice_date', label: 'Date', kind: 'date' }, { key: 'due_date', label: 'Due', kind: 'date' }, { key: 'gross', label: 'Total', kind: 'money' }, { key: 'status', label: 'Status', cell: (i) => <Status of="ap_invoice" is={i.disputed && i.status !== 'paid' ? 'on_hold' : i.status}>{i.disputed && i.status !== 'paid' ? 'In dispute' : undefined}</Status> }]} /></Sect>
+        {orders.length > 0 && allowed(c, 'purchasing.view') && <Sect title="Orders"><Table caption="Orders" rows={orders} href={(o) => `/purchasing/orders/${o.id}`} cols={[{ key: 'number', label: 'Order' }, { key: 'date', label: 'Date', kind: 'date' }, { key: 'title', label: 'For', wide: true }, { key: 'status', label: 'Status', cell: (o) => <Status of="po" is={o.status} /> }]} /></Sect>}
+        {process && <Sect title="Change their details"><Open label="Edit this supplier"><SupplierForm accounts={accounts} start={{ id, name: s.name, email: s.email, address: s.address, vat: s.vat_number, terms: s.terms_days, sort: s.bank_sort_code, account: s.bank_account, usual: s.default_account_id }} /></Open></Sect>}
+      </div>
+      <div>
+        <Sect title="Details"><Facts items={[['Email', s.email], ['Address', s.address && <span key="a" className="lines">{s.address}</span>], ['VAT number', s.vat_number ?? 'None held'], ['Days to pay', String(s.terms_days)], ['Usual account', usual?.label], ['Bought in the last year', `${money(t.bought)} before VAT`], ['Bank details', !s.bank_account ? <Tell key="b" tone="quiet">None held</Tell> : <span key="b">{`${s.bank_sort_code.replace(/(\d\d)(?=\d)/g, '$1-')}, ending ${s.bank_account.slice(-4)}`} {s.bank_verified ? <Tell tone="good">Checked</Tell> : <Tell tone="hold">To be checked</Tell>}</span>]]} /></Sect>
+        {contracts.length > 0 && <Sect title="Contracts"><ul className="papers">{contracts.map((k) => <li key={k.id}><Link href={`/contracts/${k.id}`}>{k.title}</Link><small>{`${money(k.annual_value)} a year, ends ${showDate(k.end_date)}`}</small></li>)}</ul></Sect>}
+        {messages.length > 0 && <Sect title="Messages"><ul className="papers">{messages.map((m) => <li key={m.id}><Link href={`/messages/${m.id}`}>{m.subject}</Link><small>{`${m.direction === 'in' ? 'From them' : m.status === 'draft' ? 'Reply to check' : 'To them'}, ${showDate(m.on_date)}`}</small></li>)}</ul></Sect>}
+        <Sect title="What happened"><History events={events} limit={15} /></Sect>
+      </div>
+    </div>
+  </Page>;
+}

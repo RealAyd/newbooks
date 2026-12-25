@@ -15,7 +15,7 @@ type Known = Record<string, [string, Tone]>;
 const SAYS: Record<string, Known> = {
   requisition: { draft: ['Draft', 'quiet'], submitted: ['Waiting for approval', 'wait'], approved: ['Approved', 'good'], rejected: ['Declined', 'bad'], ordered: ['Ordered', 'good'], cancelled: ['Cancelled', 'quiet'] },
   po: { open: ['Waiting for delivery', 'wait'], part_received: ['Partly delivered', 'hold'], received: ['Delivered', 'good'], closed: ['Closed', 'quiet'], cancelled: ['Cancelled', 'quiet'] },
-  ap_invoice: { captured: ['Being checked', 'wait'], on_hold: ['On hold', 'hold'], approval: ['Waiting for approval', 'wait'], posted: ['Ready to pay', 'good'], paid: ['Paid', 'good'], rejected: ['Rejected', 'bad'] },
+  ap_invoice: { captured: ['Being checked', 'wait'], on_hold: ['On hold', 'hold'], approval: ['Waiting for approval', 'wait'], posted: ['Approved', 'good'], paid: ['Paid', 'good'], rejected: ['Rejected', 'bad'] },
   run: { proposed: ['Waiting for approval', 'wait'], approved: ['Approved, not paid yet', 'wait'], released: ['Paid', 'good'], cancelled: ['Cancelled', 'quiet'] },
   sale: { draft: ['Draft', 'quiet'], issued: ['Sent', 'wait'], paid: ['Paid', 'good'], written_off: ['Written off', 'bad'], late: ['Late', 'bad'], disputed: ['In dispute', 'hold'] },
   journal: { draft: ['Draft', 'quiet'], pending: ['Waiting for approval', 'wait'], posted: ['Posted', 'good'], rejected: ['Declined', 'bad'] },
@@ -59,7 +59,7 @@ export function Sect({ title, aside, children, id, lead }: { title?: string; asi
   return <section className="sect" id={id}>{(title || aside) && <div className="sect-top">{title && <h2>{title}</h2>}{aside && <div className="aside">{aside}</div>}</div>}{lead && <p className="sect-lead">{lead}</p>}{children}</section>;
 }
 export function Facts({ items }: { items: ([string, ReactNode] | null | false | undefined)[] }) {
-  return <dl className="facts">{items.filter((x): x is [string, ReactNode] => !!x && x[1] !== null && x[1] !== undefined && x[1] !== '').map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>;
+  return <dl className="facts">{items.filter((x): x is [string, ReactNode] => !!x && x[1] !== null && x[1] !== undefined && x[1] !== '' && x[1] !== false).map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>;
 }
 export const Go = ({ href, children, plain }: { href: string; children: ReactNode; plain?: boolean }) => <Link className={plain ? 'btn' : 'btn main'} href={href}>{children}</Link>;
 /** A plain download. It must not be fetched ahead of time, so it isn't a Link. */

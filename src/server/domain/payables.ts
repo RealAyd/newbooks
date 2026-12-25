@@ -266,6 +266,22 @@ async function route(ctx: Ctx, inv: ApInvoice, lines: any[]): Promise<ApInvoice[
   return 'approval';
 }
 
+/** Finance sees every invoice. A budget holder sees the ones they are asked to approve and the ones for their department. */
+export async function mayOpenInvoice(ctx: Ctx, id: string): Promise<boolean> {
+  if (allowed(ctx, 'ap.view')) return true;
+  if (!allowed(ctx, 'req.approve')) return false;
+  return !!(await maybe(ctx, "select 1 from ap_invoices i where i.org_id = $1 and i.id = $2 and (i.department_id = $4 or exists (select 1 from departments d where d.id = i.department_id and d.manager_user_id = $3) or exists (select 1 from tasks t where t.org_id = i.org_id and t.entity_id = i.id and t.assignee_id = $3))", [ctx.org.id, id, ctx.userId, ctx.departmentId]));
+}
+/** Whether this person can approve it now, and if not, why. */
+export async function canApprove(ctx: Ctx, id: string): Promise<{ ok: boolean; why?: string }> {
+  const inv = await getInvoice(ctx, id);
+  if (inv.status !== 'approval') return { ok: false };
+  const t = await maybe(ctx, "select t.assignee_id, u.name from tasks t left join users u on u.id = t.assignee_id where t.org_id = $1 and t.kind = 'approve_invoice' and t.entity_id = $2 and t.status = 'open'", [ctx.org.id, id]);
+  if (t?.assignee_id !== ctx.userId && !allowed(ctx, 'ap.override')) return { ok: false };
+  const by = await maybe<{ user_id: string }>(ctx, "select user_id from audit_log where org_id = $1 and entity_id = $2 and action = 'captured' and actor = 'user' order by id limit 1", [ctx.org.id, id]);
+  return by?.user_id === ctx.userId ? { ok: false, why: 'You entered this invoice, so someone else needs to approve it.' } : { ok: true };
+}
+
 export async function decideInvoice(ctx: Ctx, id: string, approve: boolean, comment = ''): Promise<void> {
   await inTx(ctx, async (c) => {
     const inv = await getInvoice(c, id, true);
@@ -474,6 +490,18 @@ export async function approveRun(ctx: Ctx, runId: string): Promise<void> {
 }
 
 /** Records the payments once they have been sent from the bank: ledger entries, allocations and remittances. */
+export interface PayLine { supplier_id: string; name: string; sort_code: string; account: string; amount: number; reference: string }
+/** What to pay at the bank, one line for each supplier. NewBooks never moves money itself, so an approved run is paid from this list. */
+export async function payList(ctx: Ctx, runId: string): Promise<{ number: string; lines: PayLine[] }> {
+  if (!allowed(ctx, 'pay.approve')) need(ctx, 'pay.prepare');
+  const run = await one(ctx, 'select * from payment_runs where org_id = $1 and id = $2', [ctx.org.id, runId], 'That payment run was not found.');
+  if (!['approved', 'released'].includes(run.status)) throw new UserError(`${run.number} has to be approved before it can be paid.`);
+  const rows = await ctx.db.q('select s.id as supplier_id, s.name, s.bank_sort_code as sort_code, s.bank_account as account, s.bank_verified as verified, sum(x.amount) as amount from payment_run_items x join ap_invoices i on i.id = x.invoice_id join suppliers s on s.id = i.supplier_id where x.org_id = $1 and x.run_id = $2 and x.included group by s.id order by s.name', [ctx.org.id, runId]);
+  const bad = rows.find((r) => run.status === 'approved' && (!r.verified || !r.account || !r.sort_code));
+  if (bad) throw new UserError(`${bad.name}'s bank details changed after approval. Verify them, or cancel the run and prepare a new one.`);
+  if (run.status === 'approved') await audit(ctx, 'payment_run', runId, 'listed', `Payment list for ${run.number} downloaded`);
+  return { number: run.number, lines: rows.map((r) => ({ supplier_id: r.supplier_id, name: r.name, sort_code: r.sort_code ?? '', account: r.account ?? '', amount: r.amount, reference: run.number })) };
+}
 export async function releaseRun(ctx: Ctx, runId: string): Promise<{ payments: number; total: number }> {
   need(ctx, 'pay.prepare');
   return inTx(ctx, async (c) => {
@@ -592,6 +620,9 @@ export async function explain(ctx: Ctx, id: string): Promise<Explanation> {
   if (i.status === 'posted') {
     const run = await maybe(ctx, "select r.number, r.pay_date, r.status from payment_run_items x join payment_runs r on r.id = x.run_id where x.org_id = $1 and x.invoice_id = $2 and x.included and r.status in ('proposed','approved') limit 1", [ctx.org.id, id]);
     if (run) return { stage: 'In a payment run', internal: `In payment run ${run.number}, to pay on ${showDate(run.pay_date)}.`, external: `Invoice ${ref} for ${amount} is approved and is planned for payment on ${showDate(run.pay_date)}.`, waitingFor: null };
+    const [s] = await ctx.db.q('select s.bank_account, s.bank_verified from ap_invoices i join suppliers s on s.id = i.supplier_id where i.org_id = $1 and i.id = $2', [ctx.org.id, id]);
+    if (!s.bank_account) return { stage: 'Approved', internal: 'Approved, but no bank details are held for this supplier, so it can\'t go into a payment run.', external: `Invoice ${ref} for ${amount} is approved. We don't hold your bank details yet, so please send them on your letterhead.`, waitingFor: null };
+    if (!s.bank_verified) return { stage: 'Approved', internal: 'Approved, but the supplier\'s bank details have to be checked by a second person before it can be paid.', external: `Invoice ${ref} for ${amount} is approved. We need to confirm your bank details by phone before we can pay it.`, waitingFor: { name: 'the finance manager', userId: null } };
     const late = i.due_date < ctx.today;
     return { stage: 'Ready to pay', internal: `Approved. Due ${showDate(i.due_date)}${late ? ` (${relative(i.due_date, ctx.today)})` : ''}, and will be picked up by the next payment run.`, external: `Invoice ${ref} for ${amount} is approved. ${late ? 'It will be included in our next payment run.' : `It is due for payment on ${showDate(i.due_date)}.`}`, waitingFor: null };
   }
