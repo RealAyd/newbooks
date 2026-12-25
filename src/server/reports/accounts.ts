@@ -98,7 +98,7 @@ export const ACCOUNTS: Report[] = [
     add(ctx.org.sector === 'business' ? 'Profit after tax' : 'Surplus', -of((r) => r.type === 'income' || r.type === 'expense'), `/reports/profit-and-loss?from=${p.from}&to=${p.to}`);
     add('Depreciation, which is a cost but not a payment', dep);
     add('Fixed assets bought, less any sold', -of((r) => r.fs_line === 'fixed_assets') - dep, '/reports/asset-movements');
-    for (const r of rows.filter((x) => ['debtors', 'creditors', 'long_term', 'equity'].includes(x.fs_line))) {
+    for (const r of rows.filter((x) => ['debtors', 'creditors', 'long_term', 'provisions', 'equity'].includes(x.fs_line))) {
       const v = -r.amount, more = r.type === 'asset' ? v < 0 : v > 0;
       const early = r.control === 'prepayments' ? 'paid' : r.control === 'deferred' ? 'received' : null;
       add(r.fs_line === 'equity' ? r.name : early ? `${r.name} ${more ? 'went up' : 'came down'}, because ${more ? 'more' : 'less'} was ${early} in advance` : r.type === 'asset' ? `${r.name} ${more ? 'went up, so less has been received' : 'came down, so more has been received'}` : `${r.name} ${more ? 'went up, so less has been paid' : 'came down, so more has been paid'}`, v, ledger(r.id, p));

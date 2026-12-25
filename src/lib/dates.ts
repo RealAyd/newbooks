@@ -43,6 +43,8 @@ export function fyStart(fy: number, startMonth: number): Day {
   return `${y}-${String(startMonth).padStart(2, '0')}-01`;
 }
 export const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+/** Written out in full, as accounts and tax returns give it: 31 March 2027. */
+export const longDate = (d: Day): string => `${+d.slice(8, 10)} ${MONTHS[+d.slice(5, 7) - 1]} ${d.slice(0, 4)}`;
 export const fyLabel = (fy: number, startMonth: number): string => (startMonth === 1 ? String(fy) : `${fy - 1}/${String(fy).slice(2)}`);
 
 const short = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });

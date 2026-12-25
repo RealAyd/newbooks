@@ -4,7 +4,7 @@ import { audit, carryPapers, maybe, nextNumber, one, raiseTask, finishTasks, sig
 import { addDays, addMonths, Day, endOfMonth, fyLabel, fyOf, fyStart, isDay, showDate, showMonth } from '@/lib/dates';
 import { money, sum } from '@/lib/money';
 
-export interface Account { id: string; code: string; name: string; type: 'asset' | 'liability' | 'equity' | 'income' | 'expense'; fs_line: string; control: string | null; ct_treatment: string; active: boolean }
+export interface Account { id: string; code: string; name: string; type: 'asset' | 'liability' | 'equity' | 'income' | 'expense'; fs_line: string; control: string | null; ct_treatment: string; active: boolean; /** Where it goes in the yearly accounts, when that isn't the usual place for its kind. */ heading?: string | null }
 export interface Line { accountId: string; debit?: number; credit?: number; description?: string; departmentId?: string | null; fundId?: string | null; supplierId?: string | null; customerId?: string | null }
 
 /** Financial statement lines, in presentation order. */
@@ -13,13 +13,14 @@ export const FS = {
   staff_costs: { label: 'Staff costs', side: 'pl' }, premises: { label: 'Premises', side: 'pl' }, it: { label: 'IT and software', side: 'pl' },
   admin: { label: 'Administration', side: 'pl' }, depreciation: { label: 'Depreciation', side: 'pl' }, tax: { label: 'Corporation tax', side: 'pl' },
   fixed_assets: { label: 'Fixed assets', side: 'bs' }, debtors: { label: 'Debtors and prepayments', side: 'bs' }, cash: { label: 'Cash at bank', side: 'bs' },
-  creditors: { label: 'Creditors due within one year', side: 'bs' }, long_term: { label: 'Creditors due after one year', side: 'bs' }, equity: { label: 'Capital and reserves', side: 'bs' },
+  creditors: { label: 'Creditors due within one year', side: 'bs' }, long_term: { label: 'Creditors due after one year', side: 'bs' }, provisions: { label: 'Provisions', side: 'bs' }, equity: { label: 'Capital and reserves', side: 'bs' },
 } as const;
 export type FsLine = keyof typeof FS;
 /** Schools and charities have income and direct costs, not turnover and cost of sales. */
 export const lineLabel = (ctx: Pick<Ctx, 'org'>, line: FsLine): string => (ctx.org.sector === 'business' ? FS[line].label : ({ turnover: 'Income', cost_of_sales: 'Direct costs' } as Partial<Record<FsLine, string>>)[line] ?? FS[line].label);
 
-type Seed = [string, string, Account['type'], FsLine, string?, string?];
+/** Code, name, kind, statement line, what NewBooks uses it for, how tax treats it, and where it goes in the yearly accounts. */
+type Seed = [string, string, Account['type'], FsLine, string?, string?, string?];
 export const CHART: Seed[] = [
   ['0010', 'Leasehold improvements: cost', 'asset', 'fixed_assets', undefined, 'capital'], ['0011', 'Leasehold improvements: depreciation', 'asset', 'fixed_assets'],
   ['0020', 'Computer equipment: cost', 'asset', 'fixed_assets', undefined, 'capital'], ['0021', 'Computer equipment: depreciation', 'asset', 'fixed_assets', 'acc_dep'],
@@ -30,18 +31,18 @@ export const CHART: Seed[] = [
   ['2100', 'Trade creditors', 'liability', 'creditors', 'ap'], ['2110', 'Goods received not invoiced', 'liability', 'creditors', 'grni'], ['2120', 'Accruals', 'liability', 'creditors', 'accruals'], ['2130', 'Deferred income', 'liability', 'creditors', 'deferred'],
   ['2200', 'VAT on sales', 'liability', 'creditors', 'vat_out'], ['2201', 'VAT on purchases', 'liability', 'creditors', 'vat_in'], ['2202', 'VAT owed to HMRC', 'liability', 'creditors', 'vat_hmrc'],
   ['2210', 'PAYE and National Insurance', 'liability', 'creditors', 'paye'], ['2220', 'Pension contributions', 'liability', 'creditors', 'pensions'], ['2230', 'Net wages', 'liability', 'creditors', 'wages'], ['2231', 'Other deductions from pay', 'liability', 'creditors', 'pay_other'], ['2240', 'Corporation tax', 'liability', 'creditors', 'ct_liability'],
-  ['2300', 'Bank loan', 'liability', 'long_term'],
+  ['2250', 'Directors\' loan accounts', 'liability', 'creditors'], ['2300', 'Bank loan', 'liability', 'long_term'], ['2400', 'Deferred tax', 'liability', 'provisions', undefined, undefined, 'deferred_tax'],
   ['2900', 'Suspense', 'liability', 'creditors', 'suspense'],
-  ['3000', 'Share capital', 'equity', 'equity'], ['3100', 'Retained earnings', 'equity', 'equity', 'retained'],
+  ['3000', 'Share capital', 'equity', 'equity', undefined, undefined, 'share_capital'], ['3050', 'Dividends', 'equity', 'equity', undefined, undefined, 'dividends'], ['3100', 'Retained earnings', 'equity', 'equity', 'retained'],
   ['4000', 'Sales', 'income', 'turnover'], ['4010', 'Services', 'income', 'turnover'], ['4020', 'Other sales', 'income', 'turnover'],
-  ['4900', 'Other income', 'income', 'other_income'], ['4910', 'Bank interest', 'income', 'other_income'], ['4920', 'Profit or loss on disposal', 'income', 'other_income', 'disposal', 'depreciation'],
-  ['5000', 'Materials', 'expense', 'cost_of_sales'], ['5010', 'Subcontractors', 'expense', 'cost_of_sales'], ['5020', 'Equipment hire', 'expense', 'cost_of_sales'],
-  ['6000', 'Salaries', 'expense', 'staff_costs', 'salaries'], ['6010', 'Employer National Insurance', 'expense', 'staff_costs', 'employer_ni'], ['6020', 'Employer pension', 'expense', 'staff_costs', 'employer_pension'], ['6030', 'Recruitment', 'expense', 'staff_costs'], ['6040', 'Training', 'expense', 'staff_costs'], ['6050', 'Agency staff', 'expense', 'staff_costs'],
+  ['4900', 'Other income', 'income', 'other_income'], ['4910', 'Bank interest', 'income', 'other_income', undefined, undefined, 'interest_in'], ['4920', 'Profit or loss on disposal', 'income', 'other_income', 'disposal', 'depreciation'],
+  ['5000', 'Materials', 'expense', 'cost_of_sales'], ['5010', 'Subcontractors', 'expense', 'cost_of_sales', undefined, undefined, 'direct'], ['5020', 'Equipment hire', 'expense', 'cost_of_sales', undefined, undefined, 'direct'],
+  ['6000', 'Salaries', 'expense', 'staff_costs', 'salaries'], ['6010', 'Employer National Insurance', 'expense', 'staff_costs', 'employer_ni'], ['6020', 'Employer pension', 'expense', 'staff_costs', 'employer_pension'], ['6030', 'Recruitment', 'expense', 'staff_costs', undefined, undefined, 'overheads'], ['6040', 'Training', 'expense', 'staff_costs', undefined, undefined, 'overheads'], ['6050', 'Agency staff', 'expense', 'staff_costs', undefined, undefined, 'overheads'],
   ['7000', 'Rent', 'expense', 'premises'], ['7010', 'Business rates', 'expense', 'premises'], ['7020', 'Light and heat', 'expense', 'premises'], ['7030', 'Building maintenance', 'expense', 'premises'], ['7040', 'Cleaning', 'expense', 'premises'],
   ['7100', 'IT equipment under £500', 'expense', 'it'], ['7110', 'Software licences', 'expense', 'it'], ['7120', 'Telephone and internet', 'expense', 'it'],
   ['7200', 'Travel', 'expense', 'admin'], ['7210', 'Client entertaining', 'expense', 'admin', undefined, 'disallowable'], ['7300', 'Legal and professional', 'expense', 'admin'], ['7310', 'Audit and accountancy', 'expense', 'admin'], ['7320', 'Insurance', 'expense', 'admin'],
-  ['7400', 'Marketing', 'expense', 'admin'], ['7500', 'Bank charges', 'expense', 'admin'], ['7600', 'Office supplies', 'expense', 'admin'], ['7700', 'Bad debts', 'expense', 'admin', 'bad_debt'], ['7710', 'Fines and penalties', 'expense', 'admin', undefined, 'disallowable'],
-  ['8000', 'Depreciation', 'expense', 'depreciation', 'depreciation', 'depreciation'], ['9000', 'Corporation tax charge', 'expense', 'tax', 'ct_charge', 'tax'],
+  ['7400', 'Marketing', 'expense', 'admin'], ['7500', 'Bank charges', 'expense', 'admin'], ['7510', 'Loan interest', 'expense', 'admin', undefined, undefined, 'interest_out'], ['7600', 'Office supplies', 'expense', 'admin'], ['7700', 'Bad debts', 'expense', 'admin', 'bad_debt'], ['7710', 'Fines and penalties', 'expense', 'admin', undefined, 'disallowable'], ['7720', 'Gifts to charity', 'expense', 'admin', undefined, 'disallowable'],
+  ['8000', 'Depreciation', 'expense', 'depreciation', 'depreciation', 'depreciation'], ['9000', 'Corporation tax charge', 'expense', 'tax', 'ct_charge', 'tax'], ['9010', 'Deferred tax charge', 'expense', 'tax', undefined, 'tax', 'tax_later'],
 ];
 /** Business entertainment: HMRC does not allow the VAT to be reclaimed. */
 const VAT_BLOCKED = new Set(['7210']);
@@ -51,16 +52,16 @@ const EDUCATION: Seed[] = [
 ];
 
 export async function createChart(ctx: Ctx): Promise<void> {
-  const rows = ctx.org.sector === 'academy' ? [...CHART.filter((c) => !['4000', '4010', '4020', '5000', '5010', '5020', '3000'].includes(c[0])), ...EDUCATION] : CHART;
-  for (const [code, name, type, fs, control, ct] of rows)
-    await ctx.db.q('insert into accounts (org_id, code, name, type, fs_line, control, ct_treatment, vat_blocked, allowance) values ($1,$2,$3,$4,$5,$6,$7,$8,$9)', [ctx.org.id, code, name, type, fs, control ?? null, ct ?? 'allowable', VAT_BLOCKED.has(code), ['0020', '0030', '0040'].includes(code)]);
+  const rows = ctx.org.sector === 'academy' ? [...CHART.filter((c) => !['2250', '2400', '3000', '3050', '4000', '4010', '4020', '5000', '5010', '5020', '7510', '7720', '9010'].includes(c[0])), ...EDUCATION] : CHART;
+  for (const [code, name, type, fs, control, ct, heading] of rows)
+    await ctx.db.q('insert into accounts (org_id, code, name, type, fs_line, control, ct_treatment, vat_blocked, allowance, heading) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)', [ctx.org.id, code, name, type, fs, control ?? null, ct ?? 'allowable', VAT_BLOCKED.has(code), ['0020', '0030', '0040'].includes(code), heading ?? null]);
 }
 
 /** The accounts payroll posts to. An organisation that has its payroll done elsewhere may stop using any of them. */
 export const PAY_ACCOUNTS = ['wages', 'paye', 'pensions', 'pay_other', 'salaries', 'employer_ni', 'employer_pension'] as const;
 export type PayAccount = (typeof PAY_ACCOUNTS)[number];
 /** What sort of account each line of the statements holds, and how corporation tax treats it. */
-export const typeOf = (line: FsLine): Account['type'] => (['turnover', 'other_income'].includes(line) ? 'income' : line === 'equity' ? 'equity' : ['creditors', 'long_term'].includes(line) ? 'liability' : FS[line].side === 'bs' ? 'asset' : 'expense');
+export const typeOf = (line: FsLine): Account['type'] => (['turnover', 'other_income'].includes(line) ? 'income' : line === 'equity' ? 'equity' : ['creditors', 'long_term', 'provisions'].includes(line) ? 'liability' : FS[line].side === 'bs' ? 'asset' : 'expense');
 export const treatmentOf = (line: FsLine): string => (line === 'depreciation' ? 'depreciation' : line === 'tax' ? 'tax' : 'allowable');
 /** Adds an account, or renames one. The kind of account and where it appears never change once it exists, so earlier statements still agree. */
 export async function saveAccount(ctx: Ctx, a: { code: string; name: string; line: string; active?: boolean; /** Not allowed as a cost when corporation tax is worked out. */ taxed?: boolean; /** Equipment that can be written off against tax in the year it is bought. */ allowance?: boolean }, id?: string): Promise<string> {
@@ -100,6 +101,9 @@ export async function createYear(ctx: Ctx, fy: number): Promise<void> {
   }
 }
 
+/** Money between the company and its directors, which can be owed either way. */
+export const isDirectors = (a: Pick<Account, 'name' | 'type' | 'control'>): boolean => !a.control && ['asset', 'liability'].includes(a.type) && DIRECTORS.test(a.name);
+export const DIRECTORS = /\bdirectors?\b.*\b(loans?|current|accounts?)\b|\bloans? (from|to) (the )?directors?\b/i;
 export const accounts = (ctx: Ctx, where = ''): Promise<Account[]> => ctx.db.q<Account>(`select * from accounts where org_id = $1 ${where} order by code`, [ctx.org.id]);
 export const control = (ctx: Ctx, c: string): Promise<Account> => one<Account>(ctx, 'select * from accounts where org_id = $1 and control = $2 order by code limit 1', [ctx.org.id, c], `This organisation has no "${c}" control account.`);
 
