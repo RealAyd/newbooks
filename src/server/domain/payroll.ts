@@ -1,0 +1,439 @@
+import { randomUUID } from 'node:crypto';
+import { Ctx, UserError, asSystem, inTx, need } from '../context';
+import { audit, automated, finishTasks, insertAll, maybe, nextNumber, one, raiseTask, sendMessage, signOff, turnedDown, unsend } from '../core';
+import { NewJournal, post, postingDate, reverse } from './ledger';
+import { EmployeeRow, EmployerRow, STANDS, ScheduleRow, asEmployer, decideAll, employer, fullName, load, payAccounts, schedules, theEmployer, yearFor } from './pay-records';
+import { Built, Flag, Person, Typed, build, firstPeriod, periodName } from '../payroll/build';
+import { Period, Schedule, nextPeriod, periodOn, taxMonth, taxPeriod, taxYear, taxYearName, workingDay } from '../payroll/calendar';
+import { LINES, LineKind, STATUTORY } from '../payroll/slip';
+import { LAST } from '../payroll/years';
+import type { Scheme } from '../payroll/deductions';
+import { Day, addDays, addMonths, isDay, showDate } from '@/lib/dates';
+import { bp, lineTotal, money, mulDiv, sum } from '@/lib/money';
+import { listed } from '@/lib/words';
+
+export interface Run {
+  id: string; number: string; schedule_id: string; kind: 'regular' | 'extra'; starts_on: Day; ends_on: Day; pay_day: Day; bank_day: Day; tax_year: number; tax_month: number;
+  status: 'draft' | 'submitted' | 'approved' | 'paid' | 'cancelled'; submitted_by: string | null; approved_by: string | null; one_person: boolean; sent_back_by: string | null; sent_back_why: string | null; cancelled_why: string | null;
+  allowance: number; recovered: number; compensation: number; levy: number; flags: RunFlag[]; bank_account_id: string | null; journal_id: string | null; paid_on: Day | null;
+}
+export interface RunFlag extends Flag { employeeId?: string; name?: string }
+// Pay runs ---------------------------------------------------------------------------------------
+
+const getRun = (c: Ctx, id: string, lock = true): Promise<Run & { schedule: ScheduleRow }> => one(c, `select r.*, to_jsonb(s) as schedule from pay_runs r join pay_schedules s on s.id = r.schedule_id where r.org_id = $1 and r.id = $2${lock ? ' for update of r' : ''}`, [c.org.id, id], 'That pay run was not found.');
+export const runName = (r: Pick<Run, 'kind' | 'starts_on' | 'ends_on' | 'pay_day'>, s: Pick<Schedule, 'frequency'>): string => (r.kind === 'extra' ? `extra pay on ${showDate(r.pay_day)}` : periodName(s, { start: r.starts_on, end: r.ends_on }));
+interface Worked { made: { p: Person & { row: EmployeeRow }; b: Built }[]; flags: RunFlag[] }
+
+/** Works out everybody's pay for a run from what is on record now. Nothing is saved. */
+async function workOut(c: Ctx, r: Run & { schedule: ScheduleRow }): Promise<Worked> {
+  const e = await theEmployer(c), y = yearFor(r.pay_day), flags: RunFlag[] = [];
+  const typed = Map.groupBy(await c.db.q<any>('select s.employee_id, l.*, u.name as who from payslip_lines l join payslips s on s.id = l.payslip_id join users u on u.id = l.by_hand where l.org_id = $1 and s.run_id = $2 order by l.line_no', [c.org.id, r.id]), (l) => l.employee_id as string);
+  const ids = r.kind === 'extra' ? await c.db.q<{ id: string }>('select employee_id as id from payslips where org_id = $1 and run_id = $2', [c.org.id, r.id])
+    : await c.db.q<{ id: string }>('select id from employees where org_id = $1 and schedule_id = $2 and started_on <= $3 and paid_from <= $3 and (left_on is null or left_on >= $4)', [c.org.id, r.schedule_id, r.ends_on, addMonths(r.starts_on, -12)]);
+  const made: Worked['made'] = [];
+  for (const p of await load(c, ids.map((x) => x.id), r.id)) {
+    const flag = (level: Flag['level'], text: string) => flags.push({ level, text, employeeId: p.id, name: p.name });
+    if (!p.pay.length) { flag('stop', 'What they are paid hasn\'t been entered.'); continue; }
+    const b = build(p, { kind: r.kind, schedule: r.schedule, period: { start: r.starts_on, end: r.ends_on, pays: r.pay_day }, y }, asEmployer(e), (typed.get(p.id) ?? []).map((l): Typed => ({ key: l.key, kind: l.kind, name: l.name, amount: l.amount, quantity: l.quantity, rate: l.rate, accountId: l.account_id, note: l.note, by: l.who })));
+    if (r.kind === 'regular' && b.after) {
+      // Somebody who left before this period is only here when something is still due to them.
+      if (!b.lines.length) continue;
+      if (b.slip.gross <= 0) { flag('look', `They left on ${showDate(p.left)}, and have been paid ${money(-b.slip.gross)} too much. Ask them for it back, because there is no pay to take it from.`); continue; }
+    }
+    made.push({ p, b });
+  }
+  return { made, flags };
+}
+const LINE_COLS = { id: 'uuid', payslip_id: 'uuid', line_no: 'int', key: 'text', kind: 'text', name: 'text', amount: 'bigint', quantity: 'numeric', rate: 'bigint', item_id: 'uuid', absence_id: 'uuid', account_id: 'uuid', by_hand: 'uuid', was: 'bigint', note: 'text' };
+const SLIP_COLS = { id: 'uuid', run_id: 'uuid', employee_id: 'uuid', department_id: 'uuid', fund_id: 'uuid', tax_code: 'text', tax_week1: 'boolean', ni_letter: 'text', frequency: 'text', after_leaving: 'boolean', final: 'boolean', loan_plan: 'text', postgrad_loan: 'boolean', pension_relief: 'text', enrolled_on: 'date', hours: 'numeric',
+  gross: 'bigint', taxable: 'bigint', niable: 'bigint', tax: 'bigint', ni_employee: 'bigint', ni_employer: 'bigint', at_lel: 'bigint', to_pt: 'bigint', to_uel: 'bigint', student: 'bigint', postgrad: 'bigint', pension_on: 'bigint', pension_employee: 'bigint', pension_employer: 'bigint', pension_given: 'bigint', class1a: 'bigint', taken: 'bigint', deducted: 'bigint', net: 'bigint', workings: 'jsonb', flags: 'jsonb' };
+/** The figures on a payslip, as they are stored. */
+const figures = ({ p, b }: Worked['made'][number]) => ({
+  employee_id: p.id, department_id: b.pay?.departmentId ?? null, fund_id: b.pay?.fundId ?? null, tax_code: b.code, tax_week1: b.week1, ni_letter: b.letter, frequency: b.in.frequency, after_leaving: b.after, final: b.final, loan_plan: b.slip.student ? p.plan : null, postgrad_loan: !!b.slip.postgrad,
+  pension_relief: b.slip.pension ? b.in.scheme?.relief ?? null : null, enrolled_on: b.enrolled, hours: b.hours, gross: b.slip.gross, taxable: b.slip.taxable, niable: b.slip.niable, tax: b.slip.tax.tax, ni_employee: b.slip.ni.employee, ni_employer: b.slip.ni.employer, at_lel: b.slip.ni.atLel, to_pt: b.slip.ni.toPt, to_uel: b.slip.ni.toUel,
+  student: b.slip.student, postgrad: b.slip.postgrad, pension_on: b.slip.pension?.on ?? 0, pension_employee: b.slip.pension?.employee ?? 0, pension_employer: b.slip.pension?.employer ?? 0, pension_given: b.given, class1a: b.slip.class1a, taken: sum(b.slip.taken, (t) => t.amount + t.fee), deducted: b.slip.deducted, net: b.slip.net,
+});
+export interface Workings {
+  tax: { due: number; free: number; taxable: number; bands: { amount: number; rate: number; tax: number }[]; cumulative: boolean; limited: boolean }; before: { taxable: number; tax: number }; number: number; limits: Built['slip']['limits'];
+  director: { weeks: number; way: string } | null; standing: string; scheme: Scheme | null; attachable: number; sortCode: string | null; account: string | null; accountName: string | null; refund: boolean; /** What their pension was before they were put back in it. */ out: { from: Day | null; left: Day | null; refund: boolean; why: string | null } | null;
+}
+async function save(c: Ctx, r: Run, w: Worked): Promise<void> {
+  const people = new Map((await c.db.q<{ id: string; by: string; key: string }>('select s.employee_id as id, l.by_hand as by, l.key from payslip_lines l join payslips s on s.id = l.payslip_id where l.org_id = $1 and s.run_id = $2 and l.by_hand is not null', [c.org.id, r.id])).map((x) => [`${x.id} ${x.key}`, x.by]));
+  for (const t of ['payslip_orders', 'payslip_lines']) await c.db.q(`delete from ${t} where org_id = $1 and payslip_id in (select id from payslips where org_id = $1 and run_id = $2)`, [c.org.id, r.id]);
+  await c.db.q('delete from payslips where org_id = $1 and run_id = $2', [c.org.id, r.id]);
+  const slips = w.made.map((m) => ({ ...m, id: randomUUID() }));
+  await insertAll(c, 'payslips', SLIP_COLS, slips.map(({ id, p, b }) => ({
+    id, run_id: r.id, ...figures({ p, b }), flags: b.flags,
+    workings: { tax: { due: b.slip.tax.due, free: b.slip.tax.free, taxable: b.slip.tax.taxable, bands: b.slip.tax.bands, cumulative: b.slip.tax.cumulative, limited: b.slip.tax.limited }, before: { taxable: b.in.before.taxable, tax: b.in.before.tax }, number: b.after ? 1 : taxPeriod(b.in.pays, b.in.frequency).told, limits: b.slip.limits, director: b.in.director ? { weeks: b.in.director.weeks, way: b.in.director.way } : null, standing: b.standing, scheme: b.in.scheme, attachable: b.slip.attachable, sortCode: p.row.sort_code, account: p.row.account_number, accountName: p.row.account_name, refund: !!b.in.refund,
+      out: b.enrolled && p.pension === 'out' ? { from: p.pensionFrom, left: p.pensionLeft, refund: p.refund, why: p.row.pension_why } : null } satisfies Workings,
+  })));
+  await insertAll(c, 'payslip_lines', LINE_COLS, slips.flatMap(({ id, p, b }) => b.lines.map((l, i) => ({ id: randomUUID(), payslip_id: id, line_no: i + 1, key: l.key, kind: l.kind, name: l.name, amount: l.amount, quantity: l.quantity ?? null, rate: l.rate ?? null, item_id: l.itemId ?? null, absence_id: l.absenceId ?? null, account_id: l.accountId ?? null, by_hand: l.by ? people.get(`${p.id} ${l.key}`) : null, was: l.by ? l.was ?? null : null, note: l.by ? l.note ?? null : null }))));
+  await insertAll(c, 'payslip_orders', { payslip_id: 'uuid', order_id: 'uuid', amount: 'bigint', fee: 'bigint' }, slips.flatMap(({ id, b }) => b.slip.taken.map((t) => ({ payslip_id: id, order_id: t.id, amount: t.amount, fee: t.fee }))));
+  await c.db.q('update pay_runs set flags = $2 where id = $1', [r.id, JSON.stringify(w.flags)]);
+}
+/** Works a draft out again. Whatever somebody typed is kept. */
+export async function refresh(c: Ctx, runId: string): Promise<void> {
+  const r = await getRun(c, runId);
+  if (r.status !== 'draft') return;
+  // An average that couldn't be known when time away was recorded may be known now.
+  for (const x of await c.db.q<{ id: string }>("select distinct a.employee_id as id from absences a join employees e on e.id = a.employee_id where a.org_id = $1 and e.schedule_id = $2 and a.entitled and a.awe is null and not a.void and a.kind not in ('unpaid','strike')", [c.org.id, r.schedule_id])) await decideAll(c, x.id, 'open');
+  await save(c, r, await workOut(c, r));
+}
+/** After a change to somebody's record, every draft they could be in is worked out again. */
+export async function redraft(c: Ctx): Promise<void> {
+  for (const r of await c.db.q<{ id: string }>("select id from pay_runs where org_id = $1 and status = 'draft' order by pay_day, number", [c.org.id])) await refresh(c, r.id);
+}
+
+/** The next pay period that has no run yet. */
+export async function nextUnpaid(c: Ctx, s: ScheduleRow, e: EmployerRow): Promise<Period> {
+  const had = new Set((await c.db.q<{ d: Day }>("select starts_on as d from pay_runs where org_id = $1 and schedule_id = $2 and kind = 'regular' and status <> 'cancelled'", [c.org.id, s.id])).map((x) => x.d));
+  let p = firstPeriod(s, e.starts_on);
+  while (had.has(p.start)) p = nextPeriod(s, p);
+  return p;
+}
+async function addRun(c: Ctx, s: ScheduleRow, p: Period, kind: Run['kind']): Promise<string> {
+  yearFor(p.pays);
+  const number = await nextNumber(c, 'payroll');
+  const [r] = await c.db.q<{ id: string }>('insert into pay_runs (org_id, number, schedule_id, kind, starts_on, ends_on, pay_day, bank_day, tax_year, tax_month) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) returning id', [c.org.id, number, s.id, kind, p.start, p.end, p.pays, p.bank, taxYear(p.pays), taxMonth(p.pays)]);
+  return r.id;
+}
+/** Works out the next pay for a schedule, ready for somebody to check. */
+export async function prepareRun(ctx: Ctx, scheduleId: string): Promise<{ id: string; number: string }> {
+  need(ctx, 'payroll.run');
+  return inTx(ctx, async (c) => {
+    const e = await theEmployer(c), s = await one<ScheduleRow>(c, 'select * from pay_schedules where org_id = $1 and id = $2', [c.org.id, scheduleId], 'Choose how often they are paid.'), p = await nextUnpaid(c, s, e);
+    const before = await maybe<{ number: string }>(c, "select number from pay_runs where org_id = $1 and schedule_id = $2 and kind = 'regular' and status = 'draft' order by pay_day limit 1", [c.org.id, s.id]);
+    if (before) throw new UserError(`${before.number} is still being checked. Finish that one first.`);
+    if (p.start > addMonths(c.today, 2)) throw new UserError(`The next pay is for ${periodName(s, p)}, which is too far ahead.`);
+    if (!(await maybe(c, 'select 1 from employees where org_id = $1 and schedule_id = $2 and started_on <= $3 and (left_on is null or left_on >= $4) limit 1', [c.org.id, s.id, p.end, p.start]))) throw new UserError(`Nobody is paid ${s.name.toLowerCase()} for ${periodName(s, p)}.`);
+    const id = await addRun(c, s, p, 'regular');
+    await refresh(c, id);
+    const r = await getRun(c, id), n = await c.db.q<{ id: string }>('select id from payslips where run_id = $1', [id]);
+    for (const x of n) await automated(asSystem(c), 'payslip', 'payslip', x.id);
+    await audit(c, 'pay_run', id, 'prepared', `${r.number} worked out for ${runName(r, s)}: ${n.length} ${n.length === 1 ? 'person' : 'people'}`);
+    await raiseTask(asSystem(c), { kind: 'check_pay', title: `Check pay for ${runName(r, s)}`, detail: `${r.number} has been worked out for ${n.length} ${n.length === 1 ? 'person' : 'people'}, to be paid on ${showDate(r.bank_day)}. Enter any hours or changes, look at what it points out, then send it for approval.`, entity: 'pay_run', entityId: id, role: 'management_accountant', due: sooner(addDays(r.bank_day, -3), c.today) });
+    return { id, number: r.number };
+  });
+}
+const sooner = (d: Day, least: Day): Day => (d < least ? least : d);
+
+/** A payment outside the usual pay days, for people who are named. Its lines are typed. */
+export async function prepareExtra(ctx: Ctx, o: { scheduleId: string; payDay: Day; employeeIds: string[] }): Promise<{ id: string; number: string }> {
+  need(ctx, 'payroll.run');
+  if (!isDay(o.payDay) || o.payDay < addMonths(ctx.today, -1)) throw new UserError('Choose the day they will be paid.');
+  if (!o.employeeIds.length) throw new UserError('Choose who to pay.');
+  return inTx(ctx, async (c) => {
+    const e = await theEmployer(c), s = await one<ScheduleRow>(c, 'select * from pay_schedules where org_id = $1 and id = $2', [c.org.id, o.scheduleId]);
+    if (o.payDay < e.starts_on) throw new UserError(`Pay before ${showDate(e.starts_on)} was worked out somewhere else.`);
+    const who = await c.db.q<{ id: string; schedule_id: string }>('select id, schedule_id from employees where org_id = $1 and id = any($2::uuid[])', [c.org.id, o.employeeIds]);
+    if (who.length !== new Set(o.employeeIds).size || who.some((x) => x.schedule_id !== s.id)) throw new UserError('Choose people who are paid on the same days.');
+    const next = await nextUnpaid(c, s, e);
+    if (next.pays <= o.payDay && next.pays >= e.starts_on) throw new UserError(`Work out the pay for ${periodName(s, next)} first. Each payslip carries on from the one before.`);
+    await notBefore(c, who.map((x) => x.id), o.payDay, null);
+    // It belongs to the week or month it is paid in, with whatever else was paid for it.
+    let p = periodOn(s, addMonths(o.payDay, -2));
+    while (nextPeriod(s, p).pays <= o.payDay) p = nextPeriod(s, p);
+    if (s.frequency === 'month' && p.pays.slice(0, 7) < o.payDay.slice(0, 7)) p = nextPeriod(s, p);
+    const id = await addRun(c, s, { ...p, pays: o.payDay, bank: workingDay(o.payDay) }, 'extra'), r = await getRun(c, id);
+    await insertAll(c, 'payslips', { ...SLIP_COLS }, who.map((x) => ({ id: randomUUID(), run_id: id, employee_id: x.id, tax_code: '0T', tax_week1: true, ni_letter: 'A', frequency: s.frequency, after_leaving: false, final: false, postgrad_loan: false, gross: 0, taxable: 0, niable: 0, tax: 0, ni_employee: 0, ni_employer: 0, at_lel: 0, to_pt: 0, to_uel: 0, student: 0, postgrad: 0, pension_on: 0, pension_employee: 0, pension_employer: 0, pension_given: 0, class1a: 0, taken: 0, deducted: 0, net: 0, workings: {}, flags: [] })));
+    await refresh(c, id);
+    await audit(c, 'pay_run', id, 'prepared', `${r.number} started for ${runName(r, s)}: ${who.length} ${who.length === 1 ? 'person' : 'people'}`);
+    await raiseTask(asSystem(c), { kind: 'check_pay', title: `Finish ${runName(r, s)}`, detail: `Enter what each person is being paid in ${r.number}, then send it for approval.`, entity: 'pay_run', entityId: id, assignee: c.userId, role: 'management_accountant', due: r.bank_day });
+    return { id, number: r.number };
+  });
+}
+
+/** Tax is worked out on the year so far, so nobody can be paid for a day before a payslip they have already been given. */
+async function notBefore(c: Ctx, ids: string[], day: Day, number: string | null): Promise<void> {
+  const r = await maybe<{ number: string; pay_day: Day }>(c, `select r.number, r.pay_day from pay_runs r where r.org_id = $1 and r.status in ${STANDS} and (r.pay_day > $3 or (r.pay_day = $3 and r.number > $4)) and exists (select 1 from payslips s where s.run_id = r.id and s.employee_id = any($2::uuid[])) order by r.pay_day desc, r.number desc limit 1`, [c.org.id, ids, day, number ?? '~']);
+  if (r) throw new UserError(`${r.number} has been approved for ${showDate(r.pay_day)}, which is after ${showDate(day)}. Tax is worked out on the year so far, so pay them on that day or later, or cancel ${r.number} first.`);
+}
+
+const slipOf = (c: Ctx, run: Run, employeeId: string): Promise<{ id: string }> => one(c, 'select id from payslips where org_id = $1 and run_id = $2 and employee_id = $3', [c.org.id, run.id, employeeId], 'They aren\'t in this pay run.');
+const draftOnly = (r: Run): void => { if (r.status !== 'draft') throw new UserError(`${r.number} ${r.status === 'submitted' ? 'has gone for approval. Take it back first' : `is ${r.status}`}, so its payslips can't be changed.`); };
+export interface LineIn { runId: string; employeeId: string; /** A line NewBooks works out, or one entered before. Leave it out for a new one. */ key?: string | null; kind?: LineKind; name?: string; amount?: number | null; quantity?: number | null; rate?: number | null; accountId?: string | null; note?: string }
+/** Changes a line on a draft payslip, or adds one. The figure NewBooks worked out is kept beside it. */
+export async function typeLine(ctx: Ctx, l: LineIn): Promise<void> {
+  need(ctx, 'payroll.run');
+  await inTx(ctx, async (c) => {
+    const r = await getRun(c, l.runId);
+    draftOnly(r);
+    const s = await slipOf(c, r, l.employeeId), old = l.key ? await one<any>(c, 'select * from payslip_lines where org_id = $1 and payslip_id = $2 and key = $3', [c.org.id, s.id, l.key], 'That line is no longer on the payslip.') : null;
+    const kind = (old?.kind ?? l.kind) as LineKind, k = LINES[kind];
+    if (!k) throw new UserError('Choose what the line is for.');
+    if (!old && ((STATUTORY as readonly string[]).includes(kind) || kind === 'ssp')) throw new UserError('Record the time away on their page, and NewBooks works out the statutory pay.');
+    const quantity = l.quantity ?? null, rate = l.rate ?? old?.rate ?? null, minus = ['deduct', 'sacrifice'].includes(kind);
+    if (quantity !== null && !(quantity >= 0 && quantity <= 99_999)) throw new UserError('Enter a quantity of zero or more.');
+    const worked = quantity !== null && rate !== null ? lineTotal(quantity, rate) : l.amount ?? null;
+    if (worked === null) throw new UserError('Enter an amount.');
+    const amount = minus ? -Math.abs(worked) : old?.kind === 'away' ? -worked : worked, name = (l.name ?? '').trim() || old?.name || k.name, note = l.note?.trim() || null;
+    if (old && !old.key.startsWith('own:') && kind !== 'hours' && !note) throw new UserError('Say why it should be different from what NewBooks worked out.');
+    if (kind === 'expenses' && !(l.accountId ?? old?.account_id)) throw new UserError('Choose the account the expenses belong to.');
+    if (old) await c.db.q('update payslip_lines set amount = $2, quantity = $3, rate = $4, name = $5, note = $6, was = case when by_hand is null then amount else was end, by_hand = $7, account_id = coalesce($8, account_id) where id = $1', [old.id, amount, quantity ?? old.quantity, rate, name, note, c.userId, l.accountId ?? null]);
+    else await c.db.q('insert into payslip_lines (org_id, payslip_id, line_no, key, kind, name, amount, quantity, rate, account_id, by_hand, note) select $1, $2, coalesce(max(line_no), 0) + 1, $3, $4, $5, $6, $7, $8, $9, $10, $11 from payslip_lines where payslip_id = $2', [c.org.id, s.id, `own:${randomUUID()}`, kind, name, amount, quantity, rate, l.accountId ?? null, c.userId, note]);
+    await refresh(c, r.id);
+    await audit(c, 'pay_run', r.id, 'changed', `${r.number}: ${name} ${old ? 'changed' : 'added'} for ${await nameOf(c, l.employeeId)}${note ? `. ${note}` : ''}`);
+  });
+}
+const nameOf = async (c: Ctx, id: string): Promise<string> => fullName(await one<EmployeeRow>(c, 'select * from employees where org_id = $1 and id = $2', [c.org.id, id]));
+/** Takes away a line somebody added, or goes back to what NewBooks worked out. */
+export async function clearLine(ctx: Ctx, o: { runId: string; employeeId: string; key: string }): Promise<void> {
+  need(ctx, 'payroll.run');
+  await inTx(ctx, async (c) => {
+    const r = await getRun(c, o.runId);
+    draftOnly(r);
+    const s = await slipOf(c, r, o.employeeId), l = await one<any>(c, 'select * from payslip_lines where org_id = $1 and payslip_id = $2 and key = $3 and by_hand is not null', [c.org.id, s.id, o.key], 'That line is already as NewBooks worked it out.');
+    await c.db.q('delete from payslip_lines where id = $1', [l.id]);
+    await refresh(c, r.id);
+    await audit(c, 'pay_run', r.id, 'changed', `${r.number}: ${l.name} ${o.key.startsWith('own:') ? 'taken away from' : 'put back as it was worked out for'} ${await nameOf(c, o.employeeId)}`);
+  });
+}
+/** Hours for several people at once, from a time sheet or a rota. */
+export async function typeHours(ctx: Ctx, runId: string, rows: { employeeId: string; hours: number; overtime?: number | null }[]): Promise<number> {
+  need(ctx, 'payroll.run');
+  return inTx(ctx, async (c) => {
+    const r = await getRun(c, runId);
+    draftOnly(r);
+    let n = 0;
+    for (const h of rows) {
+      if (!(h.hours >= 0 && h.hours <= 999) || !((h.overtime ?? 0) >= 0)) throw new UserError(`${await nameOf(c, h.employeeId)}: enter hours of zero or more.`);
+      const s = await slipOf(c, r, h.employeeId), ls = await c.db.q<any>("select * from payslip_lines where org_id = $1 and payslip_id = $2 and kind = 'hours' and key like 'pay:%' order by line_no", [c.org.id, s.id]);
+      if (!ls.length) throw new UserError(`${await nameOf(c, h.employeeId)} is paid a salary, so hours aren't needed.`);
+      if (ls.length > 1) throw new UserError(`${await nameOf(c, h.employeeId)}'s rate changed during this time. Enter their hours at each rate on their payslip.`);
+      await c.db.q("update payslip_lines set was = case when by_hand is null then amount else was end, by_hand = $2, quantity = $3, amount = $4 where id = $1", [ls[0].id, c.userId, h.hours, lineTotal(h.hours, ls[0].rate)]);
+      n++;
+    }
+    await refresh(c, r.id);
+    await audit(c, 'pay_run', r.id, 'changed', `${r.number}: hours entered for ${n} ${n === 1 ? 'person' : 'people'}`);
+    return n;
+  });
+}
+
+export interface Totals { people: number; gross: number; tax: number; ni_employee: number; ni_employer: number; pension_employee: number; pension_employer: number; loans: number; taken: number; deducted: number; class1a: number; net: number }
+export const totals = async (ctx: Ctx, runId: string): Promise<Totals> => (await ctx.db.q<Totals>('select count(*) as people, coalesce(sum(gross),0) as gross, coalesce(sum(tax),0) as tax, coalesce(sum(ni_employee),0) as ni_employee, coalesce(sum(ni_employer),0) as ni_employer, coalesce(sum(pension_employee),0) as pension_employee, coalesce(sum(pension_employer),0) as pension_employer, coalesce(sum(student + postgrad),0) as loans, coalesce(sum(taken),0) as taken, coalesce(sum(deducted),0) as deducted, coalesce(sum(class1a),0) as class1a, coalesce(sum(net),0) as net from payslips where org_id = $1 and run_id = $2', [ctx.org.id, runId]))[0];
+const people = (n: number): string => `${n} ${n === 1 ? 'person' : 'people'}`;
+
+/** Says a draft has been checked and sends it to somebody else to approve. */
+export async function submitPay(ctx: Ctx, runId: string): Promise<void> {
+  need(ctx, 'payroll.run');
+  await inTx(ctx, async (c) => {
+    await refresh(c, runId);
+    const r = await getRun(c, runId);
+    if (r.status !== 'draft') throw new UserError(`${r.number} has already gone for approval.`);
+    const stops = [...r.flags, ...(await c.db.q<{ flags: Flag[]; name: string }>("select s.flags, e.first_names || ' ' || e.last_name as name from payslips s join employees e on e.id = s.employee_id where s.org_id = $1 and s.run_id = $2 order by e.last_name, e.first_names, e.number", [c.org.id, r.id])).flatMap((s) => s.flags.map((f): RunFlag => ({ ...f, name: s.name })))].filter((f) => f.level === 'stop');
+    if (stops.length) throw new UserError(`${stops.slice(0, 3).map((f) => `${f.name}: ${f.text}`).join(' ')}${stops.length > 3 ? ` There are ${stops.length - 3} more to put right.` : ''}`);
+    const early = await maybe<{ number: string }>(c, "select number from pay_runs where org_id = $1 and schedule_id = $2 and status in ('draft','submitted') and (pay_day, number) < ($3, $4) order by pay_day, number limit 1", [c.org.id, r.schedule_id, r.pay_day, r.number]);
+    if (early) throw new UserError(`${early.number} comes first, because each payslip carries on from the one before. Finish it, or cancel it.`);
+    await notBefore(c, (await c.db.q<{ id: string }>('select employee_id as id from payslips where org_id = $1 and run_id = $2', [c.org.id, r.id])).map((x) => x.id), r.pay_day, r.number);
+    const t = await totals(c, r.id);
+    if (!t.people || (!t.gross && !t.net)) throw new UserError('Nobody is being paid anything in this run.');
+    await c.db.q("update pay_runs set status = 'submitted', submitted_by = $2, submitted_at = nb_now(), sent_back_by = null, sent_back_why = null where id = $1", [r.id, c.userId]);
+    await finishTasks(c, ['check_pay', 'turned_down'], r.id);
+    await audit(c, 'pay_run', r.id, 'submitted', `${r.number} checked and sent for approval: ${people(t.people)}, ${money(t.net)} to pay`);
+    await raiseTask(asSystem(c), { not: [c.userId], kind: 'approve_pay', title: `Approve pay for ${runName(r, r.schedule)}`, detail: `${people(t.people)}, ${money(t.net)} to pay on ${showDate(r.bank_day)}. Checked by ${c.userName}.`, entity: 'pay_run', entityId: r.id, role: 'finance_manager', due: r.bank_day, high: true });
+  });
+}
+/** Whoever approves sends it back with a reason, or whoever sent it takes it back. */
+export async function sendBack(ctx: Ctx, runId: string, why: string): Promise<void> {
+  await inTx(ctx, async (c) => {
+    const r = await getRun(c, runId), own = r.submitted_by === c.userId;
+    if (r.status !== 'submitted') throw new UserError(`${r.number} isn't waiting for approval.`);
+    need(c, own ? 'payroll.run' : 'payroll.approve');
+    if (!own && !why.trim()) throw new UserError('Say why you are sending it back, so whoever checked it knows what to change.');
+    const t = await totals(c, r.id);
+    await c.db.q("update pay_runs set status = 'draft', submitted_by = null, submitted_at = null, sent_back_by = $2, sent_back_why = $3 where id = $1", [r.id, own ? null : c.userId, own ? null : why.trim()]);
+    await refresh(c, r.id);
+    await finishTasks(c, 'approve_pay', r.id, 'cancelled');
+    await audit(c, 'pay_run', r.id, own ? 'withdrawn' : 'rejected', own ? `${r.number} taken back by the person who sent it` : `${r.number} sent back: ${why.trim()}`);
+    if (!own) await turnedDown(c, { entity: 'pay_run', entityId: r.id, title: `${r.number} was sent back: ${money(t.net)} to ${people(t.people)}`, why, to: r.submitted_by });
+    else await raiseTask(asSystem(c), { kind: 'check_pay', title: `Check pay for ${runName(r, r.schedule)}`, detail: `${r.number} was taken back so that it could be changed.`, entity: 'pay_run', entityId: r.id, assignee: c.userId, role: 'management_accountant', due: sooner(addDays(r.bank_day, -3), c.today) });
+  });
+}
+
+/** What the employer may keep back, or owes on top, once this run is counted. Each is the total for the year less what earlier runs had. */
+async function employerSide(c: Ctx, e: EmployerRow, r: Run): Promise<Pick<Run, 'allowance' | 'recovered' | 'compensation' | 'levy'>> {
+  const y = yearFor(r.pay_day), b = e.before.year === r.tax_year ? e.before : {};
+  const [s] = await c.db.q<{ er: number; bill: number }>(`select coalesce(sum(s.ni_employer),0) as er, coalesce(sum(s.niable) filter (where s.ni_letter <> 'X'),0) as bill from payslips s join pay_runs r on r.id = s.run_id where s.org_id = $1 and r.tax_year = $2 and (r.status in ${STANDS} or r.id = $3)`, [c.org.id, r.tax_year, r.id]);
+  const [f] = await c.db.q<{ family: number }>(`select coalesce(sum(l.amount),0) as family from payslip_lines l join payslips s on s.id = l.payslip_id join pay_runs r on r.id = s.run_id where l.org_id = $1 and l.kind = any($4::text[]) and r.tax_year = $2 and (r.status in ${STANDS} or r.id = $3)`, [c.org.id, r.tax_year, r.id, [...STATUTORY]]);
+  const [had] = await c.db.q<{ allowance: number; recovered: number; compensation: number; levy: number }>(`select coalesce(sum(allowance),0) as allowance, coalesce(sum(recovered),0) as recovered, coalesce(sum(compensation),0) as compensation, coalesce(sum(levy),0) as levy from pay_runs where org_id = $1 and tax_year = $2 and status in ${STANDS}`, [c.org.id, r.tax_year]);
+  const old = await c.db.q<{ ni: { employer: number }[]; statutory: Record<string, number> }>('select ni, statutory from employee_before where org_id = $1 and year = $2', [c.org.id, r.tax_year]);
+  const employerNi = s.er + sum(old, (x) => sum(x.ni, (n) => n.employer)), family = f.family + sum(old, (x) => sum(STATUTORY.map((k) => x.statutory[k] ?? 0), (n) => n));
+  return {
+    allowance: e.allowance ? Math.min(y.allowance, employerNi) - had.allowance - (b.allowance ?? 0) : 0,
+    recovered: (e.small_employer ? family : bp(family, y.recover.usual)) - had.recovered - (b.recovered ?? 0), compensation: (e.small_employer ? bp(family, y.recover.small - 10_000) : 0) - had.compensation - (b.compensation ?? 0),
+    levy: e.levy ? Math.max(0, bp(s.bill + (b.paybill ?? 0), y.levy.rate) - mulDiv(y.levy.allowance, r.tax_month, 12)) - had.levy - (b.levy ?? 0) : 0,
+  };
+}
+
+/** The entry an approved run makes: what it cost each department, and what is now owed to people, HMRC, the pension provider and others. */
+async function entries(c: Ctx, r: Run & { schedule: ScheduleRow }, side: Awaited<ReturnType<typeof employerSide>>): Promise<NewJournal> {
+  const a = await payAccounts(c), slips = await c.db.q<any>('select * from payslips where org_id = $1 and run_id = $2', [c.org.id, r.id]), lines = Map.groupBy(await c.db.q<any>('select l.* from payslip_lines l join payslips s on s.id = l.payslip_id where l.org_id = $1 and s.run_id = $2', [c.org.id, r.id]), (l) => l.payslip_id as string);
+  const fees = new Map((await c.db.q<{ id: string; fee: number }>('select o.payslip_id as id, sum(o.fee) as fee from payslip_orders o join payslips s on s.id = o.payslip_id where o.org_id = $1 and s.run_id = $2 group by 1', [c.org.id, r.id])).map((x) => [x.id, x.fee]));
+  const what = runName(r, r.schedule), sums = new Map<string, { accountId: string; departmentId: string | null; fundId: string | null; description: string; amount: number }>();
+  const put = (accountId: string, amount: number, description: string, departmentId: string | null = null, fundId: string | null = null) => { const k = `${accountId} ${departmentId} ${fundId} ${description}`, x = sums.get(k); if (x) x.amount += amount; else sums.set(k, { accountId, departmentId, fundId, description, amount }); };
+  const spend = new Map<string | null, number>();
+  for (const s of slips) {
+    const d = s.department_id as string | null, f = s.fund_id as string | null, fee = fees.get(s.id) ?? 0;
+    for (const l of lines.get(s.id) ?? []) { const k = LINES[l.kind as LineKind]; if (k.cash && l.kind !== 'deduct') put(l.account_id ?? a.salaries.id, l.amount, `Pay for ${what}`, d, f); else if (l.kind === 'deduct') put(l.account_id ?? a.pay_other.id, l.amount, `Taken from pay for ${what}`, null, f); }
+    put(a.salaries.id, -s.pension_given - fee, `Pay for ${what}`, d, f);
+    put(a.employer_ni.id, s.ni_employer + s.class1a, `Employer National Insurance for ${what}`, d, f);
+    put(a.employer_pension.id, s.pension_employer, `Employer pension for ${what}`, d, f);
+    put(a.paye.id, -(s.tax + s.ni_employee + s.ni_employer + s.class1a + s.student + s.postgrad), `Owed to HMRC for ${what}`, null, f);
+    put(a.pensions.id, -(s.pension_employee + s.pension_employer), `Pension contributions for ${what}`, null, f);
+    put(a.pay_other.id, -(s.taken - fee), `Taken from pay for ${what}`, null, f);
+    put(a.wages.id, -s.net, `Net pay for ${what}`, null, f);
+    spend.set(f, (spend.get(f) ?? 0) + s.gross);
+  }
+  // These are for the employer as a whole, so they go with the fund that pays most of the wages.
+  const fund = [...spend].sort((x, y) => y[1] - x[1])[0]?.[0] ?? null, both = (cost: string, amount: number, text: string) => { put(a.paye.id, amount, text, null, fund); put(cost, -amount, text, null, fund); };
+  both(a.employer_ni.id, side.allowance, 'Employment Allowance'); both(a.salaries.id, side.recovered + side.compensation, 'Family leave pay reclaimed from HMRC'); both(a.employer_ni.id, -side.levy, 'Apprenticeship Levy');
+  const order = (await c.db.q<{ id: string }>('select id from accounts where org_id = $1 order by type = \'expense\' desc, code', [c.org.id])).map((x) => x.id), depts = (await c.db.q<{ id: string }>('select id from departments where org_id = $1 order by code', [c.org.id])).map((x) => x.id);
+  const list = [...sums.values()].filter((x) => x.amount).sort((x, y) => order.indexOf(x.accountId) - order.indexOf(y.accountId) || x.description.localeCompare(y.description) || depts.indexOf(x.departmentId ?? '') - depts.indexOf(y.departmentId ?? '') || String(x.fundId).localeCompare(String(y.fundId)));
+  return { date: await postingDate(c, r.ends_on < r.pay_day ? r.ends_on : r.pay_day), description: `Payroll for ${what}`, source: 'payroll', sourceId: r.id, lines: list.map((x) => ({ accountId: x.accountId, departmentId: x.departmentId, fundId: x.fundId, description: x.description, ...(x.amount > 0 ? { debit: x.amount } : { credit: -x.amount }) })) };
+}
+
+/** A second person's approval. It posts the payroll, enrols whoever has to be in the pension, and gives everybody their payslip. */
+export async function approvePay(ctx: Ctx, runId: string): Promise<{ net: number; people: number }> {
+  need(ctx, 'payroll.approve');
+  return inTx(ctx, async (c) => {
+    const r = await getRun(c, runId), e = await theEmployer(c);
+    if (r.status !== 'submitted') throw new UserError(`${r.number} isn't waiting for approval.`);
+    const alone = await signOff(c, 'payroll.approve', r.submitted_by, 'You checked this pay run, so someone else needs to approve it.'), t = await totals(c, r.id);
+    if (t.net > c.approvalLimit) throw new UserError(`This run pays ${money(t.net)}, above your ${money(c.approvalLimit)} limit. Someone with a higher limit needs to approve it.`);
+    // Whatever has changed on somebody's record since has to be seen by whoever checks the run, not slip through here.
+    const now = await workOut(c, r), kept = await c.db.q<any>('select s.*, coalesce((select jsonb_agg(jsonb_build_array(l.key, l.amount) order by l.key) from payslip_lines l where l.payslip_id = s.id), \'[]\') as ls from payslips s where s.org_id = $1 and s.run_id = $2', [c.org.id, r.id]);
+    const print = (f: Record<string, unknown>, ls: [string, number][]) => JSON.stringify([...['tax_code', 'tax_week1', 'ni_letter', 'gross', 'taxable', 'niable', 'tax', 'ni_employee', 'ni_employer', 'student', 'postgrad', 'pension_employee', 'pension_employer', 'taken', 'deducted', 'net', 'department_id', 'fund_id', 'enrolled_on'].map((k) => f[k] ?? null), [...ls].sort((x, y) => (x[0] < y[0] ? -1 : 1))]);
+    const was = new Map(kept.map((k) => [k.employee_id as string, print(k, k.ls)])), changed = [...now.made.filter(({ p, b }) => was.get(p.id) !== print(figures({ p, b }), b.lines.map((l) => [l.key, l.amount]))).map(({ p }) => p.name), ...(await Promise.all(kept.filter((k) => !now.made.some(({ p }) => p.id === k.employee_id)).map((k) => nameOf(c, k.employee_id))))];
+    if (changed.length) throw new UserError(`The record of ${listed(changed.slice(0, 4))}${changed.length > 4 ? ` and ${changed.length - 4} more` : ''} has changed since this was checked. Send it back so that it is worked out again.`);
+    const side = await employerSide(c, e, r), j = await post(asSystem(c), await entries(c, r, side));
+    await c.db.q("update pay_runs set status = 'approved', approved_by = $2, approved_at = nb_now(), one_person = $3, allowance = $4, recovered = $5, compensation = $6, levy = $7, journal_id = $8 where id = $1", [r.id, c.userId, !!alone, side.allowance, side.recovered, side.compensation, side.levy, j.id]);
+    await finishTasks(c, 'approve_pay', r.id);
+    await audit(c, 'pay_run', r.id, 'approved', `${r.number} approved${alone}: ${people(t.people)}, ${money(t.net)} to pay`);
+    await automated(asSystem(c), 'pay_posted', 'pay_run', r.id);
+    await enrolments(c, r, now);
+    if (t.net > 0) await raiseTask(asSystem(c), { kind: 'pay_people', title: `Pay ${people(t.people)} for ${runName(r, r.schedule)}`, detail: `${money(t.net)} has to reach them on ${showDate(r.bank_day)}. Download the payments from ${r.number}, make them at your bank, then record them.`, entity: 'pay_run', entityId: r.id, role: 'management_accountant', due: r.bank_day, high: true });
+    await tell(c, r);
+    // Whatever comes next was worked out without this run.
+    await redraft(c);
+    return { net: t.net, people: t.people };
+  });
+}
+async function enrolments(c: Ctx, r: Run, w: Worked): Promise<void> {
+  const e = await theEmployer(c), sys = asSystem(c);
+  for (const { p, b } of w.made.filter((x) => x.b.enrolled)) {
+    await c.db.q("update employees set pension = 'in', pension_from = $2, pension_left = null, pension_refund = false, pension_why = null where id = $1", [p.id, b.enrolled]);
+    await audit(sys, 'employee', p.id, 'enrolled', `${p.name} enrolled in ${e.pension_name} from ${showDate(b.enrolled)}`);
+    await automated(sys, 'enrolled', 'employee', p.id);
+    const by = addDays(b.enrolled!, 42);
+    await raiseTask(sys, { kind: 'pension_duty', title: `Tell ${p.name} about their pension`, detail: `They have been in ${e.pension_name} since ${showDate(b.enrolled)}. The law gives you until ${showDate(by)} to write to them. A letter is on their page.`, entity: 'employee', entityId: p.id, role: 'management_accountant', due: by });
+  }
+  // Everybody who left the pension is put back in every three years.
+  if (e.reenrol_on && e.reenrol_on >= r.starts_on && e.reenrol_on <= r.ends_on) {
+    await c.db.q('update payroll_employer set reenrol_on = $2 where org_id = $1', [c.org.id, addMonths(e.reenrol_on, 36)]);
+    await raiseTask(sys, { kind: 'pension_duty', title: 'Tell The Pensions Regulator that you have re-enrolled your staff', detail: `Re-enrolment was on ${showDate(e.reenrol_on)}. You have to complete the re-declaration by ${showDate(addDays(addMonths(e.reenrol_on, 5), -1))}, even if nobody was put back. The next one is on ${showDate(addMonths(e.reenrol_on, 36))}.`, entity: 'pay_run', entityId: r.id, role: 'management_accountant', due: addDays(addMonths(e.reenrol_on, 5), -1) });
+  }
+}
+/** People who can sign in are told their payslip is there. The message has no figures in it. */
+async function tell(c: Ctx, r: Run & { schedule: ScheduleRow }): Promise<void> {
+  const rows = await c.db.q<{ id: string; name: string; email: string }>('select s.id, u.name, u.email from payslips s join employees e on e.id = s.employee_id join memberships m on m.org_id = e.org_id and m.user_id = e.user_id and m.active join users u on u.id = e.user_id where s.org_id = $1 and s.run_id = $2 order by e.number', [c.org.id, r.id]), what = runName(r, r.schedule);
+  for (const p of rows) await sendMessage(asSystem(c), { kind: 'payslip', to: p.email, status: 'queued', entity: 'payslip', entityId: p.id, subject: `Your payslip for ${what}`, body: `${p.name},\n\nYour payslip for ${what} is ready. You will be paid on ${showDate(r.bank_day)}.\n\nPlease open NewBooks to see it.\n\n${c.org.name}` });
+}
+
+/** Stops a run that nobody has been paid from yet. One that was approved comes out of the ledger, so it can be worked out again. */
+export async function cancelPay(ctx: Ctx, runId: string, why = ''): Promise<void> {
+  await inTx(ctx, async (c) => {
+    const r = await getRun(c, runId), was = r.status;
+    need(c, was === 'approved' ? 'payroll.approve' : 'payroll.run');
+    if (was === 'paid') throw new UserError(`${r.number} has been paid. Put anything wrong right in the next pay run.`);
+    if (was === 'cancelled') throw new UserError(`${r.number} is already cancelled.`);
+    if (was === 'approved') {
+      if (!why.trim()) throw new UserError('Say why it is being cancelled.');
+      const next = await maybe<{ number: string }>(c, `select x.number from pay_runs x where x.org_id = $1 and x.status in ${STANDS} and x.id <> $2 and (x.pay_day, x.number) > ($3, $4) and exists (select 1 from payslips a join payslips b on b.employee_id = a.employee_id where a.run_id = $2 and b.run_id = x.id) order by x.pay_day limit 1`, [c.org.id, r.id, r.pay_day, r.number]);
+      if (next) throw new UserError(`${next.number} has been approved since, and carries on from this one. Put anything wrong right in the next pay run.`);
+      const j = await one<{ date: Day }>(c, 'select date from journals where org_id = $1 and id = $2', [c.org.id, r.journal_id]);
+      await reverse(asSystem(c), r.journal_id!, await postingDate(c, j.date), `${r.number} was cancelled: ${why.trim()}`);
+      const back = await c.db.q<{ id: string }>(`update employees e set pension = case when s.workings->'out' = 'null' then 'assess' else 'out' end, pension_from = (s.workings#>>'{out,from}')::date, pension_left = (s.workings#>>'{out,left}')::date, pension_refund = coalesce((s.workings#>>'{out,refund}')::boolean, false), pension_why = s.workings#>>'{out,why}'
+        from payslips s where s.run_id = $2 and s.employee_id = e.id and s.enrolled_on is not null and e.org_id = $1 and e.pension = 'in' and e.pension_from = s.enrolled_on returning e.id`, [c.org.id, r.id]);
+      const e = await theEmployer(c), again = e.reenrol_on && addMonths(e.reenrol_on, -36);
+      if (again && again >= r.starts_on && again <= r.ends_on) { await c.db.q('update payroll_employer set reenrol_on = $2 where org_id = $1', [c.org.id, again]); await finishTasks(c, 'pension_duty', r.id, 'cancelled'); }
+      for (const x of back) await finishTasks(c, 'pension_duty', x.id, 'cancelled');
+      for (const s of await c.db.q<{ id: string }>('select id from payslips where org_id = $1 and run_id = $2', [c.org.id, r.id])) await unsend(c, 'payslip', s.id);
+    }
+    await c.db.q("update pay_runs set status = 'cancelled', cancelled_why = $2 where id = $1", [r.id, why.trim() || null]);
+    await finishTasks(c, ['check_pay', 'approve_pay', 'pay_people', 'turned_down'], r.id, 'cancelled');
+    await audit(c, 'pay_run', r.id, 'cancelled', `${r.number} cancelled${why.trim() ? `: ${why.trim()}` : ''}`);
+    await redraft(c);
+  });
+}
+
+// Paying people ----------------------------------------------------------------------------------
+
+export interface PayTo { employeeId: string; number: string; name: string; sortCode: string; account: string; amount: number; reference: string; /** Their details have changed since the run was approved. */ moved: boolean }
+/** Who to pay from an approved run, to the details that were approved. */
+export async function wageList(ctx: Ctx, runId: string): Promise<{ run: Run; lines: PayTo[]; without: string[] }> {
+  need(ctx, 'payroll.view');
+  const r = await getRun(ctx, runId, false);
+  if (!['approved', 'paid'].includes(r.status)) throw new UserError(`${r.number} has to be approved before anybody can be paid.`);
+  const rows = await ctx.db.q<any>('select s.net, s.workings, e.id, e.number, e.first_names, e.last_name, e.sort_code, e.account_number, e.account_name from payslips s join employees e on e.id = s.employee_id where s.org_id = $1 and s.run_id = $2 and s.net > 0 order by lower(e.last_name), lower(e.first_names), e.number', [ctx.org.id, runId]);
+  const has = rows.filter((x) => x.workings.account);
+  return { run: r, without: rows.filter((x) => !x.workings.account).map(fullName), lines: has.map((x) => ({ employeeId: x.id, number: x.number, name: x.workings.accountName || fullName(x), sortCode: x.workings.sortCode, account: x.workings.account, amount: x.net, reference: `${ctx.org.name.replace(/[^A-Za-z0-9 ]/g, '').slice(0, 11).trim().toUpperCase()} PAY`, moved: x.sort_code !== x.workings.sortCode || x.account_number !== x.workings.account })) };
+}
+/** Records that people have been paid, which is what the bank statement is matched to. */
+export async function recordPaid(ctx: Ctx, runId: string, o: { date: Day; bankAccountId?: string | null }): Promise<{ net: number; journals: string[] }> {
+  need(ctx, 'payroll.run');
+  return inTx(ctx, async (c) => {
+    const r = await getRun(c, runId), e = await theEmployer(c), a = await payAccounts(c);
+    if (r.status !== 'approved') throw new UserError(r.status === 'paid' ? `${r.number} is already recorded as paid.` : `${r.number} must be approved first.`);
+    if (!isDay(o.date) || o.date > c.today || o.date < addDays(r.starts_on, -1)) throw new UserError('Enter the day they were paid, today or earlier.');
+    const bank = await one<{ id: string; name: string; account_id: string }>(c, 'select id, name, account_id from bank_accounts where org_id = $1 and id = $2', [c.org.id, o.bankAccountId ?? e.bank_account_id], 'Choose the account they were paid from.');
+    const slips = await c.db.q<{ id: string; employee_id: string; number: string; net: number }>('select s.id, s.employee_id, e.number, s.net from payslips s join employees e on e.id = s.employee_id where s.org_id = $1 and s.run_id = $2 and s.net <> 0 order by e.number', [c.org.id, r.id]), what = runName(r, r.schedule);
+    const date = await postingDate(c, o.date), journals: string[] = [];
+    // The ledger is read by more people than payroll is, so a payment to one person is described by their number.
+    for (const p of e.each_person ? slips.map((s) => ({ amount: s.net, employee: s.employee_id as string | null, text: `Pay for ${what}, number ${s.number}` })) : [{ amount: sum(slips, (s) => s.net), employee: null, text: `Pay for ${what}` }]) {
+      if (!p.amount) continue;
+      const id = randomUUID(), j = await post(asSystem(c), { date, description: p.text, source: 'pay_payment', sourceId: id, lines: [{ accountId: a.wages.id, ...(p.amount > 0 ? { debit: p.amount } : { credit: -p.amount }) }, { accountId: bank.account_id, ...(p.amount > 0 ? { credit: p.amount } : { debit: -p.amount }) }] });
+      await c.db.q("insert into pay_payments (id, org_id, kind, run_id, employee_id, date, amount, bank_account_id, journal_id, created_by) values ($1,$2,'wages',$3,$4,$5,$6,$7,$8,$9)", [id, c.org.id, r.id, p.employee, date, p.amount, bank.id, j.id, c.userId]);
+      journals.push(j.id);
+    }
+    await c.db.q("update pay_runs set status = 'paid', paid_on = $2, bank_account_id = $3 where id = $1", [r.id, date, bank.id]);
+    await finishTasks(c, 'pay_people', r.id);
+    await audit(c, 'pay_run', r.id, 'paid', `${r.number} recorded as paid from ${bank.name} on ${showDate(date)}: ${money(sum(slips, (s) => s.net))}`);
+    return { net: sum(slips, (s) => s.net), journals };
+  });
+}
+/** Takes back a record of payment that never happened. The run is still approved, so it can be paid. */
+export async function undoPaid(ctx: Ctx, runId: string, why: string): Promise<void> {
+  need(ctx, 'payroll.approve');
+  if (!why.trim()) throw new UserError('Say what happened.');
+  await inTx(ctx, async (c) => {
+    const r = await getRun(c, runId);
+    if (r.status !== 'paid') throw new UserError(`${r.number} isn't recorded as paid.`);
+    for (const p of await c.db.q<{ id: string; journal_id: string; date: Day }>('select id, journal_id, date from pay_payments where org_id = $1 and run_id = $2 and cancelled_on is null', [c.org.id, r.id])) await undoPayment(c, p, why.trim());
+    await c.db.q("update pay_runs set status = 'approved', paid_on = null where id = $1", [r.id]);
+    const t = await totals(c, r.id);
+    await raiseTask(asSystem(c), { kind: 'pay_people', title: `Pay ${people(t.people)} for ${runName(r, r.schedule)}`, detail: `${money(t.net)} was recorded as paid by mistake: ${why.trim()}`, entity: 'pay_run', entityId: r.id, role: 'management_accountant', due: sooner(r.bank_day, c.today), high: true });
+    await audit(c, 'pay_run', r.id, 'unpaid', `${r.number} is no longer recorded as paid: ${why.trim()}`);
+  });
+}
+/** Reverses one recorded payment and lets go of its bank line. */
+export async function undoPayment(c: Ctx, p: { id: string; journal_id: string; date: Day }, why: string): Promise<void> {
+  const back = await reverse(asSystem(c), p.journal_id, await postingDate(c, p.date), why);
+  await c.db.q('update bank_transactions set journal_id = null, match_note = null, matched_at = null, by_hand = true where org_id = $1 and journal_id = $2', [c.org.id, p.journal_id]);
+  await c.db.q('update pay_payments set cancelled_on = $2, cancel_journal_id = $3, cancel_reason = $4 where id = $1', [p.id, c.today, back.id, why]);
+}
+
+/** The daily round: works out each pay in good time, and warns before the rates run out. */
+export async function preparePay(c: Ctx): Promise<number> {
+  const e = await employer(c);
+  if (!e) return 0;
+  let n = 0;
+  for (const s of (await schedules(c)).filter((x) => x.active)) {
+    const p = await nextUnpaid(c, s, e);
+    if (taxYear(p.pays) > LAST) { if (addMonths(c.today, 1) >= `${LAST}-04-06`) await raiseTask(c, { kind: 'pay_rates', title: `Get HMRC's rates for ${taxYearName(LAST + 1)}`, detail: `NewBooks can work out pay up to 5 April ${LAST}. Install the version that has the new year's rates before ${showDate(p.pays)}, or nobody can be paid.`, entity: 'pay_schedule', entityId: s.id, role: 'management_accountant', due: addDays(p.bank, -10), high: true }); continue; }
+    const early = s.frequency === 'month' ? 10 : 4;
+    if (addDays(p.bank, -early) > c.today || (await maybe(c, "select 1 from pay_runs where org_id = $1 and schedule_id = $2 and kind = 'regular' and status = 'draft'", [c.org.id, s.id]))) continue;
+    if (!(await maybe(c, 'select 1 from employees e where e.org_id = $1 and e.schedule_id = $2 and e.started_on <= $3 and (e.left_on is null or e.left_on >= $4) limit 1', [c.org.id, s.id, p.end, p.start]))) continue;
+    await prepareRun(c, s.id); n++;
+  }
+  return n;
+}

@@ -29,14 +29,14 @@ export const CHART: Seed[] = [
   ['1200', 'Current account', 'asset', 'cash', 'bank'], ['1210', 'Reserve account', 'asset', 'cash', 'bank'],
   ['2100', 'Trade creditors', 'liability', 'creditors', 'ap'], ['2110', 'Goods received not invoiced', 'liability', 'creditors', 'grni'], ['2120', 'Accruals', 'liability', 'creditors', 'accruals'], ['2130', 'Deferred income', 'liability', 'creditors', 'deferred'],
   ['2200', 'VAT on sales', 'liability', 'creditors', 'vat_out'], ['2201', 'VAT on purchases', 'liability', 'creditors', 'vat_in'], ['2202', 'VAT owed to HMRC', 'liability', 'creditors', 'vat_hmrc'],
-  ['2210', 'PAYE and National Insurance', 'liability', 'creditors'], ['2220', 'Pension contributions', 'liability', 'creditors'], ['2230', 'Net wages', 'liability', 'creditors'], ['2240', 'Corporation tax', 'liability', 'creditors', 'ct_liability'],
+  ['2210', 'PAYE and National Insurance', 'liability', 'creditors', 'paye'], ['2220', 'Pension contributions', 'liability', 'creditors', 'pensions'], ['2230', 'Net wages', 'liability', 'creditors', 'wages'], ['2231', 'Other deductions from pay', 'liability', 'creditors', 'pay_other'], ['2240', 'Corporation tax', 'liability', 'creditors', 'ct_liability'],
   ['2300', 'Bank loan', 'liability', 'long_term'],
   ['2900', 'Suspense', 'liability', 'creditors', 'suspense'],
   ['3000', 'Share capital', 'equity', 'equity'], ['3100', 'Retained earnings', 'equity', 'equity', 'retained'],
   ['4000', 'Sales', 'income', 'turnover'], ['4010', 'Services', 'income', 'turnover'], ['4020', 'Other sales', 'income', 'turnover'],
   ['4900', 'Other income', 'income', 'other_income'], ['4910', 'Bank interest', 'income', 'other_income'], ['4920', 'Profit or loss on disposal', 'income', 'other_income', 'disposal', 'depreciation'],
   ['5000', 'Materials', 'expense', 'cost_of_sales'], ['5010', 'Subcontractors', 'expense', 'cost_of_sales'], ['5020', 'Equipment hire', 'expense', 'cost_of_sales'],
-  ['6000', 'Salaries', 'expense', 'staff_costs'], ['6010', 'Employer National Insurance', 'expense', 'staff_costs'], ['6020', 'Employer pension', 'expense', 'staff_costs'], ['6030', 'Recruitment', 'expense', 'staff_costs'], ['6040', 'Training', 'expense', 'staff_costs'], ['6050', 'Agency staff', 'expense', 'staff_costs'],
+  ['6000', 'Salaries', 'expense', 'staff_costs', 'salaries'], ['6010', 'Employer National Insurance', 'expense', 'staff_costs', 'employer_ni'], ['6020', 'Employer pension', 'expense', 'staff_costs', 'employer_pension'], ['6030', 'Recruitment', 'expense', 'staff_costs'], ['6040', 'Training', 'expense', 'staff_costs'], ['6050', 'Agency staff', 'expense', 'staff_costs'],
   ['7000', 'Rent', 'expense', 'premises'], ['7010', 'Business rates', 'expense', 'premises'], ['7020', 'Light and heat', 'expense', 'premises'], ['7030', 'Building maintenance', 'expense', 'premises'], ['7040', 'Cleaning', 'expense', 'premises'],
   ['7100', 'IT equipment under £500', 'expense', 'it'], ['7110', 'Software licences', 'expense', 'it'], ['7120', 'Telephone and internet', 'expense', 'it'],
   ['7200', 'Travel', 'expense', 'admin'], ['7210', 'Client entertaining', 'expense', 'admin', undefined, 'disallowable'], ['7300', 'Legal and professional', 'expense', 'admin'], ['7310', 'Audit and accountancy', 'expense', 'admin'], ['7320', 'Insurance', 'expense', 'admin'],
@@ -56,6 +56,9 @@ export async function createChart(ctx: Ctx): Promise<void> {
     await ctx.db.q('insert into accounts (org_id, code, name, type, fs_line, control, ct_treatment, vat_blocked, allowance) values ($1,$2,$3,$4,$5,$6,$7,$8,$9)', [ctx.org.id, code, name, type, fs, control ?? null, ct ?? 'allowable', VAT_BLOCKED.has(code), ['0020', '0030', '0040'].includes(code)]);
 }
 
+/** The accounts payroll posts to. An organisation that has its payroll done elsewhere may stop using any of them. */
+export const PAY_ACCOUNTS = ['wages', 'paye', 'pensions', 'pay_other', 'salaries', 'employer_ni', 'employer_pension'] as const;
+export type PayAccount = (typeof PAY_ACCOUNTS)[number];
 /** What sort of account each line of the statements holds, and how corporation tax treats it. */
 export const typeOf = (line: FsLine): Account['type'] => (['turnover', 'other_income'].includes(line) ? 'income' : line === 'equity' ? 'equity' : ['creditors', 'long_term'].includes(line) ? 'liability' : FS[line].side === 'bs' ? 'asset' : 'expense');
 export const treatmentOf = (line: FsLine): string => (line === 'depreciation' ? 'depreciation' : line === 'tax' ? 'tax' : 'allowable');
@@ -68,7 +71,7 @@ export async function saveAccount(ctx: Ctx, a: { code: string; name: string; lin
     if (id) {
       const old = await one<Account>(c, 'select * from accounts where org_id = $1 and id = $2 for update', [c.org.id, id], 'That account was not found.');
       const off = a.active === false;
-      if (off && old.control) throw new UserError(`NewBooks posts to ${old.code} ${old.name} itself, so it has to stay in use.`);
+      if (off && old.control && !((PAY_ACCOUNTS as readonly string[]).includes(old.control) && !(await maybe(c, 'select 1 from payroll_employer where org_id = $1', [c.org.id])))) throw new UserError(`NewBooks posts to ${old.code} ${old.name} itself, so it has to stay in use.`);
       if (off && (await balanceOf(c, id, '9999-12-31'))) throw new UserError(`${old.code} ${old.name} still has a balance. Clear it with a journal first.`);
       await c.db.q('update accounts set name = $2, active = $3 where id = $1', [id, name, !off]);
       await audit(c, 'account', id, 'updated', `${old.code} ${old.name === name ? name : `renamed from ${old.name} to ${name}`}${off === !old.active ? '' : off ? ', no longer in use' : ', back in use'}`);

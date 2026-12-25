@@ -13,14 +13,14 @@ const REQUEST = ['req.create', 'grn.record'] as const;
 
 const GRANTS = {
   finance_assistant: [...FINANCE_VIEW, ...REQUEST, 'ap.process', 'ar.process', 'bank.process', 'pay.prepare', 'messages.manage', 'journal.draft', 'documents.add'],
-  management_accountant: [...FINANCE_VIEW, ...REQUEST, 'ap.process', 'ar.process', 'bank.process', 'pay.prepare', 'messages.manage', 'journal.draft', 'documents.add', 'budget.edit', 'contracts.edit', 'assets.edit', 'tax.edit', 'packs.edit', 'education.edit', 'migration.run', 'audit.view'],
-  finance_manager: [...FINANCE_VIEW, ...REQUEST, 'req.approve', 'ap.process', 'ap.override', 'ar.process', 'bank.process', 'pay.prepare', 'pay.approve', 'messages.manage', 'journal.draft', 'journal.approve', 'documents.add', 'budget.edit', 'budget.approve', 'contracts.edit', 'assets.edit', 'tax.edit', 'packs.edit', 'education.edit', 'education.approve', 'migration.run', 'period.close', 'audit.view', 'audit.answer', 'suppliers.bank', 'settings.manage'],
-  finance_director: [...FINANCE_VIEW, ...REQUEST, 'req.approve', 'ap.process', 'ap.override', 'ar.process', 'bank.process', 'pay.prepare', 'pay.approve', 'messages.manage', 'journal.draft', 'journal.approve', 'documents.add', 'budget.edit', 'budget.approve', 'contracts.edit', 'assets.edit', 'tax.edit', 'packs.edit', 'education.edit', 'education.approve', 'migration.run', 'period.close', 'audit.view', 'audit.answer', 'suppliers.bank', 'settings.manage'],
-  ceo: [...FINANCE_VIEW, ...REQUEST, 'req.approve', 'pay.approve', 'budget.approve'],
-  practice_accountant: [...FINANCE_VIEW, 'journal.draft', 'documents.add', 'tax.edit', 'assets.edit', 'packs.edit', 'migration.run', 'audit.view', 'audit.answer'],
+  management_accountant: [...FINANCE_VIEW, ...REQUEST, 'ap.process', 'ar.process', 'bank.process', 'pay.prepare', 'messages.manage', 'journal.draft', 'documents.add', 'budget.edit', 'contracts.edit', 'assets.edit', 'tax.edit', 'packs.edit', 'education.edit', 'migration.run', 'audit.view', 'payroll.view', 'payroll.run'],
+  finance_manager: [...FINANCE_VIEW, ...REQUEST, 'req.approve', 'ap.process', 'ap.override', 'ar.process', 'bank.process', 'pay.prepare', 'pay.approve', 'messages.manage', 'journal.draft', 'journal.approve', 'documents.add', 'budget.edit', 'budget.approve', 'contracts.edit', 'assets.edit', 'tax.edit', 'packs.edit', 'education.edit', 'education.approve', 'migration.run', 'period.close', 'audit.view', 'audit.answer', 'suppliers.bank', 'settings.manage', 'payroll.view', 'payroll.run', 'payroll.approve'],
+  finance_director: [...FINANCE_VIEW, ...REQUEST, 'req.approve', 'ap.process', 'ap.override', 'ar.process', 'bank.process', 'pay.prepare', 'pay.approve', 'messages.manage', 'journal.draft', 'journal.approve', 'documents.add', 'budget.edit', 'budget.approve', 'contracts.edit', 'assets.edit', 'tax.edit', 'packs.edit', 'education.edit', 'education.approve', 'migration.run', 'period.close', 'audit.view', 'audit.answer', 'suppliers.bank', 'settings.manage', 'payroll.view', 'payroll.run', 'payroll.approve'],
+  ceo: [...FINANCE_VIEW, ...REQUEST, 'req.approve', 'pay.approve', 'budget.approve', 'payroll.view', 'payroll.approve'],
+  practice_accountant: [...FINANCE_VIEW, 'journal.draft', 'documents.add', 'tax.edit', 'assets.edit', 'packs.edit', 'migration.run', 'audit.view', 'audit.answer', 'payroll.view', 'payroll.run'],
   budget_holder: [...REQUEST, 'req.approve', 'purchasing.view', 'budget.own'],
   staff: [...REQUEST, 'purchasing.view'],
-  auditor: [...FINANCE_VIEW, 'audit.view', 'audit.request'],
+  auditor: [...FINANCE_VIEW, 'audit.view', 'audit.request', 'payroll.view'],
   supplier: ['portal.view'],
 } as const satisfies Record<Role, readonly string[]>;
 export type Permission = (typeof GRANTS)[Role][number];
@@ -71,6 +71,7 @@ export const MODULES = {
   budgeting: { name: 'Budgeting', what: 'Budgets, transfers, commitments, forecast and scenarios' },
   contracts: { name: 'Contracts', what: 'Register, notice dates, renewal decisions and licence use' },
   assets: { name: 'Assets', what: 'Register, depreciation, verification and disposal' },
+  payroll: { name: 'Payroll', what: 'Pay, PAYE, pensions, statutory pay, payslips, and what is owed to HMRC' },
   tax: { name: 'Tax', what: 'VAT return workings and corporation tax estimate' },
   education: { name: 'Education', what: 'Restricted funds and individually assessed bursaries' },
   audit: { name: 'Audit', what: 'Evidence retrieval, sampling and audit requests' },

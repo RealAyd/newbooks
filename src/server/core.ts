@@ -10,7 +10,7 @@ export async function one<T = any>(ctx: Ctx, sql: string, params: unknown[], mis
 }
 export const maybe = async <T = any>(ctx: Ctx, sql: string, params: unknown[]): Promise<T | null> => (await ctx.db.q<T>(sql, params))[0] ?? null;
 
-const PREFIX = { journal: 'JNL', requisition: 'REQ', po: 'PO', grn: 'GRN', ap: 'PIN', run: 'RUN', payment: 'PAY', ar: 'INV', arcn: 'CRN', receipt: 'REC', transfer: 'VIR', contract: 'CON', asset: 'FA', audit: 'AUD', bursary: 'BUR' } as const;
+const PREFIX = { journal: 'JNL', requisition: 'REQ', po: 'PO', grn: 'GRN', ap: 'PIN', run: 'RUN', payment: 'PAY', ar: 'INV', arcn: 'CRN', receipt: 'REC', transfer: 'VIR', contract: 'CON', asset: 'FA', audit: 'AUD', bursary: 'BUR', payroll: 'PYR', person: 'EMP' } as const;
 /** Gap-free numbering: the counter row is locked until the transaction that used the number commits. */
 export async function nextNumber(ctx: Ctx, key: keyof typeof PREFIX): Promise<string> {
   const [r] = await ctx.db.q<{ value: number }>(
@@ -21,6 +21,12 @@ export async function nextNumber(ctx: Ctx, key: keyof typeof PREFIX): Promise<st
 export async function audit(ctx: Ctx, entity: string, id: string | null, action: string, summary: string, detail: object = {}): Promise<void> {
   await ctx.db.q('insert into audit_log (org_id, user_id, actor, actor_name, entity_type, entity_id, action, summary, detail) values ($1,$2,$3,$4,$5,$6,$7,$8,$9)',
     [ctx.org.id, ctx.userId, ctx.system ? 'system' : 'user', ctx.system ? 'NewBooks' : ctx.userName, entity, id, action, summary, JSON.stringify(detail)]);
+}
+
+/** Writes many rows at once. `cols` gives each column its type in the database. */
+export async function insertAll(ctx: Ctx, table: string, cols: Record<string, string>, rows: Record<string, unknown>[]): Promise<void> {
+  const names = Object.keys(cols).join(', ');
+  if (rows.length) await ctx.db.q(`insert into ${table} (org_id, ${names}) select $1, ${names} from jsonb_to_recordset($2::jsonb) as x(${Object.entries(cols).map(([k, t]) => `${k} ${t}`).join(', ')})`, [ctx.org.id, JSON.stringify(rows)]);
 }
 
 /**
@@ -47,6 +53,9 @@ export const EFFORT: Record<string, { label: string; seconds: number }> = {
   depreciation: { label: 'Monthly depreciation calculated for an asset', seconds: 60 },
   advance: { label: 'Cost or income in advance shared out for a month', seconds: 120 },
   notice_alert: { label: 'Contract notice date raised', seconds: 300 },
+  payslip: { label: 'Pay worked out for one person', seconds: 360 },
+  pay_posted: { label: 'Payroll posted to the ledger', seconds: 1200 },
+  enrolled: { label: 'Somebody assessed and enrolled in the pension', seconds: 900 },
   evidence: { label: 'Audit evidence gathered for a transaction', seconds: 1200 },
   pack: { label: 'Management pack prepared', seconds: 14400 },
 };
@@ -65,6 +74,7 @@ const STAND_IN: Partial<Record<Role, Role[]>> = {
 const NEEDS: Record<string, Permission> = {
   approve_requisition: 'req.approve', approve_invoice: 'ap.override', price_query: 'ap.override', approve_run: 'pay.approve', verify_bank: 'suppliers.bank',
   approve_journal: 'journal.approve', approve_budget: 'budget.approve', approve_transfer: 'budget.approve', approve_bursary: 'education.approve',
+  check_pay: 'payroll.run', approve_pay: 'payroll.approve', pay_people: 'payroll.run', pay_owed: 'payroll.run', pay_rates: 'payroll.run', pension_duty: 'payroll.run',
 };
 type Out = (string | null | undefined)[];
 const rolesHeld = async (ctx: Ctx, not: Out = []): Promise<Set<Role>> => new Set((await ctx.db.q<{ role: Role }>('select distinct role from memberships where org_id = $1 and active and not user_id = any($2::uuid[])', [ctx.org.id, not.filter(Boolean)])).map((m) => m.role));

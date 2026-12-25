@@ -31,18 +31,22 @@ export interface SlipIn {
   /** A director's National Insurance is worked out over the year, or over the weeks left when they were appointed. */ director?: { weeks: number; way: 'yearly' | 'usual'; last: boolean } | null;
   /** A one-off payment after somebody has left counts as a week's earnings for National Insurance, however they used to be paid. */ after?: boolean;
   plan: Plan | null; postgrad: boolean; scheme: Scheme | null; usual?: number; /** Whether pension contributions come off before court orders are worked out. */ occupational?: boolean;
+  /** Contributions to give back to somebody who has opted out, in place of new ones. */ refund?: { employee: number; employer: number } | null;
+  /** What has been paid already for the same week or month. National Insurance, loans and pensions are worked out on the two together. */ with?: Already | null;
   lines: Line[]; orders: Order[]; before: SoFar;
 }
+export interface Already { niable: number; nic: Nic; student: number; postgrad: number; pension: { employee: number; employer: number }; all: number; basic: number }
 export interface Slip {
   /** Pay before deductions. */ gross: number; taxable: number; niable: number; basic: number; tax: TaxOut; letter: Letter; limits: Limits; ni: Nic; class1a: number;
-  student: number; postgrad: number; pension: Contribution | null; taken: Taken[]; deducted: number; net: number; attachable: number;
+  student: number; postgrad: number; pension: Contribution | null; /** Salary given up for the pension, which is in the employer's contribution. */ given: number; taken: Taken[]; deducted: number; net: number; attachable: number;
 }
 
 /** Works out one payslip. The same function gives the figures people are paid, the workings they can open, and what HMRC is told. */
 export function work(i: SlipIn): Slip {
   const code = readCode(i.code), total = (k: 'tax' | 'ni' | 'cash' | 'basic' | 'attach') => sum(i.lines, (l) => (LINES[l.kind][k] ? l.amount : 0));
   if (!code) throw new RangeError(`${i.code} isn't a tax code`);
-  const scheme = i.scheme, given = sum(i.lines, (l) => (l.kind === 'sacrifice' ? l.amount : 0)), contribution = scheme ? pension(i.y, scheme, i.frequency, i.covers, { all: total('ni') - given, basic: total('basic') }, i.usual) : null;
+  const scheme = i.scheme, w = i.with, given = sum(i.lines, (l) => (l.kind === 'sacrifice' ? l.amount : 0)), due = scheme && !i.refund ? pension(i.y, scheme, i.frequency, i.covers, { all: total('ni') - given + (w?.all ?? 0), basic: total('basic') + (w?.basic ?? 0) }, i.usual) : null;
+  const contribution: Contribution | null = i.refund ? { on: 0, employee: -i.refund.employee, employer: -i.refund.employer } : due && w ? { on: due.on, employee: Math.max(0, due.employee - w.pension.employee), employer: Math.max(0, due.employer - w.pension.employer) } : due;
   const upFront = scheme?.relief === 'sacrifice' ? contribution!.employee : 0, beforeTax = scheme?.relief === 'net' ? contribution!.employee : 0;
   const leaving = sum(i.lines, (l) => (l.kind === 'leaving' ? l.amount : 0)), over = (n: number) => Math.max(0, n - LEAVING_FREE), taxedLeaving = over(i.before.leaving + leaving) - over(i.before.leaving);
   const benefit = sum(i.lines, (l) => (l.kind === 'benefit' ? l.amount : 0)), taxable = total('tax') + taxedLeaving - upFront - beforeTax, niable = total('ni') - upFront;
@@ -51,19 +55,20 @@ export function work(i: SlipIn): Slip {
   const tax = taxFor(i.y, { code, week1: i.week1, pay: taxable, benefit, number: p.number, of: p.of, extra: p.extra, covers: one * i.covers, payBefore: i.before.taxable, taxBefore: i.before.tax });
 
   const yearly = i.director && (i.director.way === 'yearly' || i.director.last), l = yearly ? partYear(i.y, i.director!.weeks) : i.after ? limits(i.y, 1, 52) : limits(i.y, one * i.covers, p.of);
-  let ni = nicOn(i.y, i.letter, niable, l);
+  let ni = nicOn(i.y, i.letter, niable + (w?.niable ?? 0), l);
+  if (w) for (const k of Object.keys(ni) as (keyof Nic)[]) ni[k] = ni[k] - w.nic[k] || 0;
   if (yearly) {
     // Earnings under an earlier letter use up the lower bands first. What has been paid already comes off.
     const mine = i.before.ni.find((x) => x.letter === i.letter), others = sum(i.before.ni.filter((x) => x.letter !== i.letter), (x) => x.earned), all = nicOn(i.y, i.letter, others + (mine?.earned ?? 0) + niable, l), first = nicOn(i.y, i.letter, others, l);
     const now = (k: keyof Nic) => all[k] - first[k] - (mine?.[k] ?? 0) || 0;
     ni = { employee: now('employee'), employer: now('employer'), atLel: now('atLel'), toPt: now('toPt'), toUel: now('toUel') };
   }
-  const loan = i.after ? { student: 0, postgrad: 0 } : loans(i.y, i.plan, i.postgrad, niable, i.frequency, i.covers);
+  const both = i.after ? { student: 0, postgrad: 0 } : loans(i.y, i.plan, i.postgrad, niable + (w?.niable ?? 0), i.frequency, i.covers), loan = { student: Math.max(0, both.student - (w?.student ?? 0)), postgrad: Math.max(0, both.postgrad - (w?.postgrad ?? 0)) };
   const attachable = total('attach') - upFront - tax.tax - ni.employee - (i.occupational && scheme?.relief !== 'sacrifice' ? contribution?.employee ?? 0 : 0);
   const held = orders(i.orders, attachable, loan, i.frequency, i.covers), deducted = -sum(i.lines, (x) => (x.kind === 'deduct' ? x.amount : 0)), gross = total('cash') + deducted - upFront;
   const net = gross - tax.tax - ni.employee - held.student - held.postgrad - (contribution?.employee ?? 0) + upFront - sum(held.taken, (t) => t.amount + t.fee) - deducted;
   return {
     gross, taxable, niable, basic: total('basic'), tax, letter: i.letter, limits: l, ni, class1a: bp(taxedLeaving, i.y.ni.employer), student: held.student, postgrad: held.postgrad,
-    pension: contribution && (upFront ? { ...contribution, employer: contribution.employer + upFront, employee: 0 } : contribution), taken: held.taken, deducted, net, attachable,
+    pension: contribution && (upFront ? { ...contribution, employer: contribution.employer + upFront, employee: 0 } : contribution), given: upFront, taken: held.taken, deducted, net, attachable,
   };
 }
