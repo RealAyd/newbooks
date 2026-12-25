@@ -11,7 +11,7 @@ import { Pence, parseMoney } from '@/lib/money';
 /** What a form hears back. An error keeps the person's typing in place. */
 export interface Said { error?: string; done?: string; /** Loads this address afresh. Used when the person or organisation changes, so nothing kept from before is shown. */ leave?: string }
 /** A sentence to confirm with, or somewhere to go next. */
-type Outcome = string | void | { go: string; said?: string };
+type Outcome = string | void | { go: string; said?: string } | /** Another service's own page. */ { leave: string };
 
 /** Reads a form. Anything the person could correct is reported in terms of the field they see. */
 export class Fields {
@@ -40,6 +40,7 @@ export async function act(f: FormData, fn: (ctx: Ctx, v: Fields) => Promise<Outc
   let out: Outcome;
   try { out = await fn(ctx, new Fields(f)); } catch (e) { return { error: inWords(e) }; }
   await send(ctx);
+  if (out && typeof out === 'object' && 'leave' in out) return { leave: out.leave };
   if (out && typeof out === 'object') {
     if (out.said) (await cookies()).set(SAID, encodeURIComponent(out.said), { path: '/', maxAge: 30, sameSite: 'lax' });
     redirect(out.go);

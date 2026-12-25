@@ -11,7 +11,7 @@ const home = (name: string) => page.getByLabel(new RegExp(`^Where \\d+ ${name} g
 test('the move starts from an empty set of books', async () => {
   await page.goto('/signup');
   await page.getByLabel('Your name').fill('Robin Vale'); await page.getByLabel('Email').fill(`robin.${Date.now()}@juniper.example`); await page.getByLabel('Password', { exact: true }).fill('a long and private password');
-  await page.getByLabel('Name of the organisation').fill('Juniper Catering Ltd'); await page.getByRole('button', { name: 'Set up the organisation' }).click(); await page.waitForURL((u) => u.pathname === '/');
+  await page.getByLabel('Name of the organisation').fill('Juniper Catering Ltd'); await page.getByLabel('VAT number').fill('GB 900 0300 30'); await page.getByRole('button', { name: 'Set up the organisation' }).click(); await page.waitForURL((u) => u.pathname === '/');
   await page.goto('/migration');
   await page.getByLabel('The system you are leaving').fill('Old Ledger'); await page.getByLabel('Date of the closing balances').fill('2026-11-30'); await page.getByRole('button', { name: 'Start the move' }).click();
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Move from Old Ledger'); move = new URL(page.url()).pathname;
@@ -50,6 +50,12 @@ test('an order the old system left half delivered holds the invoice for all of i
   await page.locator('main').getByRole('link', { name: 'PO-310' }).first().click();
   await page.getByRole('button', { name: 'Everything came' }).click(); await page.getByRole('button', { name: 'Confirm delivery' }).click(); await said(page, 'An invoice that was on hold now matches');
   await page.goto(invoice); await expect(page.locator('.doc-head')).not.toContainText('On hold');
+});
+test('the weeks of VAT that are in the old system go on the same return', async () => {
+  await page.goto('/tax/vat'); await expect(page.locator('main')).toContainText('1 Oct 2026 to 30 Nov 2026 is in Old Ledger, so its VAT isn\'t in these figures yet.');
+  const box = async (n: number) => Number((await page.locator('.boxes tr, .boxes li').nth(n - 1).innerText()).match(/[\d,]+\.\d\d/)![0].replace(/,/g, '')), was = [await box(1), await box(4)];
+  await page.getByLabel(/^1\. /).fill('4914.30'); await page.getByLabel(/^4\. /).fill('2000'); await page.getByLabel(/^6\. /).fill('24571.50'); await page.getByLabel(/^7\. /).fill('10000'); await page.getByRole('button', { name: 'Add to the return' }).click(); await said(page, 'Added to the return.');
+  await expect(page.locator('main')).toContainText('Also counted: 1 Oct 2026 to 30 Nov 2026 from Old Ledger, with £4,914.30 of VAT on £24,571.50 of sales'); expect([await box(1), await box(4)]).toEqual([was[0] + 4914.3, was[1] + 2000]); await expect(page.locator('.note.good')).toContainText('agree with the VAT accounts');
 });
 test('the old papers can still be found, and the move is closed for good', async () => {
   await page.goto('/documents?kind=archive&q=cold+room'); await expect(page.locator('main')).toContainText('CR-074');

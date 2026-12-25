@@ -1,0 +1,63 @@
+import type { Ctx, Module, Permission } from '../context';
+import { UserError } from '../context';
+
+/** Where a service answers: the page where a person agrees, where keys are given out, and everything else. */
+export interface Place { agree?: string; token?: string; api: string }
+export interface Service {
+  name: string;
+  /** What NewBooks does with it, for whoever decides to connect it. */
+  what: string;
+  /** agree: the person agrees on the other service's own page. key: they paste a key it gave them. typed: they type what they sign in with. */
+  how: 'agree' | 'key' | 'typed';
+  may: Permission; module: Module;
+  live: Place; test?: Place;
+  /** The server's settings that hold what this service gave to whoever runs NewBooks, and the one that says to use its test addresses. */
+  id?: string; secret?: string; testing?: string;
+  scope?: string;
+  /** How many months an agreement lasts before a person has to give it again. */
+  months?: number;
+}
+export const SERVICES = {
+  hmrc_vat: {
+    name: 'HMRC for VAT', what: 'Gets the dates your returns are due, sends each return once you confirm it, and shows what HMRC says you owe and have paid.',
+    how: 'agree', may: 'tax.file', module: 'tax', id: 'HMRC_CLIENT_ID', secret: 'HMRC_CLIENT_SECRET', testing: 'HMRC_SANDBOX', scope: 'read:vat write:vat', months: 18,
+    live: { agree: 'https://www.tax.service.gov.uk/oauth/authorize', token: 'https://api.service.hmrc.gov.uk/oauth/token', api: 'https://api.service.hmrc.gov.uk' },
+    test: { agree: 'https://test-www.tax.service.gov.uk/oauth/authorize', token: 'https://test-api.service.hmrc.gov.uk/oauth/token', api: 'https://test-api.service.hmrc.gov.uk' },
+  },
+} as const satisfies Record<string, Service>;
+export type ServiceKey = keyof typeof SERVICES;
+export const service = (k: ServiceKey): Service => SERVICES[k];
+export const isService = (k: string): k is ServiceKey => Object.hasOwn(SERVICES, k);
+
+/** The demonstration, and trial copies that hold real records, only ever reach the stand-ins that are part of NewBooks. */
+export const practises = (org: Pick<Ctx['org'], 'settings'>): boolean => !!(org.settings?.demo || org.settings?.trial);
+
+/** For tests: the stand-ins behind a real web server on this computer. Nowhere else is accepted, so a wrong setting can't send anything away. */
+export function standIn(): string | null {
+  const at = process.env.NEWBOOKS_STAND_IN;
+  if (!at) return null;
+  if (!/^http:\/\/(127\.0\.0\.1|localhost|\[::1\]):\d+$/.test(at)) throw new Error('NEWBOOKS_STAND_IN has to be an address on this computer.');
+  return at;
+}
+export const PRACTICE = 'https://practice.invalid';
+export function placeOf(k: ServiceKey, practice: boolean): Place {
+  const s = service(k), base = practice ? PRACTICE : standIn();
+  if (base) return { agree: `${base}/${k}/agree`, token: `${base}/${k}/token`, api: `${base}/${k}/api` };
+  return s.test && s.testing && process.env[s.testing] === 'on' ? s.test : s.live;
+}
+export const isTest = (k: ServiceKey): boolean => { const s = service(k); return !!standIn() || (!!s.testing && process.env[s.testing] === 'on'); };
+
+/** Why a service can't be connected from this server yet, for whoever could put it right. Null when it can. */
+export function missing(k: ServiceKey, org: Pick<Ctx['org'], 'settings'>): string | null {
+  if (practises(org)) return null;
+  const s = service(k), none = [['NEWBOOKS_KEY', (process.env.NEWBOOKS_KEY ?? '').length >= 32], ...(s.how === 'agree' ? [['NEWBOOKS_URL', !!process.env.NEWBOOKS_URL]] : []), ...[s.id, s.secret].filter((x) => x).map((x) => [x, !!standIn() || !!process.env[x!]])].filter(([, ok]) => !ok).map(([n]) => n as string);
+  return none.length ? `Whoever runs this server has to set ${none.length > 1 ? `${none.slice(0, -1).join(', ')} and ${none.at(-1)}` : none[0]} first.` : null;
+}
+/** The address people come back to after agreeing. It has to match the one registered with each service exactly. */
+export const RETURN = '/api/connect/back';
+export function returnTo(practice: boolean): string {
+  if (practice) return RETURN;
+  const base = process.env.NEWBOOKS_URL;
+  if (!base) throw new UserError('Whoever runs this server has to set NEWBOOKS_URL first.');
+  return `${base.replace(/\/$/, '')}${RETURN}`;
+}

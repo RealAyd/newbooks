@@ -105,7 +105,7 @@ NewBooks answers common questions with its own rules. With Claude connected, peo
 
 ## What it doesn't do
 
-- **Filing.** Nothing is sent to HMRC, Companies House or the Department for Education. VAT returns have to go through software that works with Making Tax Digital, and every pay day has to be reported to HMRC from payroll software that can.
+- **Filing, apart from VAT returns.** Every pay day still has to be reported to HMRC from payroll software that can, and nothing is sent to Companies House or the Department for Education. VAT returns need [NewBooks to be registered with HMRC](docs/connections.md) by whoever runs it, and HMRC tests software before it takes real returns from it.
 - **Pensions for teachers and council staff.** Teachers' Pensions and the Local Government Pension Scheme go by bands of salary, which NewBooks doesn't hold. Schools can turn payroll off and keep posting a journal.
 - **Moving money.** You pay an approved run at your bank, using the list NewBooks gives you, then record it as paid.
 - **Live bank feeds.** Statements are imported as CSV files.

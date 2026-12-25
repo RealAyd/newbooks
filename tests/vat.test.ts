@@ -6,7 +6,9 @@ import { codeLine, importStatement, unmatch } from '@/server/domain/banking';
 import { decideJournal, submitJournal } from '@/server/domain/ledger';
 import { captureInvoice, decideInvoice } from '@/server/domain/payables';
 import { createSale, recordReceipt, writeOff } from '@/server/domain/receivables';
-import { claimLines, declared, finaliseVat, pastReturns, vatReturn } from '@/server/domain/tax';
+import { balanceOf } from '@/server/domain/ledger';
+import { addFile, commitMigration, createProject, rehearse, saveMapping } from '@/server/domain/migration';
+import { begins, claimLines, declared, finaliseVat, movedDuring, nextVatPeriod, pastReturns, saveBefore, vatReturn } from '@/server/domain/tax';
 import { ctxFor, saveOrg } from '@/server/org';
 import { run } from '@/server/reports';
 
@@ -97,6 +99,21 @@ describe('six months after money was due', () => {
   });
 });
 
+describe('sales that were left off an earlier return', () => {
+  it('go on the next one, with a warning when HMRC has to be told separately', async () => {
+    const w = await world({ today: '2026-10-14' }), c = w.as('manager');
+    const sale = (date: string, net: number) => createSale(w.as('assistant'), { customerId: w.customer.harbour, date, lines: [{ description: 'Design', qty: 1, unitPrice: net, taxCode: 'S', accountId: w.acc('4010') }] });
+    const said = async () => (await vatReturn(c, '2026-10-01', '2026-12-31')).warnings.filter((x) => /reported to HMRC separately/.test(x));
+    await sale('2026-10-05', 100_000_00); await sale('2026-09-10', 50_000_00); expect(await said()).toEqual([]);
+    // A pound over £10,000 of VAT is only small enough beside sales of more than £1 million.
+    await sale('2026-09-11', 5_00); expect(await said()).toEqual(['£10,001.00 of that is VAT on sales from before this period. HMRC lets you put an earlier mistake right here only up to £10,000, or up to £50,000 if it is no more than 1% of your sales in box 6. This is more, so it has to be reported to HMRC separately. Ask your accountant first.']);
+    await sale('2026-10-06', 900_000_00); expect(await said()).toEqual([]);
+    // Above £50,000 the size of the business makes no difference.
+    await sale('2026-09-12', 200_000_00); await sale('2026-10-07', 9_000_000_00); expect(await said()).toHaveLength(1);
+    expect((await vatReturn(c, '2026-10-01', '2026-12-31')).difference).toBe(0); await ok(w);
+  });
+});
+
 describe('an academy that is not registered', () => {
   it('claims less when a supplier gives money back, and loses nothing when it registers', async () => {
     const w = await world({ sector: 'academy', vat: null, name: 'Test Trust' });
@@ -111,5 +128,49 @@ describe('an academy that is not registered', () => {
     const later = (await ctxFor(w.db, w.org.id, c.userId!, '2026-10-14'))!, i = await captureInvoice(later, { supplierId: w.supplier.clean, supplierRef: 'BW-9', invoiceDate: '2026-09-28', departmentId: w.dept('OPS'), lines: [{ description: 'Windows', qty: 1, unitPrice: 50_000, taxCode: 'S', accountId: w.acc('7040') }] });
     await decideInvoice({ ...w.as('director'), org: later.org }, i.id, true);
     const first = await vatReturn(later, '2026-10-01', '2026-12-31'); expect([first.box4, first.difference]).toEqual([10_000, 0]); expect(first.docs.map((d) => [d.number, d.late])).toEqual([['BW-9', true]]);
+  });
+});
+
+describe('moving in part-way through a VAT period', () => {
+  /** Books that began on 1 September, with the VAT for July and August in the old software's trial balance. */
+  const moved = async (cutover = '2026-08-31', vat = '2200,VAT on sales,,1500.00\n2201,VAT on purchases,500.00,\n') => {
+    const w = await world({ today: '2026-10-14' }), c = w.as('manager'), id = await createProject(c, { name: '', source: 'LedgerPro', cutover });
+    await addFile(c, id, 'trial_balance', 'tb.csv', `Account code,Account name,Debit,Credit\n1200,Bank,12000.00,\n${vat}3100,Profit and loss,,11000.00\n`);
+    await saveMapping(c, id, { 1200: '1200', 2200: '2200', 2201: '2201', 2202: '2202', 3100: '3100' }); const r = await rehearse(c, id); expect(r.checks.filter((k) => k.state === 'fail')).toEqual([]); await commitMigration(c, id);
+    await createSale(w.as('assistant'), { customerId: Object.values(w.customer)[0], date: '2026-09-10', lines: [{ description: 'Design', qty: 1, unitPrice: 100_000, taxCode: 'S', accountId: w.acc('4000') }] });
+    return w;
+  };
+  const PART = { box1: 150_000, box2: 0, box4: 50_000, box6: 750_000, box7: 250_000, box8: 0, box9: 0 }, Q = ['2026-07-01', '2026-09-30'] as const;
+  const left = async (w: World) => Promise.all(['2200', '2201', '2202'].map(async (code) => balanceOf(w.as('manager'), w.acc(code), w.as('manager').today)));
+
+  it('asks for the part that is in the old software, and won\'t finish without it', async () => {
+    const w = await moved(), c = w.as('manager'); expect(await begins(c)).toBe('2026-09-01'); expect(await nextVatPeriod(c)).toEqual({ start: Q[0], end: Q[1] });
+    const v = await vatReturn(c, ...Q); expect([v.box1, v.difference, v.before]).toEqual([20_000, 0, null]); expect(v.warnings.join(' ')).toContain('1 Jul 2026 to 31 Aug 2026 is in LedgerPro, so its VAT isn\'t in these figures yet.');
+    await expect(finaliseVat(c, ...Q)).rejects.toThrow('1 Jul 2026 to 31 Aug 2026 is in LedgerPro. Enter what it shows for those dates first, or noughts if there was no VAT.');
+    await expect(saveBefore(w.as('staff'), ...Q, PART)).rejects.toThrow('doesn\'t allow'); await expect(saveBefore(c, '2026-10-01', '2026-12-31', PART)).rejects.toThrow('Nothing in this period');
+  });
+  it('adds it to the nine boxes, and empties the two VAT accounts', async () => {
+    const w = await moved(), c = w.as('manager'); await saveBefore(c, ...Q, PART); const now = (await ctxFor(w.db, w.org.id, c.userId!, c.today))!;
+    const v = await vatReturn(now, ...Q); expect([v.box1, v.box3, v.box4, v.box5, v.box6, v.box7, v.difference]).toEqual([170_000, 170_000, 50_000, 120_000, 850_000, 250_000, 0]); expect(v.warnings).toEqual([]); expect(v.docs).toHaveLength(1);
+    const part = 'Also counted: 1 Jul 2026 to 31 Aug 2026 from LedgerPro, with £1,500.00 of VAT on £7,500.00 of sales and £500.00 of VAT on £2,500.00 of purchases. Entered by manager on 14 Oct 2026.', notes = async (id: string) => (await run(now, id, { from: Q[0], to: Q[1] })).result.notes;
+    expect(await notes('vat-transactions')).toEqual([part]); expect(await notes('vat-return')).toContain(part);
+    await finaliseVat(now, ...Q); expect(await left(w)).toEqual([0, 0, -120_000]); expect(await notes('vat-transactions')).toEqual([part]); await ok(w);
+    const [r] = await pastReturns(now); expect(r.boxes).toMatchObject({ box5: 120_000, before: { from: 'LedgerPro', end: '2026-08-31', by: 'manager' } }); expect(await movedDuring(now, ...Q)).toBeNull();
+    // The next one starts clean, and still agrees with the ledger.
+    await createSale(w.as('assistant'), { customerId: Object.values(w.customer)[0], date: '2026-10-02', lines: [{ description: 'Design', qty: 1, unitPrice: 5_000, taxCode: 'S', accountId: w.acc('4000') }] });
+    expect(await nextVatPeriod(now)).toEqual({ start: '2026-10-01', end: '2026-12-31' }); expect(await vatReturn(now, '2026-10-01', '2026-12-31')).toMatchObject({ box1: 1_000, difference: 0, before: null });
+  });
+  it('says when what was entered doesn\'t agree with the balances that were moved in', async () => {
+    const w = await moved(), c = w.as('manager'); await saveBefore(c, ...Q, { ...PART, box1: 140_000 }); const now = (await ctxFor(w.db, w.org.id, c.userId!, c.today))!;
+    expect((await vatReturn(now, ...Q)).warnings).toEqual(['The balances you moved in have £1,000.00 of VAT to pay, and what you entered from LedgerPro comes to £900.00 to pay. Check them against each other.']);
+  });
+  it('leaves VAT alone that came in as one balance owed to HMRC', async () => {
+    const w = await moved('2026-08-31', '2202,VAT control,,1000.00\n'), c = w.as('manager'); await saveBefore(c, ...Q, PART); const now = (await ctxFor(w.db, w.org.id, c.userId!, c.today))!;
+    expect((await vatReturn(now, ...Q)).warnings).toEqual([]); await finaliseVat(now, ...Q); expect(await left(w)).toEqual([0, 0, -120_000]); await ok(w);
+  });
+  it('doesn\'t ask when the books began with the period, and never offers one from before', async () => {
+    const w = await moved('2026-06-30'), c = w.as('manager'); expect(await nextVatPeriod(c)).toEqual({ start: Q[0], end: Q[1] }); expect(await movedDuring(c, ...Q)).toBeNull();
+    // The last quarter's VAT came in on the two accounts. It moves to HMRC's with the first return, and isn't on that return.
+    const v = await vatReturn(c, ...Q); expect([v.box5, v.difference]).toEqual([20_000, 0]); await finaliseVat(c, ...Q); expect(await left(w)).toEqual([0, 0, -120_000]); await ok(w);
   });
 });

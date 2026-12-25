@@ -1,0 +1,32 @@
+import { Ctx, UserError, inTx } from '../context';
+import { serverHeaders } from '../connect/hmrc';
+import { type Link, links, tendLinks } from '../connect/links';
+import type { ServiceKey } from '../connect/services';
+import { nextVatPeriod } from './tax';
+import { askAfter, askHmrc, atHmrc, remindVat, vatFilings, vrnOf } from './vat-filing';
+import { daysBetween } from '@/lib/dates';
+
+/** What each connected service is asked once a day, when nobody is there. */
+const DAILY: Record<ServiceKey, (ctx: Ctx, l: Link) => Promise<void>> = {
+  async hmrc_vat(ctx, l) {
+    if (l.account !== vrnOf(ctx.org)) return;
+    const a = atHmrc(l), open = [...(await vatFilings(ctx))].filter(([, f]) => f.status === 'sending' || f.status === 'unknown'), due = a?.periods.some((p) => p.status === 'O' && p.end < ctx.today);
+    if (!open.length && !due && a && daysBetween(a.day, ctx.today) < 7) return;
+    const headers = await serverHeaders(ctx);
+    for (const [id] of open) await askAfter(ctx, id, headers);
+    await askHmrc(ctx, headers);
+  },
+};
+/** The part of the daily round that needs other services. One that can't be reached never stops the others, and is tried again the next day. */
+export async function askAround(ctx: Ctx): Promise<void> {
+  for (const l of await links(ctx)) {
+    if (l.status !== 'on' || !DAILY[l.service]) continue;
+    try { await DAILY[l.service](ctx, l); } catch (e) {
+      if (!(e instanceof UserError)) console.error(`The daily check of ${l.service} failed for organisation ${ctx.org.id}`, e);
+      await ctx.db.q("update connections set problem = $3 where org_id = $1 and id = $2 and status = 'on'", [ctx.org.id, l.id, e instanceof UserError ? e.message : 'The last daily check didn\'t work. NewBooks tries again tomorrow.']);
+    }
+  }
+  await tendLinks(ctx);
+  const next = ctx.org.vat_number ? await nextVatPeriod(ctx) : null;
+  await inTx(ctx, (c) => remindVat(c, next));
+}

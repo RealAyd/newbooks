@@ -16,6 +16,8 @@ import { addAsset, runDepreciation, verifyAsset } from '../domain/assets';
 import { saveScenario } from '../domain/scenarios';
 import { closePeriod, postAccrual, suggestAccruals } from '../domain/close';
 import { finaliseVat, nextVatPeriod } from '../domain/tax';
+import { askHmrc, connectVat, fileVat } from '../domain/vat-filing';
+import { agree, desk } from './practice';
 import { answerRequest, closeRequest, createRequest } from '../domain/auditing';
 import { Bill, BillLine as L, People, Sup, csv, nextRef, plus, pounds, Story, sup, supplierBill, supplierQuote } from './story';
 import { ratesKnown, staff } from './staff';
@@ -443,9 +445,10 @@ export async function calder(db: Db, today: Day, people: People): Promise<void> 
     });
     s.on(when, '16:10', async () => closePeriod(s.as('grace'), await id()));
   });
+  s.on(day(1, 6), '15:20', async () => { await agree(s.as('grace'), await connectVat(s.as('grace'))); await askHmrc(s.as('grace'), desk(s.as('grace'))); });
   for (const i of [3, 6]) s.on(day(i, 20), '11:00', async () => {
-    const v = await nextVatPeriod(s.as('tom'));
-    await finaliseVat(s.as('tom'), v.start, v.end);
+    const v = await nextVatPeriod(s.as('tom')), id = await finaliseVat(s.as('tom'), v.start, v.end);
+    s.on(s.day, '15:40', () => fileVat(s.as('grace'), id, { headers: desk(s.as('grace')), confirmed: true }));
     const [r] = await s.q('select boxes from vat_returns where org_id = $1 order by end_date desc limit 1', [org.id]);
     pay(day(i + 1, 10), 'HMRC VAT DIRECT DEBIT', -r.boxes.box5);
   });

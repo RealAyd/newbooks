@@ -1,0 +1,28 @@
+import type { Ctx } from '../../context';
+import type { ServiceKey } from '../services';
+import type { State } from './agree';
+import { hmrcVat } from './hmrc-vat';
+
+/**
+ * Stand-ins for the services NewBooks connects to, made from what each service publishes about itself. The demonstration and trial
+ * copies use them inside NewBooks, and the tests run the same ones behind a web server. Nothing sent to one goes anywhere.
+ */
+export interface StandIn {
+  /** What this organisation would find there, worked out from its own records. */
+  start(ctx: Ctx): Promise<State>;
+  /** Answers one request, and changes what it remembers. */
+  answer(req: Request, path: string, s: State, at: Date): Promise<Response>;
+}
+export const STAND_INS: Record<ServiceKey, StandIn> = { hmrc_vat: hmrcVat };
+
+/** The day the organisation is on, at this moment's time, so that a demonstration held on an earlier or later day makes sense. */
+const clock = (ctx: Ctx): Date => new Date(`${ctx.today}${new Date().toISOString().slice(10)}`);
+export async function practise(ctx: Ctx, k: ServiceKey, req: Request): Promise<Response> {
+  const s = STAND_INS[k], path = new URL(req.url).pathname.slice(k.length + 1), [had] = await ctx.db.q<{ state: State }>('select state from practice where org_id = $1 and service = $2', [ctx.org.id, k]), first = had ? null : await s.start(ctx);
+  return ctx.db.tx(async (d) => {
+    if (first) await d.q('insert into practice (org_id, service, state) values ($1,$2,$3) on conflict do nothing', [ctx.org.id, k, JSON.stringify(first)]);
+    const [{ state }] = await d.q<{ state: State }>('select state from practice where org_id = $1 and service = $2 for update', [ctx.org.id, k]), r = await s.answer(req, path, state, clock(ctx));
+    await d.q('update practice set state = $3 where org_id = $1 and service = $2', [ctx.org.id, k, JSON.stringify(state)]);
+    return r;
+  });
+}

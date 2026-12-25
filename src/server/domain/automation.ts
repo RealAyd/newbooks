@@ -2,6 +2,7 @@ import { Ctx, Org, asSystem, inTx } from '../context';
 import type { Db } from '../db/client';
 import { systemCtx } from '../org';
 import { maybe, noEmail, raiseTask, remind, roleFor } from '../core';
+import { askAround } from './around';
 import { chaseOverdue } from './receivables';
 import { raiseNotices } from './contracts';
 import { bankAccounts, autoMatch } from './banking';
@@ -51,6 +52,7 @@ export async function sweep(ctx: Ctx): Promise<Sweep> {
     return r;
   });
   const sent = await deliver(sys);
+  await askAround(sys);
   await ctx.db.q('update organisations set swept_at = now() where id = $1', [ctx.org.id]);
   return { ...out, sent };
 }

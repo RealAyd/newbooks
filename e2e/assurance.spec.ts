@@ -64,6 +64,21 @@ test.describe('a school trust', () => {
     naomi.once('dialog', (d) => d.accept()); await naomi.getByRole('button', { name: 'Finalise this return' }).click(); await said(naomi, 'Making Tax Digital software'); await expect(naomi.locator('.lead')).toContainText(due); await expect(naomi.locator('.lead')).toContainText('Finalised by Naomi Field');
     await naomi.goto('/tax/vat'); await expect(naomi.getByRole('button', { name: 'Finalise this return' })).toHaveCount(0); await expect(naomi.getByRole('table', { name: 'Finalised returns' })).toContainText(due);
   });
+  test('nothing is connected to HMRC unless somebody agrees to it', async () => {
+    await naomi.getByRole('button', { name: 'Connect to HMRC' }).click(); await expect(naomi.getByRole('heading', { level: 1 })).toHaveText('HMRC would ask you here'); await expect(naomi.locator('main')).toContainText('Nothing leaves');
+    await naomi.getByRole('button', { name: 'Don\'t agree' }).click(); await naomi.waitForURL(/settings\/connections/); await said(naomi, 'You didn\'t agree on HMRC\'s page, so nothing has been connected.');
+    await naomi.getByRole('button', { name: 'Connect to HMRC' }).click(); await naomi.getByRole('button', { name: 'Agree', exact: true }).click(); await naomi.waitForURL(/tax\/vat/); await said(naomi, 'Connected to HMRC for VAT');
+    // The dates come by themselves, and one of them is the return that was just finished.
+    await expect(naomi.locator('.facts > div', { hasText: 'Due by' })).toContainText('7 Jan 2027');
+  });
+  test('the finished return goes to HMRC once somebody has declared that it is right', async () => {
+    await naomi.getByRole('table', { name: 'Finalised returns' }).getByRole('link').first().click(); await naomi.waitForURL(/return=/); await expect(naomi.locator('main')).toContainText('When you submit this VAT information you are making a legal declaration');
+    await naomi.getByRole('checkbox').check(); await naomi.getByRole('button', { name: 'Send it to the practice copy of HMRC' }).click(); await said(naomi, 'HMRC has accepted the return.');
+    await expect(naomi.locator('main')).toContainText('Accepted by the practice copy of HMRC'); await expect(naomi.locator('.facts > div', { hasText: 'Receipt' })).toContainText(/[0-9a-f-]{36}/); await expect(naomi.locator('main')).toContainText('HMRC will pay it into your bank account.'); await expect(naomi.getByRole('button', { name: /^Send it to/ })).toHaveCount(0);
+    await naomi.goto('/tax/vat'); await expect(naomi.getByRole('table', { name: 'Finalised returns' })).toContainText('Accepted');
+    await naomi.goto('/settings/connections'); await expect(naomi.locator('main')).toContainText('Connected to the practice copy'); await expect(naomi.getByRole('table', { name: 'Calls to other services' })).toContainText('sending a VAT return');
+    naomi.once('dialog', (d) => d.accept()); await naomi.getByRole('button', { name: 'Disconnect' }).click(); await said(naomi, 'NewBooks has forgotten the keys'); await expect(naomi.getByRole('button', { name: 'Connect to HMRC' })).toBeVisible();
+  });
 });
 
 test.describe('a company', () => {

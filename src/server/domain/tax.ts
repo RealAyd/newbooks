@@ -4,6 +4,7 @@ import { costChanged } from './advance';
 import { VAT_BACK } from './coding';
 import { activity, control, post, postingDate, profitAndLoss, yearOf } from './ledger';
 import { TAX, TaxCode, registered } from './tax-codes';
+import { atHmrc, remindVat, vatLink } from './vat-filing';
 import { addDays, addMonths, Day, daysBetween, endOfMonth, isDay, showDate, fyStart, showMonth, startOfMonth } from '@/lib/dates';
 import { money, mulDiv, sum } from '@/lib/money';
 
@@ -11,10 +12,10 @@ import { money, mulDiv, sum } from '@/lib/money';
 
 /** `direct` is a sale or a purchase that had no invoice here: money coded from the bank, or an asset sold. An `entry` is a journal posted to a VAT account by hand. */
 export interface VatDoc { id: string; type: 'sale' | 'purchase' | 'entry'; direct?: boolean; number: string; party: string; date: Day; net: number; vat: number; late: boolean; href: string }
-export interface VatReturn { start: Day; end: Day; box1: number; box2: number; box3: number; box4: number; box5: number; box6: number; box7: number; box8: number; box9: number; docs: VatDoc[]; ledger: number; difference: number; due: Day; warnings: string[] }
+export interface VatReturn { start: Day; end: Day; box1: number; box2: number; box3: number; box4: number; box5: number; box6: number; box7: number; box8: number; box9: number; docs: VatDoc[]; ledger: number; difference: number; due: Day; warnings: string[]; /** What is in these figures from the software used before. */ before?: VatBefore | null }
 
 export async function nextVatPeriod(ctx: Ctx): Promise<{ start: Day; end: Day }> {
-  const last = await maybe<{ end_date: Day }>(ctx, 'select end_date from vat_returns where org_id = $1 order by end_date desc limit 1', [ctx.org.id]);
+  const last = await maybe<{ end_date: Day }>(ctx, 'select end_date from vat_returns where org_id = $1 order by end_date desc limit 1', [ctx.org.id]), begun = await begins(ctx);
   if (byClaim(ctx.org, ctx.today)) {
     // A claim can cover any run of whole months, and none is needed when there is nothing to claim. So the next one takes everything up to the end of last month.
     const ended = addDays(startOfMonth(ctx.today), -1);
@@ -22,11 +23,14 @@ export async function nextVatPeriod(ctx: Ctx): Promise<{ start: Day; end: Day }>
     if (!start) { const { buys, other } = await vatDocs(ctx, ctx.today, ctx.today); start = startOfMonth([...buys, ...other].filter((d) => d.vat).map((d) => d.date).sort()[0] ?? ended); }
     return { start, end: ended > start ? ended : endOfMonth(start) };
   }
+  // HMRC knows the dates best. A period that ended before these books began belongs to whatever was used then.
+  const theirs = atHmrc(await vatLink(ctx))?.periods.filter((p) => p.end >= begun && (!last || p.start > last.end_date)).sort((a, b) => (a.start < b.start ? -1 : 1))[0];
+  if (theirs) return { start: theirs.start, end: theirs.end };
   if (last) { const start = addDays(last.end_date, 1); return { start, end: endOfMonth(addMonths(start, 2)) }; }
   // Quarters aligned to the financial year until a return has been finalised. The first begins when the registration did.
   const from: Day | undefined = ctx.org.settings.vatFrom;
   let start = yearOf(ctx, addMonths(ctx.today, -3)).start;
-  while (addMonths(start, 6) <= ctx.today || (from && addMonths(start, 3) <= from)) start = addMonths(start, 3);
+  while (addMonths(start, 6) <= ctx.today || addMonths(start, 3) <= (from && from > begun ? from : begun)) start = addMonths(start, 3);
   return { start: from && from > start ? from : start, end: endOfMonth(addMonths(start, 2)) };
 }
 
@@ -57,29 +61,68 @@ async function vatDocs(ctx: Ctx, start: Day, end: Day, on: string | null = null)
        and ${on ? 'exists (select 1 from vat_return_lines v where v.journal_line_id = l.id and v.vat_return_id = $4)' : '$4::uuid is null and not exists (select 1 from vat_return_lines v where v.journal_line_id = l.id)'} order by l.date, l.number, l.line_no`, [ctx.org.id, end, start, on]);
   return { sales: inOrder([...sales, ...direct.filter((d) => d.type === 'sale')]), buys: inOrder([...buys, ...direct.filter((d) => d.type === 'purchase')]), other };
 }
+/** VAT on sales and purchases that came in with the opening balances and hasn't been moved to the HMRC account by a return yet. Money owed is negative. */
+async function openingVat(ctx: Ctx): Promise<{ out: number; in: number }> {
+  const [r] = await ctx.db.q<{ out: number; in: number; gone: boolean }>("select coalesce(sum(amount) filter (where control = 'vat_out'),0) as out, coalesce(sum(amount) filter (where control = 'vat_in'),0) as in, exists (select 1 from vat_returns v where v.org_id = $1 and v.boxes ? 'opening') as gone from ledger_lines where org_id = $1 and source = 'opening' and control in ('vat_out','vat_in')", [ctx.org.id]);
+  return r.gone ? { out: 0, in: 0 } : { out: r.out, in: r.in };
+}
+/** The day these books begin: the day after the balances that were moved in, or the first entry of all. */
+export async function begins(ctx: Ctx): Promise<Day> {
+  const r = await maybe<{ d: Day | null }>(ctx, "select coalesce((select max(cutover) + 1 from migrations_in where org_id = $1 and status = 'committed'), (select min(date) from journals where org_id = $1 and source not in ('opening','opening_item'))) as d", [ctx.org.id]);
+  return r?.d ?? ctx.today;
+}
+/** The boxes a person copies from the software used before, for the part of a VAT period that is in there. Boxes 3 and 5 follow from them. */
+export const BEFORE_BOXES = ['box1', 'box2', 'box4', 'box6', 'box7', 'box8', 'box9'] as const;
+export interface VatBefore { start: Day; end: Day; boxes: Record<(typeof BEFORE_BOXES)[number], number>; from: string; by: string; on: Day }
+/** The part of a period that was in other software, when the books moved in part-way through it. `has` is what was entered for it. */
+export async function movedDuring(ctx: Ctx, start: Day, end: Day): Promise<{ end: Day; from: string; has: VatBefore | null } | null> {
+  const m = byClaim(ctx.org, end) ? null : await maybe<{ cutover: Day; source_system: string }>(ctx, "select cutover, source_system from migrations_in where org_id = $1 and status = 'committed' and cutover >= $2 and cutover < $3 and not exists (select 1 from vat_returns v where v.org_id = $1 and v.end_date >= $2) order by cutover desc limit 1", [ctx.org.id, start, end]);
+  if (!m) return null;
+  const b: VatBefore | undefined = ctx.org.settings.vatBefore;
+  return { end: m.cutover, from: m.source_system, has: b && b.start === start && b.end === m.cutover ? b : null };
+}
+/** The part that came from other software, in one sentence, for whoever adds the documents up. */
+export const partOf = (b: VatBefore): string => `Also counted: ${showDate(b.start)} to ${showDate(b.end)} from ${b.from}, with ${money(b.boxes.box1)} of VAT on ${money(b.boxes.box6)} of sales and ${money(b.boxes.box4)} of VAT on ${money(b.boxes.box7)} of purchases. Entered by ${b.by} on ${showDate(b.on)}.`;
+/** Keeps what the software used before says about the first part of a VAT period. Nothing there is entered as noughts. */
+export async function saveBefore(ctx: Ctx, start: Day, end: Day, boxes: VatBefore['boxes']): Promise<void> {
+  need(ctx, 'tax.edit');
+  await inTx(ctx, async (c) => {
+    const m = await movedDuring(c, start, end);
+    if (!m) throw new UserError('Nothing in this period was in other software.');
+    if (Object.values(boxes).some((n) => !Number.isSafeInteger(n))) throw new UserError('Enter each box in pounds and pence.');
+    const b: VatBefore = { start, end: m.end, boxes, from: m.from, by: c.userName, on: c.today };
+    await c.db.q("update organisations set settings = jsonb_set(settings, '{vatBefore}', $2::jsonb) where id = $1", [c.org.id, JSON.stringify(b)]);
+    await audit(c, 'organisation', c.org.id, 'vat_before', `VAT for ${showDate(start)} to ${showDate(m.end)} entered from ${m.from}: ${money(boxes.box1 + boxes.box2)} on sales, ${money(boxes.box4)} on purchases`);
+  });
+}
+/** Net mistakes in earlier returns that can be put right on the current one: always up to the first, and up to the second within 1% of box 6. Checked in VAT Notice 700/12 on 25 December 2026. */
+const ERROR_LEAST = 1_000_000, ERROR_MOST = 5_000_000;
 /**
  * Everything with a tax point up to the end date that has not been on a return before. An invoice that
  * arrives after its quarter was filed is therefore picked up by the next return, and never twice.
  */
 export async function vatReturn(ctx: Ctx, start: Day, end: Day): Promise<VatReturn> {
   if (!isDay(end) || !isDay(start) || end < start) throw new UserError('Choose a valid VAT period.');
-  const { sales, buys, other } = await vatDocs(ctx, start, end);
-  const box1 = sum(sales, (d) => d.vat) + sum(other.filter((o) => o.control === 'vat_out'), (o) => o.vat);
-  const box4 = sum(buys, (d) => d.vat) + sum(other.filter((o) => o.control === 'vat_in'), (o) => o.vat);
+  const { sales, buys, other } = await vatDocs(ctx, start, end), moved = await movedDuring(ctx, start, end), old = moved?.has?.boxes;
+  const box1 = sum(sales, (d) => d.vat) + sum(other.filter((o) => o.control === 'vat_out'), (o) => o.vat) + (old?.box1 ?? 0);
+  const box4 = sum(buys, (d) => d.vat) + sum(other.filter((o) => o.control === 'vat_in'), (o) => o.vat) + (old?.box4 ?? 0);
   const docs = [...sales, ...buys, ...other];
 
   // The check: these documents against what the VAT accounts say, leaving out what earlier returns cleared and anything after the end date.
-  const [{ bal }] = await ctx.db.q<{ bal: number }>("select (select coalesce(sum(amount),0) from ledger_lines where org_id = $1 and source = 'opening' and control in ('vat_out','vat_in')) - (select coalesce(sum(amount),0) from ledger_totals where org_id = $1 and control in ('vat_out','vat_in')) as bal", [ctx.org.id]);
+  const brought = await openingVat(ctx), [{ all }] = await ctx.db.q<{ all: number }>("select coalesce(sum(amount),0) as all from ledger_totals where org_id = $1 and control in ('vat_out','vat_in')", [ctx.org.id]), bal = brought.out + brought.in - all;
   const [{ after }] = await ctx.db.q<{ after: number }>(
     `select coalesce(sum(v),0) as after from (
        select (case when kind = 'credit_note' then -vat else vat end) as v from ar_invoices where org_id = $1 and status <> 'draft' and not opening and vat_return_id is null and invoice_date > $2
        union all select -(case when i.kind = 'credit_note' then -1 else 1 end) * coalesce((select sum(l.vat - l.cost_vat) from ap_invoice_lines l where l.invoice_id = i.id),0) from ap_invoices i where i.org_id = $1 and i.status in ('posted','paid') and not i.opening and i.vat_return_id is null and i.invoice_date > $2
        union all select -l.amount from ledger_lines l where l.org_id = $1 and l.control in ('vat_out','vat_in') and l.source not in ('ar_invoice','ar_credit','ap_invoice','ap_credit','opening','vat_return') and l.date > $2) x`, [ctx.org.id, end]);
-  const ledger = bal - after, box3 = box1, box5 = box3 - box4;
+  const ledger = bal - after, box2 = old?.box2 ?? 0, box3 = box1 + box2, box5 = box3 - box4, own = box5 - (old ? old.box1 + old.box2 - old.box4 : 0);
   const [{ held }] = await ctx.db.q<{ held: number }>("select count(*) as held from ap_invoices where org_id = $1 and status in ('captured','on_hold','approval') and invoice_date <= $2", [ctx.org.id, end]);
   const warnings: string[] = [];
   const late = docs.filter((d) => d.late).length, claim = byClaim(ctx.org, end);
   if (late) warnings.push(`${late} item${late === 1 ? '' : 's'} dated before this period ${late === 1 ? 'hasn\'t' : 'haven\'t'} been ${claim ? 'claimed' : 'on a return'} yet, so ${late === 1 ? 'it is' : 'they are'} included here.`);
+  // Buying something and claiming late is no error. Leaving a sale off is.
+  const missed = Math.abs(sum([...sales, ...other.filter((o) => o.control === 'vat_out')].filter((d) => d.late), (d) => d.vat));
+  if (!claim && missed > ERROR_LEAST && (missed > ERROR_MOST || missed * 100 > Math.abs(sum(sales, (d) => d.net) + (old?.box6 ?? 0)))) warnings.push(`${money(missed)} of that is VAT on sales from before this period. HMRC lets you put an earlier mistake right here only up to ${money(ERROR_LEAST, { round: true })}, or up to ${money(ERROR_MOST, { round: true })} if it is no more than 1% of your sales in box 6. This is more, so it has to be reported to HMRC separately. Ask your accountant first.`);
   if (held) warnings.push(`${held} purchase invoice${held === 1 ? ' is' : 's are'} on hold or waiting for approval. ${held === 1 ? 'Its' : 'Their'} VAT is not reclaimed until ${held === 1 ? 'it is' : 'they are'} posted.`);
   const [{ exempt }] = await ctx.db.q<{ exempt: number }>(`select (select coalesce(sum(case when i.kind = 'credit_note' then -l.net else l.net end),0) from ar_invoice_lines l join ar_invoices i on i.id = l.invoice_id where i.org_id = $1 and l.tax_code = 'E' and i.id = any($2::uuid[]))
     + (select coalesce(sum(net),0) from vat_entries where org_id = $1 and box = 6 and tax_code = 'E' and journal_id = any($2::uuid[])) as exempt`, [ctx.org.id, sales.map((d) => d.id)]);
@@ -109,7 +152,9 @@ export async function vatReturn(ctx: Ctx, start: Day, end: Day): Promise<VatRetu
   if (bare.length) warnings.push(`${bare.length > 3 ? `${bare.slice(0, 2).join(', ')} and ${bare.length - 2} others` : bare.join(' and ')} charged VAT, but ${bare.length === 1 ? 'has' : 'have'} no VAT number here. A VAT invoice has to show one, so check ${bare.length === 1 ? 'theirs' : 'each one'} and add it to the supplier.`);
   if (claim && box5 < 0 && -box5 < CLAIM_LEAST && !coversYear(start, end)) warnings.push(`This is under ${money(CLAIM_LEAST, { round: true })}. HMRC takes a claim that small only if it covers at least 12 months, so wait until there is more.`);
   if (end > ctx.today) warnings.push('This period has not ended yet.');
-  return { start, end, box1, box2: 0, box3, box4, box5, box6: sum(sales, (d) => d.net), box7: sum(buys, (d) => d.net), box8: 0, box9: 0, docs, ledger, difference: box5 - ledger, due: addDays(addMonths(addDays(end, 1), 1), 6), warnings };
+  if (old && (brought.out || brought.in) && old.box4 - old.box1 - old.box2 !== brought.out + brought.in) warnings.push(`The balances you moved in have ${money(Math.abs(brought.out + brought.in))} of VAT ${brought.out + brought.in > 0 ? 'to come back' : 'to pay'}, and what you entered from ${moved!.from} comes to ${money(Math.abs(old.box4 - old.box1 - old.box2))} ${old.box4 - old.box1 - old.box2 > 0 ? 'to come back' : 'to pay'}. Check them against each other.`);
+  if (moved && !old) warnings.push(`${showDate(start)} to ${showDate(moved.end)} is in ${moved.from}, so its VAT isn't in these figures yet. Enter what ${moved.from} shows for those dates.`);
+  return { start, end, box1, box2, box3, box4, box5, box6: sum(sales, (d) => d.net) + (old?.box6 ?? 0), box7: sum(buys, (d) => d.net) + (old?.box7 ?? 0), box8: old?.box8 ?? 0, box9: old?.box9 ?? 0, docs, ledger, difference: own - ledger, due: addDays(addMonths(addDays(end, 1), 1), 6), warnings, before: moved?.has ?? null };
 }
 
 /** A claim below this has to cover at least 12 months. Checked on GOV.UK on 25 December 2026. */
@@ -189,7 +234,7 @@ export const pastReturns = (ctx: Ctx): Promise<PastReturn[]> => { need(ctx, 'tax
 /** What was on a return that has been finalised. */
 export async function declared(ctx: Ctx, r: PastReturn): Promise<VatDoc[]> { need(ctx, 'tax.view'); const d = await vatDocs(ctx, r.start_date, r.end_date, r.id); return [...d.sales, ...d.buys, ...d.other]; }
 
-/** Freezes the figures, marks every document as declared, and moves the balance to the HMRC account. It does not file anything. */
+/** Freezes the figures, marks every document as declared, and moves the balance to the HMRC account. Sending it is a separate step, in vat-filing.ts. */
 export async function finaliseVat(ctx: Ctx, start: Day, end: Day): Promise<string> {
   need(ctx, 'tax.edit');
   const claim = byClaim(ctx.org, end), what = claim ? 'claim' : 'return';
@@ -199,21 +244,25 @@ export async function finaliseVat(ctx: Ctx, start: Day, end: Day): Promise<strin
     const last = await maybe<{ end_date: Day }>(c, 'select end_date from vat_returns where org_id = $1 order by end_date desc limit 1', [c.org.id]);
     if (last && last.end_date >= end) throw new UserError(`A ${what} for this period or a later one has already been finalised.`);
     if (last && last.end_date >= start) throw new UserError(`The last one ended on ${showDate(last.end_date)}, so this ${what} starts on ${showDate(addDays(last.end_date, 1))} or later.`);
-    const v = await vatReturn(c, start, end);
+    const v = await vatReturn(c, start, end), moved = await movedDuring(c, start, end), brought = await openingVat(c), old = v.before?.boxes;
+    if (moved && !moved.has) throw new UserError(`${showDate(start)} to ${showDate(moved.end)} is in ${moved.from}. Enter what it shows for those dates first, or noughts if there was no VAT.`);
     if (claim && v.box5 >= 0) throw new UserError('There is no VAT to claim in these dates.');
     if (v.difference !== 0) throw new UserError(`The ${what} and the VAT accounts differ by ${money(Math.abs(v.difference))}. Find the difference before finalising.`);
     const vo = await control(c, 'vat_out'), vi = await control(c, 'vat_in'), hm = await control(c, 'vat_hmrc');
     const dc = (accountId: string, amount: number) => (amount >= 0 ? { accountId, debit: amount } : { accountId, credit: -amount });
     const name = `VAT ${what}`;
-    const j = v.box1 || v.box4 ? await post(c, { date: await postingDate(c, end), description: `${name} ${showDate(start)} to ${showDate(end)}`, source: 'vat_return', lines: [dc(vo.id, v.box1), dc(vi.id, -v.box4), dc(hm.id, -v.box5)] }) : null;
-    const { docs, ...boxes } = v;
+    // What came in with the opening balances moves too, so the two VAT accounts are empty after every return.
+    const out = v.box1 - (old?.box1 ?? 0) - brought.out, into = v.box4 - (old?.box4 ?? 0) + brought.in;
+    const j = out || into ? await post(c, { date: await postingDate(c, end), description: `${name} ${showDate(start)} to ${showDate(end)}`, source: 'vat_return', lines: [dc(vo.id, out), dc(vi.id, -into), dc(hm.id, into - out)] }) : null;
+    const { docs, before, ...rest } = v, boxes = { ...rest, ...(before ? { before } : {}), ...(brought.out || brought.in ? { opening: brought.out + brought.in } : {}) };
     const [r] = await c.db.q('insert into vat_returns (org_id, start_date, end_date, boxes, journal_id, finalised_by) values ($1,$2,$3,$4,$5,$6) returning id', [c.org.id, start, end, JSON.stringify({ ...boxes, ...(claim ? { claim } : {}) }), j?.id ?? null, c.userId]);
     const ids = (t: string) => docs.filter((d) => d.type === t && !d.direct).map((d) => d.id);
     await c.db.q('update ar_invoices set vat_return_id = $2 where org_id = $1 and id = any($3::uuid[])', [c.org.id, r.id, ids('sale')]);
     await c.db.q('update ap_invoices set vat_return_id = $2 where org_id = $1 and id = any($3::uuid[])', [c.org.id, r.id, ids('purchase')]);
     await c.db.q('update vat_entries set vat_return_id = $2 where org_id = $1 and journal_id = any($3::uuid[])', [c.org.id, r.id, docs.filter((d) => d.direct).map((d) => d.id)]);
     for (const id of ids('entry')) await c.db.q('insert into vat_return_lines (journal_line_id, org_id, vat_return_id) values ($1,$2,$3)', [id, c.org.id, r.id]);
-    await audit(c, 'vat_return', r.id, 'finalised', `${name} to ${showDate(end)} finalised: ${money(Math.abs(v.box5))} ${v.box5 >= 0 ? 'to pay' : 'to reclaim'}. Not filed with HMRC by NewBooks.`);
+    await audit(c, 'vat_return', r.id, 'finalised', `${name} to ${showDate(end)} finalised: ${money(Math.abs(v.box5))} ${v.box5 >= 0 ? 'to pay' : 'to reclaim'}. Not sent to HMRC yet.`);
+    if (!claim) await remindVat(c, null);
     return r.id as string;
   });
 }

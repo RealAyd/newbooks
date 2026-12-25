@@ -316,7 +316,7 @@ ul.prose { list-style: disc; padding-left: 1.2em; display: grid; gap: 5px; white
 /* Words that follow a column of figures need room, or the two read as one. */
 .list td.n + td:not(.n), .list th.n + th:not(.n) { padding-left: 30px; }
 .list td.wide .status { display: flex; align-items: flex-start; white-space: normal; } .list td.wide .status .mark { flex: none; margin-top: 2px; }
-.facts + .btn, .facts + form { margin-top: 16px; display: block; }
+.facts + .btn, .facts + form { margin-top: 16px; display: block; } .sect > .status + .facts { margin-top: 12px; }
 .below, form + .open, .form + form { margin-top: 12px; }
 input[type=file]::file-selector-button { font: inherit; font-weight: 560; padding: 6px 13px; margin-right: 12px; border: 1px solid var(--line-2); border-radius: 5px; background: #fff; color: var(--ink); cursor: pointer; }
 .note ul { margin: 6px 0; padding-left: 18px; } .note .btn { margin-top: 6px; }
