@@ -125,7 +125,11 @@ async function handOver(c: Ctx, userId: string, name: string, staying: boolean):
     await c.db.q(`update requisitions x set receiver_id = (${holder}) where x.org_id = $1 and x.receiver_id = $2 and x.status in ('draft','submitted','approved')`, [c.org.id, userId]);
     await c.db.q("update tasks t set assignee_id = o.receiver_id, assignee_role = case when o.receiver_id is null then 'finance_assistant' end from purchase_orders o where t.org_id = $1 and t.assignee_id = $2 and t.status = 'open' and t.kind = 'confirm_receipt' and o.id = t.entity_id", [c.org.id, userId]);
   }
-  if (!staying) await c.db.q('update contracts set owner_id = null where org_id = $1 and owner_id = $2 and end_date >= $3', [c.org.id, userId, c.today]);
+  if (!staying) {
+    await c.db.q('update contracts set owner_id = null where org_id = $1 and owner_id = $2 and end_date >= $3', [c.org.id, userId, c.today]);
+    // What they were told no about goes no further. A supplier who can't be paid still needs somebody to find the right details.
+    await c.db.q("update tasks t set status = 'cancelled', done_at = nb_now() where t.org_id = $1 and t.assignee_id = $2 and t.status = 'open' and t.kind = 'turned_down' and not exists (select 1 from suppliers s where s.org_id = t.org_id and s.id = t.entity_id and s.bank_account is null)", [c.org.id, userId]);
+  }
   const moved = await c.db.q(`update tasks set assignee_id = null, assignee_role = 'finance_manager' where org_id = $1 and assignee_id = $2 and status = 'open' ${staying ? "and kind like '%approve\\_%'" : ''} returning id`, [c.org.id, userId]);
   if (moved.length) await audit(c, 'user', userId, 'handed over', `${moved.length === 1 ? 'One task' : `${moved.length} tasks`} waiting for ${name} moved to ${await whose(c, 'finance_manager')}`);
   return moved.length;

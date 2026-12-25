@@ -1,6 +1,6 @@
 import { kindOf } from './coding';
 import { Ctx, UserError, inTx, need, asSystem } from '../context';
-import { audit, maybe, nextNumber, one, raiseTask, finishTasks, signOff } from '../core';
+import { audit, carryPapers, maybe, nextNumber, one, raiseTask, finishTasks, signOff, turnedDown } from '../core';
 import { addDays, addMonths, Day, endOfMonth, fyLabel, fyOf, fyStart, isDay, showDate, showMonth } from '@/lib/dates';
 import { money, sum } from '@/lib/money';
 
@@ -125,7 +125,15 @@ export async function postingDate(ctx: Ctx, date: Day): Promise<Day> {
 
 /** VAT that comes without an invoice, for the VAT return: which box the amount before VAT goes in (6 for a sale, 7 for a purchase), and both amounts. Money going back is negative. */
 export interface VatEntry { box: 6 | 7; code: string; net: number; vat: number }
-export interface NewJournal { date: Day; description: string; source: string; sourceId?: string | null; lines: Line[]; reversalOf?: string; autoReverseOn?: Day | null; vat?: VatEntry }
+export interface NewJournal {
+  date: Day; description: string; source: string; sourceId?: string | null; lines: Line[]; reversalOf?: string; vat?: VatEntry;
+  /** The day it comes out again. The entry that takes it out is posted when this one is. */
+  autoReverseOn?: Day | null;
+  /** The one this corrects, which was turned down, withdrawn or taken out, or is the person's own and still waiting. */
+  replaces?: string | null;
+  /** The earlier month's entry this was filled in from. */
+  startedFrom?: string | null;
+}
 
 /** Writes the header and lines without posting. */
 export async function draft(ctx: Ctx, j: NewJournal, status: 'draft' | 'pending' = 'draft'): Promise<{ id: string; number: string }> {
@@ -136,8 +144,8 @@ export async function draft(ctx: Ctx, j: NewJournal, status: 'draft' | 'pending'
   const p = await periodFor(ctx, j.date);
   if (p.status !== 'open') throw new UserError(`${p.name} is closed. Use a date in an open period.`);
   const number = await nextNumber(ctx, 'journal');
-  const [row] = await ctx.db.q<{ id: string }>('insert into journals (org_id, number, date, period_id, description, source, source_id, status, created_by, reversal_of, auto_reverse_on) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) returning id',
-    [ctx.org.id, number, j.date, p.id, j.description, j.source, j.sourceId ?? null, status, ctx.userId, j.reversalOf ?? null, j.autoReverseOn ?? null]);
+  const [row] = await ctx.db.q<{ id: string }>('insert into journals (org_id, number, date, period_id, description, source, source_id, status, created_by, reversal_of, auto_reverse_on, replaces, started_from) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) returning id',
+    [ctx.org.id, number, j.date, p.id, j.description, j.source, j.sourceId ?? null, status, ctx.userId, j.reversalOf ?? null, j.autoReverseOn ?? null, j.replaces ?? null, j.startedFrom ?? null]);
   let n = 0;
   for (const l of lines)
     await ctx.db.q('insert into journal_lines (org_id, journal_id, line_no, account_id, department_id, fund_id, supplier_id, customer_id, description, debit, credit) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)',
@@ -150,38 +158,91 @@ export async function draft(ctx: Ctx, j: NewJournal, status: 'draft' | 'pending'
 export async function post(ctx: Ctx, j: NewJournal): Promise<{ id: string; number: string }> {
   const r = await draft(ctx, j);
   await ctx.db.q("update journals set status = 'posted', posted_by = $2, posted_at = nb_now() where id = $1", [r.id, ctx.userId]);
-  await audit(asSystem(ctx), 'journal', r.id, 'posted', `${r.number} posted: ${j.description}`, { source: j.source });
+  // Most entries follow from a document. Somebody chose to post a reversal, unless it was already due.
+  await audit(j.source === 'reversal' ? ctx : asSystem(ctx), 'journal', r.id, 'posted', `${r.number} posted: ${j.description}`, { source: j.source });
   return r;
 }
+
+/** SQL: somebody took this entry (`j`) out of the accounts. One that comes out by itself the month after was always going to, so it still counts. */
+const TAKES_OUT = "from journals x where x.org_id = j.org_id and x.source = 'reversal' and x.source_id = j.id and not (x.id is not distinct from j.reversed_by and (j.source = 'accrual' or coalesce(x.date >= j.auto_reverse_on, false)))";
+export const TAKEN_OUT = `exists (select 1 ${TAKES_OUT})`;
+/** SQL: which entry took it out. */
+export const OUT_BY = `(select x.id ${TAKES_OUT} order by x.number limit 1) as out_id, (select x.number ${TAKES_OUT} order by x.number limit 1) as out_number`;
+/** What decides whether an entry somebody made can be corrected and sent again. */
+export interface Fate { id: string; number: string; source: string; status: string; created_by: string | null; taken_out: boolean; corrected_by: string | null; corrected_number: string | null }
+export const FATE = `${TAKEN_OUT} as taken_out, (select n.id from journals n where n.replaces = j.id) as corrected_by, (select n.number from journals n where n.replaces = j.id) as corrected_number`;
+export const correctable = (ctx: Ctx, j: Fate): boolean => j.source === 'manual' && !j.corrected_by && (['rejected', 'withdrawn'].includes(j.status) || (j.status === 'pending' && j.created_by === ctx.userId) || (j.status === 'posted' && j.taken_out));
 
 export async function submitJournal(ctx: Ctx, j: Omit<NewJournal, 'source'>): Promise<{ id: string; number: string }> {
   need(ctx, 'journal.draft');
   return inTx(ctx, async (c) => {
     if (!j.description.trim()) throw new UserError('Say what the journal is for.');
+    if (j.autoReverseOn) {
+      if (j.autoReverseOn <= j.date) throw new UserError('It can only come out again on a later day.');
+      // Better to hear now that a day is too far ahead than when it is approved.
+      await periodFor(c, j.autoReverseOn);
+    }
+    const old = j.replaces ? await one<Fate>(c, `select j.id, j.number, j.source, j.status, j.created_by, ${FATE} from journals j where j.org_id = $1 and j.id = $2 for update of j`, [c.org.id, j.replaces]) : null;
+    if (old?.corrected_by) throw new UserError(`${old.number} has already been corrected by ${old.corrected_number}.`);
+    if (old && !correctable(c, old)) throw new UserError(`${old.number} still stands, so it can't be sent again.`);
+    if (old?.status === 'pending') await withdrawn(c, old, 'replaced by the person who prepared it');
     const ids = [...new Set(j.lines.map((l) => l.accountId))];
     const locked = await c.db.q<Account>("select * from accounts where org_id = $1 and id = any($2::uuid[]) and control in ('ap','ar','grni')", [c.org.id, ids]);
     if (locked.length) throw new UserError(`${locked[0].code} ${locked[0].name} is kept in step with its own ledger, so journals can't be posted to it. Raise an invoice or credit note instead.`);
     const r = await draft(c, { ...j, source: 'manual' }, 'pending');
-    await audit(c, 'journal', r.id, 'submitted', `${r.number} submitted for approval: ${j.description}`);
+    await audit(c, 'journal', r.id, 'submitted', `${r.number} submitted for approval${old ? ` in place of ${old.number}` : ''}: ${j.description}`);
+    if (old) { await finishTasks(c, 'turned_down', old.id); await carryPapers(c, 'journal', old.id, r.id); }
     await raiseTask(c, { not: [c.userId], kind: 'approve_journal', title: `Approve journal ${r.number}`, detail: `${j.description}, ${money(sum(j.lines, (l) => l.debit ?? 0))}. Prepared by ${c.userName}.`, entity: 'journal', entityId: r.id, role: 'finance_manager', due: addDays(c.today, 2) });
     return r;
   });
 }
 
-export async function decideJournal(ctx: Ctx, id: string, approve: boolean, comment = ''): Promise<void> {
-  need(ctx, 'journal.approve');
+async function withdrawn(c: Ctx, j: { id: string; number: string }, how: string): Promise<void> {
+  await c.db.q("update journals set status = 'withdrawn' where id = $1", [j.id]);
+  await audit(c, 'journal', j.id, 'withdrawn', `${j.number} ${how}`);
+  await finishTasks(c, 'approve_journal', j.id, 'cancelled');
+}
+/** Whoever prepared it can take it back for as long as nobody has decided. */
+export async function withdrawJournal(ctx: Ctx, id: string): Promise<void> {
+  need(ctx, 'journal.draft');
   await inTx(ctx, async (c) => {
+    const j = await one(c, 'select id, number, status, created_by from journals where org_id = $1 and id = $2 for update', [c.org.id, id]);
+    if (j.created_by !== c.userId) throw new UserError('Only the person who prepared it can withdraw it.');
+    if (j.status !== 'pending') throw new UserError(`${j.number} is no longer waiting for approval.`);
+    await withdrawn(c, j, 'withdrawn by the person who prepared it');
+  });
+}
+
+/** Gives the entry that takes it out again, when it was set to come out the month after. */
+export async function decideJournal(ctx: Ctx, id: string, approve: boolean, comment = ''): Promise<{ number: string; date: Day } | null> {
+  need(ctx, 'journal.approve');
+  return inTx(ctx, async (c) => {
     const j = await one(c, "select * from journals where org_id = $1 and id = $2 for update", [c.org.id, id]);
     if (j.status !== 'pending') throw new UserError(`${j.number} is not waiting for approval.`);
     const alone = await signOff(c, 'journal.approve', j.created_by, 'You prepared this journal, so someone else needs to approve it.');
     if (approve) await c.db.q("update journals set status = 'posted', posted_by = $2, posted_at = nb_now() where id = $1", [id, c.userId]);
     else {
-      if (!comment.trim()) throw new UserError('Say why you are rejecting it, so the preparer can correct it.');
-      await c.db.q("update journals set status = 'rejected' where id = $1", [id]);
+      if (!comment.trim()) throw new UserError('Say why you are turning it down, so whoever prepared it can correct it.');
+      await c.db.q("update journals set status = 'rejected', declined_by = $2, declined_why = $3 where id = $1", [id, c.userId, comment.trim()]);
+      await turnedDown(c, { entity: 'journal', entityId: id, title: `${j.number} was turned down: ${j.description}`, why: comment, to: j.created_by });
     }
-    await audit(c, 'journal', id, approve ? 'approved' : 'rejected', `${j.number} ${approve ? `approved and posted${alone}` : 'rejected'}${comment ? `: ${comment}` : ''}`);
+    await audit(c, 'journal', id, approve ? 'approved' : 'rejected', `${j.number} ${approve ? `approved and posted${alone}` : 'turned down'}${comment ? `: ${comment}` : ''}`);
     await finishTasks(c, 'approve_journal', id);
+    return approve && j.auto_reverse_on ? comesOut(c, j) : null;
   });
+}
+/** Posts the entry that takes a journal out again on the day it was set to, so the next month is right from its first day. */
+async function comesOut(c: Ctx, j: { id: string; auto_reverse_on: Day }): Promise<{ number: string; date: Day }> {
+  const date = await postingDate(c, j.auto_reverse_on);
+  return { number: (await reverse(asSystem(c), j.id, date, 'it was set to come out on this day')).number, date };
+}
+/** Journals approved before NewBooks posted these by itself. */
+export async function overdueReversals(ctx: Ctx): Promise<number> {
+  const rows = await ctx.db.q<{ id: string; auto_reverse_on: Day }>("select id, auto_reverse_on from journals where org_id = $1 and source = 'manual' and status = 'posted' and auto_reverse_on is not null and reversed_by is null order by date", [ctx.org.id]);
+  // There is always a month open to post to, because the one we are in can't be closed.
+  if (rows.length) await periodFor(ctx, ctx.today);
+  for (const j of rows) await comesOut(ctx, j);
+  return rows.length;
 }
 
 /** Reverses by exchanging debits and credits. The original stays exactly as it was. */
@@ -189,13 +250,20 @@ export async function reverse(ctx: Ctx, id: string, date: Day, reason: string): 
   const j = await one(ctx, 'select * from journals where org_id = $1 and id = $2 for update', [ctx.org.id, id]);
   if (j.status !== 'posted') throw new UserError('Only a posted journal can be reversed.');
   if (j.reversed_by) throw new UserError(`${j.number} has already been reversed.`);
-  const lines = await ctx.db.q('select * from journal_lines where journal_id = $1 order by line_no', [id]);
   const v = await maybe(ctx, 'select box, tax_code, net, vat from vat_entries where journal_id = $1', [id]);
   const r = await post(ctx, {
     date, description: `Reversal of ${j.number}: ${reason}`, source: 'reversal', sourceId: id, reversalOf: id, vat: v ? { box: v.box, code: v.tax_code, net: 0 - v.net, vat: 0 - v.vat } : undefined,
-    lines: lines.map((l) => ({ accountId: l.account_id, debit: l.credit, credit: l.debit, description: l.description, departmentId: l.department_id, fundId: l.fund_id, supplierId: l.supplier_id, customerId: l.customer_id })),
+    lines: await opposite(ctx, id),
   });
   await ctx.db.q('update journals set reversed_by = $2 where id = $1', [id, r.id]);
+  return r;
+}
+const opposite = async (ctx: Ctx, id: string): Promise<Line[]> =>
+  (await ctx.db.q('select * from journal_lines where journal_id = $1 order by line_no', [id])).map((l) => ({ accountId: l.account_id, debit: l.credit, credit: l.debit, description: l.description, departmentId: l.department_id, fundId: l.fund_id, supplierId: l.supplier_id, customerId: l.customer_id }));
+/** For an entry that comes out by itself the month after. Both halves go, each on its own day, so neither month shows it was ever there. */
+async function takeOut(ctx: Ctx, j: { id: string; number: string; date: Day; reversed_by: string | null }, why: string): Promise<{ id: string; number: string }> {
+  const r = await post(ctx, { date: j.date, description: `${j.number} taken out: ${why}`, source: 'reversal', sourceId: j.id, lines: await opposite(ctx, j.id) });
+  if (j.reversed_by) await reverse(ctx, j.reversed_by, (await one<{ date: Day }>(ctx, 'select date from journals where org_id = $1 and id = $2', [ctx.org.id, j.reversed_by])).date, `the entry it ended, ${j.number}, has been taken out`);
   return r;
 }
 /**
@@ -206,28 +274,29 @@ export async function withdrawAccruals(ctx: Ctx, bill: { supplierId: string; ref
   const p = await periodFor(ctx, bill.date);
   const held = await ctx.db.q<{ id: string; number: string; date: Day; reversed_by: string | null; account_id: string; description: string }>(
     `select j.id, j.number, j.date, j.reversed_by, l.account_id, l.description from journals j join journal_lines l on l.journal_id = j.id
-     where j.org_id = $1 and j.source = 'accrual' and j.status = 'posted' and j.period_id = $2 and l.supplier_id = $3 and l.debit > 0
-       and not exists (select 1 from journals x where x.org_id = j.org_id and x.source = 'reversal' and x.source_id = j.id and x.period_id = j.period_id)`, [ctx.org.id, p.id, bill.supplierId]);
+     where j.org_id = $1 and j.source = 'accrual' and j.status = 'posted' and j.period_id = $2 and l.supplier_id = $3 and l.debit > 0 and not ${TAKEN_OUT}`, [ctx.org.id, p.id, bill.supplierId]);
   const out: string[] = [];
   for (const a of held) {
     const kind = kindOf(a.description.slice(a.description.indexOf(': ') + 2));
     if (!a.description.includes(bill.ref) && !bill.lines.some((l) => l.accountId === a.account_id && kindOf(l.description) === kind)) continue;
-    const lines = await ctx.db.q('select * from journal_lines where journal_id = $1 order by line_no', [a.id]);
-    await post(ctx, { date: a.date, description: `${a.number} taken out: the bill it stood in for has arrived`, source: 'reversal', sourceId: a.id, lines: lines.map((l) => ({ accountId: l.account_id, debit: l.credit, credit: l.debit, description: l.description, departmentId: l.department_id, fundId: l.fund_id, supplierId: l.supplier_id })) });
-    if (a.reversed_by) await reverse(ctx, a.reversed_by, (await one<{ date: Day }>(ctx, 'select date from journals where org_id = $1 and id = $2', [ctx.org.id, a.reversed_by])).date, 'the accrual it ended has been taken out');
+    await takeOut(ctx, a, 'the bill it stood in for has arrived');
     await audit(ctx, 'journal', a.id, 'withdrawn', `${a.number} taken out because ${bill.ref} has arrived`);
     out.push(a.number);
   }
   return out;
 }
+/** The date doesn't matter for one that comes out by itself the month after: both halves go, each on its own day. */
 export async function reverseManual(ctx: Ctx, id: string, date: Day, reason: string) {
   need(ctx, 'journal.approve');
   if (!reason.trim()) throw new UserError('Give a reason for the reversal.');
   return inTx(ctx, async (c) => {
-    const j = await one(c, 'select * from journals where org_id = $1 and id = $2', [c.org.id, id]);
+    const j = await one(c, `select j.*, ${TAKEN_OUT} as taken_out, p.name as period, p.status as period_status from journals j join periods p on p.id = j.period_id where j.org_id = $1 and j.id = $2 for update of j`, [c.org.id, id]);
     if (!['manual', 'accrual'].includes(j.source)) throw new UserError('This journal came from another document. Correct that document instead, so the ledgers stay in step.');
-    const r = await reverse(c, id, date, reason);
-    await audit(c, 'journal', id, 'reversed', `${j.number} reversed by ${r.number}: ${reason}`);
+    if (j.taken_out) throw new UserError(`${j.number} has already been reversed.`);
+    // Once its own month is closed there is nothing left to correct, because the entry in the month after has cancelled it.
+    if (j.reversed_by && j.period_status !== 'open') throw new UserError(`${j.period} is closed, and ${j.number} came out again in the month after, so there is nothing left to reverse.`);
+    const r = j.reversed_by ? await takeOut(c, j, reason.trim()) : await reverse(c, id, date, reason);
+    await audit(c, 'journal', id, 'reversed', `${j.number} ${j.reversed_by ? 'and the entry that ended it were taken out' : 'reversed'} by ${r.number}: ${reason}`);
     return r;
   });
 }

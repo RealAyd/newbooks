@@ -1,6 +1,7 @@
 'use server';
 import { act, linesFrom, type Said } from '@/server/act';
 import { UserError, need } from '@/server/context';
+import { heard } from '@/server/core';
 import { BudgetCheck, checkBudget, closeOrder, createRequisition, decideRequisition, recordReceipt, withdraw } from '@/server/domain/purchasing';
 import { suggestAccount } from '@/server/domain/coding';
 import { addQuote, askForQuotes, goWithout, noQuote, removeQuote } from '@/server/domain/quotes';
@@ -49,7 +50,7 @@ export async function goAhead(f: FormData): Promise<Said> {
 export async function decide(f: FormData): Promise<Said> {
   return act(f, async (c, v) => {
     const yes = v.text('decision') === 'approve', r = await decideRequisition(c, v.id(), yes, v.text('comment'));
-    if (!yes) return 'Declined. Your reason is on their list of work.';
+    if (!yes) return `Declined. ${await heard(c, v.id())}`;
     if (!r.poId) return 'Approved. It now needs one more approval.';
     const not = await unsent(c, 'purchase_order', [r.poId]);
     return `Approved. ${r.poNumber} has been raised${not ? `, but it hasn't been sent to the supplier. ${not.why}.` : ' and is on its way to the supplier.'}`;

@@ -1,5 +1,5 @@
 import { Ctx, type Role, UserError, asSystem, can, inTx, need, allowed } from '../context';
-import { audit, automated, finishTasks, maybe, nextNumber, one, raiseTask, roleFor, second, sendMessage, signOff, unsend } from '../core';
+import { audit, automated, finishTasks, maybe, nextNumber, one, raiseTask, roleFor, second, sendMessage, signOff, turnedDown, unsend } from '../core';
 import { control, post, postingDate } from './ledger';
 import { position } from './budgets';
 import { carry, quotesFor, quotesNeeded, sendOn } from './quotes';
@@ -165,7 +165,7 @@ export async function decideRequisition(ctx: Ctx, id: string, approve: boolean, 
     if (!approve) {
       await decided(sys, id, 'cancelled');
       await c.db.q("update requisitions set status = 'rejected' where id = $1", [id]);
-      await raiseTask(sys, { kind: 'requisition_declined', title: `${r.number} was turned down`, detail: comment, entity: 'requisition', entityId: id, assignee: r.requester_id });
+      await turnedDown(c, { entity: 'requisition', entityId: id, title: `${r.number} was turned down: ${r.title}`, why: comment, to: r.requester_id });
       return {};
     }
     // A director's approval as finance also counts as the director's own. So does anyone's, when nobody else is left to ask.

@@ -5,7 +5,7 @@ import { allowed } from '@/server/context';
 import { Query, query, screen } from '@/server/session';
 import { money } from '@/lib/money';
 
-const PATH = '/education/bursaries', VIEWS: Record<string, [string, string]> = { waiting: ['Waiting for approval', "status = 'assessed'"], approved: ['Approved', "status = 'approved'"], declined: ['Declined', "status = 'rejected'"], all: ['All', 'true'] };
+const PATH = '/education/bursaries', VIEWS: Record<string, [string, string]> = { waiting: ['Waiting for approval', "status = 'assessed'"], approved: ['Approved', "status = 'approved'"], declined: ['Not awarded', "status in ('rejected','withdrawn')"], all: ['All', 'true'] };
 export default async function Bursaries({ searchParams }: { searchParams: Query }) {
   const c = await screen('education.view', 'education'), q = await query(searchParams), n = limitOf(q), find = q.q ? `%${q.q.replace(/[%_\\]/g, '\\$&')}%` : '%';
   const [counts] = await c.db.q<Record<string, number>>(`select ${Object.entries(VIEWS).map(([k, [, w]]) => `count(*) filter (where ${w}) as ${k}`).join(', ')}, coalesce(sum(award) filter (where status = 'approved'),0) as given from bursary_awards where org_id = $1`, [c.org.id]), view = q.view && VIEWS[q.view] ? q.view : counts.waiting ? 'waiting' : 'all';

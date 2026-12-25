@@ -33,6 +33,9 @@ export function narrow(r: Result, q: { find?: string; sort?: string }): Result {
   const total = r.total && words ? { ...Object.fromEntries(Object.entries(r.total).filter(([k, v]) => typeof v !== 'number' || (!!rows.length && v === add(r.rows, k))).map(([k, v]) => [k, typeof v === 'number' ? add(rows, k) : v])) } : r.total;
   return { ...r, rows, total: rows.length ? total : undefined };
 }
+/** The longest lists stop here. Whoever reads one has to be told, because it would look complete. */
+export const MOST = 2000;
+export const cutOff = (rows: unknown[]): string[] => (rows.length >= MOST ? [`Only the latest ${MOST.toLocaleString('en-GB')} are shown. Choose a shorter period to see the rest.`] : []);
 /** Turns query rows into report rows. Anything a column doesn't name stays available for the link. */
 export function make<T extends Record<string, any>>(rows: T[], cols: Col[], o: { href?: (r: T) => string | null; total?: string[]; label?: string; notes?: string[]; headline?: string; style?: (r: T) => Row['style'] } = {}): Result {
   const total = o.total && rows.length ? { [cols[0].key]: o.label ?? 'Total', ...Object.fromEntries(o.total.map((k) => [k, rows.reduce((t, r) => t + (Number(r[k]) || 0), 0)])) } : undefined;

@@ -5,6 +5,7 @@ import { maybe, noEmail, raiseTask, remind, roleFor } from '../core';
 import { chaseOverdue } from './receivables';
 import { raiseNotices } from './contracts';
 import { bankAccounts, autoMatch } from './banking';
+import { overdueReversals } from './ledger';
 import { watchTurnover } from './tax';
 import { deliver, mailReady } from './mail';
 import { daysBetween, showDate, today, weekday } from '@/lib/dates';
@@ -39,6 +40,7 @@ export async function sweep(ctx: Ctx): Promise<Sweep> {
     r.chased = await chaseOverdue(c);
     r.notices = await raiseNotices(c);
     await watchTurnover(c);
+    await overdueReversals(c);
     for (const b of await bankAccounts(c)) r.matched += await autoMatch(c, b.id);
     return r;
   });

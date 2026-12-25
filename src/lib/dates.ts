@@ -17,13 +17,17 @@ export function addMonths(d: Day, n: number): Day {
 }
 export const endOfMonth = (d: Day): Day => addDays(addMonths(startOfMonth(d), 1), -1);
 export const weekday = (d: Day): number => new Date(utc(d)).getUTCDay();
+export const monthsBetween = (a: Day, b: Day): number => (+b.slice(0, 4) - +a.slice(0, 4)) * 12 + +b.slice(5, 7) - +a.slice(5, 7);
+/** The same day in the month that holds another date. The last day of a month stays the last day. */
+export const sameDayIn = (d: Day, month: Day): Day => (d === endOfMonth(d) ? endOfMonth(month) : addMonths(d, monthsBetween(d, month)));
 
+const ukDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London', year: 'numeric', month: '2-digit', day: '2-digit' });
+/** The day something happened by the clock in the UK. In summer the first hour of a day is still the day before in universal time. */
+export const dayOf = (at: string): Day => ukDay.format(new Date(at));
 /** Today in the UK, whatever clock the server keeps. NEWBOOKS_TODAY pins it for tests. */
 export function today(): Day {
   const pin = process.env.NEWBOOKS_TODAY;
-  if (pin && isDay(pin)) return pin;
-  const p = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
-  return p;
+  return pin && isDay(pin) ? pin : ukDay.format(new Date());
 }
 
 /** The financial year is named after the calendar year it ends in. */
@@ -43,6 +47,32 @@ const short = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short',
 const noYear = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
 const month = new Intl.DateTimeFormat('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 const mon = new Intl.DateTimeFormat('en-GB', { month: 'short', timeZone: 'UTC' });
+const SPOKEN = /(?:\b(\d{1,2})(st|nd|rd|th)?(\s+(?:of\s+)?))?\b(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)\b(?:([\s.'’-]+)(\d{4}|\d{2})\b)?/gi;
+const nth = (n: number): string => (n > 10 && n < 14 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th');
+/**
+ * What an entry would be called in another month: "PAYE for October, paid in November" becomes "PAYE for November, paid in December".
+ * If it names a month that isn't next to its own, such as the end of a year, it is about something else and stays as it is.
+ */
+export function moveMonths(text: string, from: Day, to: Day): string {
+  const n = monthsBetween(from, to), own = +from.slice(0, 4) * 12 + +from.slice(5, 7) - 1;
+  /** Which month was meant. Without a year it is the nearest one. A small letter means an ordinary word: "costs that may recur". */
+  const read = (name: string, year?: string): { was: number; year: boolean } | null => {
+    const low = name.toLowerCase(), i = MONTHS.findIndex((m) => m.toLowerCase().startsWith(low.slice(0, 3)));
+    if (name === low && ['march', 'may', 'mar'].includes(low)) return null;
+    const near = own + ((i - (own % 12) + 18) % 12) - 6, exact = year ? (year.length === 2 ? 2000 + +year : +year) * 12 + i : near;
+    // Two figures that don't fit as a year are something else, like a week or a reference.
+    return year?.length === 2 && Math.abs(exact - own) > 1 ? { was: near, year: false } : { was: exact, year: !!year };
+  };
+  if (!n || [...text.matchAll(SPOKEN)].some((m) => { const r = read(m[4], m[6]); return r && Math.abs(r.was - own) > 1; })) return text;
+  return text.replace(SPOKEN, (all, day: string | undefined, th: string | undefined, gap: string | undefined, name: string, sep: string | undefined, year: string | undefined) => {
+    const r = read(name, year);
+    if (!r) return all;
+    const now = r.was + n, full = MONTHS[now % 12], word = name.length > 4 || /^(may|june|july)$/i.test(name) ? full : full.slice(0, 3), first = (k: number) => `${Math.floor(k / 12)}-${String((k % 12) + 1).padStart(2, '0')}-01`;
+    const last = (k: number) => +endOfMonth(first(k)).slice(8), d = day && +day >= 1 && +day <= last(r.was) ? (+day === last(r.was) ? last(now) : Math.min(+day, last(now))) : null;
+    const said = name === name.toUpperCase() ? word.toUpperCase() : name === name.toLowerCase() ? word.toLowerCase() : word;
+    return `${day ? `${d ?? day}${th ? (d ? nth(d) : th) : ''}${gap}` : ''}${said}${year ? `${sep}${r.year ? String(Math.floor(now / 12)).slice(-year.length) : year}` : ''}`;
+  });
+}
 export const showDate = (d: Day | null | undefined): string => (d ? short.format(utc(d)) : '');
 export const showDay = (d: Day): string => noYear.format(utc(d));
 export const showMonth = (d: Day): string => month.format(utc(d));

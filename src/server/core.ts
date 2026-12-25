@@ -1,5 +1,5 @@
 import type { Ctx, Org, Permission, Role } from './context';
-import { ROLES, UserError, byOnePerson, can } from './context';
+import { ROLES, UserError, asSystem, byOnePerson, can } from './context';
 import { type Day, showDate } from '@/lib/dates';
 
 /** Exactly one row, or a clear message. Always scoped by the caller's SQL to ctx.org.id. */
@@ -38,6 +38,7 @@ export const EFFORT: Record<string, { label: string; seconds: number }> = {
   invoice_match: { label: 'Invoice matched line by line', seconds: 300 },
   invoice_post: { label: 'Matched invoice posted', seconds: 120 },
   enquiry_reply: { label: 'Reply to a supplier prepared', seconds: 420 },
+  about_bill: { label: 'Message to a supplier about a problem with an invoice drafted', seconds: 240 },
   reminder: { label: 'Colleague reminded about outstanding work', seconds: 180 },
   payment_select: { label: 'Invoice selected for a payment run', seconds: 60 },
   remittance: { label: 'Remittance advice prepared', seconds: 150 },
@@ -115,6 +116,26 @@ export async function finishTasks(ctx: Ctx, kind: string | string[], entityId: s
   const r = await ctx.db.q('update tasks set status = $4, done_at = nb_now(), done_by = $5 where org_id = $1 and kind = any($2::text[]) and entity_id = $3 and status = \'open\' returning id',
     [ctx.org.id, Array.isArray(kind) ? kind : [kind], entityId, how, ctx.system ? null : ctx.userId]);
   return r.length;
+}
+
+/** Tells whoever asked for something that the answer was no, and why. It stays on their list until they ask again or let it go. */
+export async function turnedDown(ctx: Ctx, t: { entity: string; entityId: string; title: string; why: string; to: string | null | undefined }): Promise<void> {
+  // Somebody who turned down their own knows already, and somebody who has left can't act on it.
+  if (!t.to || t.to === ctx.userId || !(await maybe(ctx, 'select 1 from memberships where org_id = $1 and user_id = $2 and active', [ctx.org.id, t.to]))) return;
+  await raiseTask(asSystem(ctx), { kind: 'turned_down', title: t.title, detail: `${ctx.userName}: ${t.why.trim()}`, entity: t.entity, entityId: t.entityId, assignee: t.to });
+}
+/** What to say to whoever turned it down: who can read their reason now, if anybody was there to tell. */
+export async function heard(ctx: Ctx, entityId: string): Promise<string> {
+  const t = await maybe<{ name: string }>(ctx, "select u.name from tasks t join users u on u.id = t.assignee_id where t.org_id = $1 and t.kind = 'turned_down' and t.entity_id = $2 and t.status = 'open'", [ctx.org.id, entityId]);
+  return t ? `Your reason is on ${t.name}'s list of work.` : 'Your reason is kept with it.';
+}
+/** The papers somebody attached come too when they ask again. */
+export const carryPapers = (ctx: Ctx, type: string, from: string, to: string): Promise<unknown> =>
+  ctx.db.q('insert into document_links (org_id, document_id, entity_type, entity_id) select org_id, document_id, $4, $3 from document_links where org_id = $1 and entity_type = $4 and entity_id = $2 on conflict do nothing', [ctx.org.id, from, to, type]);
+/** For something they won't be asking for again. */
+export async function letGo(ctx: Ctx, entityId: string): Promise<void> {
+  const r = await ctx.db.q("update tasks set status = 'cancelled', done_at = nb_now(), done_by = $3 where org_id = $1 and kind = 'turned_down' and entity_id = $2 and assignee_id = $3 and status = 'open' returning id", [ctx.org.id, entityId, ctx.userId]);
+  if (!r.length) throw new UserError('That is no longer on your list.');
 }
 
 // Email. Something only counts as sent, chased or reminded when it had somewhere to go.

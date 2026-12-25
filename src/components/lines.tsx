@@ -46,11 +46,12 @@ export function Lines({ accounts, funds, departments, start, suggest, supplierId
   </div>;
 }
 
-interface Entry { key: number; accountId: string; departmentId: string; fundId: string; description: string; debit: string; credit: string }
+export interface EntryIn { accountId: string; departmentId: string; fundId: string; description: string; debit: string; credit: string }
+interface Entry extends EntryIn { key: number }
 /** Two-sided entries. It shows what is still needed to balance, and the ledger refuses anything that doesn't. */
-export function JournalLines({ accounts, departments, funds }: { accounts: Pick[]; departments: Pick[]; funds?: Pick[] }) {
-  const next = useRef(3), blank = (key: number): Entry => ({ key, accountId: '', departmentId: '', fundId: '', description: '', debit: '', credit: '' });
-  const [rows, set] = useState<Entry[]>(() => [blank(1), blank(2)]), put = (key: number, p: Partial<Entry>) => set((all) => all.map((r) => (r.key === key ? { ...r, ...p } : r)));
+export function JournalLines({ accounts, departments, funds, start = [] }: { accounts: Pick[]; departments: Pick[]; funds?: Pick[]; start?: EntryIn[] }) {
+  const next = useRef(start.length + 3), blank = (key: number): Entry => ({ key, accountId: '', departmentId: '', fundId: '', description: '', debit: '', credit: '' });
+  const [rows, set] = useState<Entry[]>(() => (start.length ? start.map((e, i) => ({ ...e, key: i + 1 })) : [blank(1), blank(2)])), put = (key: number, p: Partial<Entry>) => set((all) => all.map((r) => (r.key === key ? { ...r, ...p } : r)));
   const dr = sum(rows, (r) => parseMoney(r.debit) ?? 0), cr = sum(rows, (r) => parseMoney(r.credit) ?? 0), off = dr - cr;
   return <div className="lines">
     <input type="hidden" name="lines" value={JSON.stringify(rows.map(({ key: _k, ...r }) => r))} />

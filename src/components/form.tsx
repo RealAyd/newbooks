@@ -32,11 +32,11 @@ export function Send({ children, kind = 'main', name, value, small }: { children
   return <button type="submit" name={name} value={value} disabled={busy} className={`btn ${kind}${small ? ' small' : ''}`}>{children}</button>;
 }
 /** Shows a form only when it is wanted, so a page of facts isn't crowded with boxes to fill in. */
-export function Open({ label, children, kind = 'plain', open = false }: { label: string; children: ReactNode; kind?: 'main' | 'plain' | 'stop' | 'link'; open?: boolean }) {
+export function Open({ label, children, kind = 'plain', open = false, small }: { label: string; children: ReactNode; kind?: 'main' | 'plain' | 'stop' | 'link'; open?: boolean; small?: boolean }) {
   const [on, set] = useState(open), id = useId(), box = useRef<HTMLDivElement>(null);
   useEffect(() => { const b = box.current, shut = () => set(false); b?.addEventListener('sent', shut); return () => b?.removeEventListener('sent', shut); }, [on]);
   useEffect(() => { if (on && !open) box.current?.querySelector<HTMLElement>('input:not([type=hidden]),select,textarea')?.focus(); }, [on, open]);
-  return <div className={on ? 'open on' : 'open'}><button type="button" className={`btn ${kind}`} aria-expanded={on} aria-controls={id} onClick={() => set(!on)}>{on ? 'Close' : label}</button>{on && <div id={id} ref={box} className="open-box">{children}</div>}</div>;
+  return <div className={on ? 'open on' : 'open'}><button type="button" className={`btn ${kind}${small ? ' small' : ''}`} aria-expanded={on} aria-controls={id} onClick={() => set(!on)}>{on ? 'Close' : label}</button>{on && <div id={id} ref={box} className="open-box">{children}</div>}</div>;
 }
 export function Field({ label, hint, children, wide }: { label: string; hint?: ReactNode; children: ReactNode; wide?: boolean }) {
   return <label className={wide ? 'field wide' : 'field'}><span>{label}</span>{children}{hint && <small>{hint}</small>}</label>;

@@ -68,7 +68,7 @@ To see it with records of your own, choose **Set up a new organisation** on the 
 
 | Area | |
 | --- | --- |
-| Accounts | Double-entry ledger, journals with a second person's approval, bills and income shared over the months they cover, month end with its checks, and financial statements |
+| Accounts | Double-entry ledger, journals that can start from last month's and need a second person's approval, bills and income shared over the months they cover, month end with its checks, and financial statements |
 | Purchasing | Requisitions, suppliers' quotes side by side, approval limits, orders, deliveries and commitments |
 | Paying suppliers | Invoices read and matched line by line, payment runs, remittances and answers to suppliers' questions |
 | Getting paid | Invoices, reminders, disputes, credit notes and matching what customers pay |
@@ -85,7 +85,9 @@ There are 59 reports. All of them download as Excel or CSV. The monthly pack als
 
 ![The management accounts for November, with the main figures and a written summary that links to the detail.](docs/images/pack.webp)
 
-Each person sees what they need: a budget holder their budget, a supplier their invoices, an auditor the evidence. NewBooks also counts the time it saves. The minutes allowed for each job are in Settings, where you can change them.
+Each person sees what they need: a budget holder their budget, a supplier their invoices, an auditor the evidence. When something is turned down, whoever asked finds the reason on their list of work. They can change what they sent and ask again without starting over, and whoever decides next sees what was said the first time.
+
+NewBooks also counts the time it saves. The minutes allowed for each job are in Settings, where you can change them.
 
 ### Questions
 

@@ -4,6 +4,7 @@ import { budgetLines, budgetYear, byAccount, decideBudget, prepareBudget, reques
 import { accounts, saveAccount, submitJournal, decideJournal, trialBalance } from '@/server/domain/ledger';
 import { addAsset } from '@/server/domain/assets';
 import { ctEstimate } from '@/server/domain/tax';
+import { dayOf } from '@/lib/dates';
 import { sum } from '@/lib/money';
 
 type W = Awaited<ReturnType<typeof world>>;
@@ -42,12 +43,13 @@ describe('preparing and approving a budget', () => {
     await expect(prepareBudget(c, 2028, 'budget', { income: 0, costs: 0 })).rejects.toThrow(/waiting for approval/);
     await expect(decideBudget(w.as('director'), 2028, false, ' ')).rejects.toThrow(/Say what needs to change/);
     await decideBudget(w.as('director'), 2028, false, 'Software looks low');
-    expect((await budgetYear(c, 2028)).status).toBe('draft');
+    // The reason stays in view while it is put right, and for whoever decides the next time.
+    const back = { by: 'director', on: dayOf(new Date().toISOString()), why: 'Software looks low' }; expect(await budgetYear(c, 2028)).toMatchObject({ status: 'draft', back });
     expect(await w.db.q("select title, assignee_id from tasks where kind = 'budget_returned' and status = 'open'")).toEqual([{ title: 'Change the 2027/28 budget', assignee_id: c.userId }]);
     await setBudget(c, 2028, w.acc('7110'), w.dept('IT'), Array(12).fill(170_000));
     await submitBudget(c, 2028);
-    expect(await w.db.q("select 1 from tasks where kind = 'budget_returned' and status = 'open'")).toHaveLength(0);
-    await decideBudget(w.as('director'), 2028, true);
+    expect(await w.db.q("select 1 from tasks where kind = 'budget_returned' and status = 'open'")).toHaveLength(0); expect((await budgetYear(c, 2028)).back).toEqual(back);
+    await decideBudget(w.as('director'), 2028, true); expect((await budgetYear(c, 2028)).back).toBeNull();
     const y = await budgetYear(c, 2028);
     expect([y.status, y.submitted_by, y.approved]).toEqual(['approved', c.userId, w.as('director').userName]);
     await expect(setBudget(c, 2028, w.acc('7110'), w.dept('IT'), Array(12).fill(1))).rejects.toThrow(/Ask for a transfer/);

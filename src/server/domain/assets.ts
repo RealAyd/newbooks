@@ -2,7 +2,7 @@ import { Ctx, UserError, asSystem, inTx, need } from '../context';
 import { audit, automated, finishTasks, nextNumber, one } from '../core';
 import { control, post, Period } from './ledger';
 import { TAX, isTaxCode, registered } from './tax-codes';
-import { Day, isDay, showDate } from '@/lib/dates';
+import { Day, isDay, monthsBetween, showDate } from '@/lib/dates';
 import { money, mulDiv, spread, sum } from '@/lib/money';
 
 export interface Asset { id: string; number: string; name: string; serial: string | null; location: string | null; department_id: string | null; cost_account_id: string; dep_account_id: string; acquired: Day; cost: number; residual: number; life_months: number; accumulated: number; last_verified: Day | null; disposed_on: Day | null; proceeds: number | null; invoice_id: string | null }
@@ -29,7 +29,6 @@ export async function addAsset(ctx: Ctx, a: AssetIn): Promise<string> {
   });
 }
 
-const monthsBetween = (a: Day, b: Day) => (+b.slice(0, 4) - +a.slice(0, 4)) * 12 + (+b.slice(5, 7) - +a.slice(5, 7));
 /** Straight line, a full month in the month of purchase and none in the month of disposal. Catches up any months missed. */
 export function chargeFor(a: Asset, end: Day): number {
   if (a.acquired > end || (a.disposed_on && a.disposed_on <= end)) return 0;

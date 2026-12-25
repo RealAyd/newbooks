@@ -2,6 +2,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { World, world } from './world';
 import { REPORTS, asCsv, asExcel, available, run } from '@/server/reports';
 import { explainAccount, explainMovement } from '@/server/reports/variance';
+import { sentence } from '@/server/reports/say';
+import { MOST, col, cutOff, make } from '@/server/reports/types';
 import { codeLine, cashForecast, importStatement } from '@/server/domain/banking';
 import { createRequisition, decideRequisition, recordReceipt } from '@/server/domain/purchasing';
 import { captureInvoice, saveSupplier, verifyBank } from '@/server/domain/payables';
@@ -9,9 +11,31 @@ import { createSale } from '@/server/domain/receivables';
 import { decideJournal, submitJournal } from '@/server/domain/ledger';
 import { setBudget } from '@/server/domain/budgets';
 import { outlook, saveScenario, scenarios } from '@/server/domain/scenarios';
+import { saveContract } from '@/server/domain/contracts';
 import { deliver } from '@/server/domain/mail';
 import { saveModules } from '@/server/org';
 import { sum } from '@/lib/money';
+
+describe('the sentence above a report', () => {
+  const says = (id: string, rows: Record<string, unknown>[], total: string[] = []) => sentence({ today: '2026-06-01' } as never, { id } as never, {} as never, make(rows, Object.keys(rows[0] ?? { name: 1 }).map((k) => col(k, k)), { total }));
+  const decided = (...status: string[]) => status.map((s) => ({ status: s }));
+  it('reads properly when there is one of something', () => {
+    expect(says('audit-trail', [{ at: 1 }])).toBe('1 action was recorded'); expect(says('approvals', [{ at: 1 }, { at: 2 }])).toBe('2 approvals were recorded'); expect(says('vat-transactions', [{ at: 1 }])).toBe('1 entry makes up the return');
+    expect(says('spend-by-supplier', [{ name: 'Ashdown', net: 24_000, share: 100 }], ['net'])).toBe('Everything came from Ashdown, for £240.00'); expect(says('sales-by-customer', [{ name: 'Harbour', net: 30_000, share: 100 }], ['net'])).toBe('Everything was invoiced to Harbour, for £300.00');
+    expect(says('spend-by-supplier', [{ name: 'Ashdown', net: 18_000, share: 75 }, { name: 'Finlay', net: 6_000, share: 25 }], ['net'])).toBe('2 suppliers billed £240.00. The largest was Ashdown, with 75%');
+    expect(says('department-costs', [{ name: 'Projects', diff: -1 }, { name: 'Operations', diff: 5 }])).toBe('Projects spent more than budgeted'); expect(says('customer-payment-days', [{ name: 'Harbour', over: 1 }, { name: 'Council', over: -4 }])).toBe('Harbour usually pays late, by 1 day');
+    expect(says('budget-position', [{ name: 'Travel', department: 'Projects', available: -4_000 }, { name: 'Rent', department: 'Projects', available: 10_000 }], ['available'])).toBe('£60.00 is left to spend this year. 1 budget is overspent: Travel in Projects, by £40.00');
+  });
+  it('counts only what is really waiting, whatever was said when something was declined', () => {
+    expect(says('budget-transfers', decided('Approved', 'Declined: we are waiting until the licences end', 'Withdrawn'))).toBe('3 transfers, none waiting for a decision'); expect(says('budget-transfers', decided('Waiting', 'Approved'))).toBe('2 transfers, of which 1 is waiting for a decision');
+    expect(says('manual-journals', decided('Declined: Waiting for approval from the board'))).toBe('1 journal entered by hand, not waiting for approval'); expect(says('manual-journals', decided('Waiting for approval'))).toBe('1 journal entered by hand, waiting for approval');
+    expect(says('bursaries', decided('Waiting for approval', 'Waiting for approval'))).toBe('Nothing has been awarded. 2 assessments, all waiting for approval'); expect(says('bursaries', [{ status: 'Waiting for approval', given: null }, { status: 'Approved', given: 48_500 }, { status: 'Withdrawn', given: null }], ['given'])).toBe('£485.00 has been awarded. 3 assessments, of which 1 is waiting for approval');
+  });
+  it('says so when a list was too long to show in full', () => {
+    const rows = Array.from({ length: MOST }, (_, at) => ({ at }));
+    expect(says('approvals', rows)).toBe('At least 2,000 approvals were recorded'); expect(says('journals', rows.slice(1))).toBe('1,999 entries were posted'); expect(cutOff(rows)).toEqual(['Only the latest 2,000 are shown. Choose a shorter period to see the rest.']); expect(cutOff(rows.slice(1))).toEqual([]);
+  });
+});
 
 describe('reports and planning', () => {
   let w: World, n = 0;
@@ -145,5 +169,11 @@ describe('reports and planning', () => {
     expect(await send(demo)).toBe(before); expect(out).toEqual([]);
     await w.db.q("update messages set status = 'queued' where org_id = $1 and status = 'sent'", [w.org.id]);
     expect(await send(w.as('manager'))).toBe(before); expect(out).toHaveLength(before);
+  });
+  it('counts only the contracts still running as costing money', async () => {
+    const c = w.as('accountant'), k = { supplierId: w.supplier.clean, noticeDays: 30, autoRenews: false }, asked = async () => (await run(c, 'contract-register')).result;
+    await saveContract(c, { ...k, title: 'Cleaning before', start: '2025-01-01', end: '2025-12-31', annualValue: 500_000 }); expect(await asked()).toMatchObject({ rows: [], headline: 'No contracts are running', notes: ['One contract that has ended is left out.'] });
+    await saveContract(c, { ...k, title: 'Cleaning', start: '2026-01-01', end: '2026-12-31', annualValue: 960_000 }); const r = await asked();
+    expect(r.rows.map((x) => x.cells.title)).toEqual(['Cleaning']); expect(r.headline).toBe('1 contract costs £9,600.00 a year. The next notice date is 1 Dec 2026, for Cleaning'); expect(r.total).toMatchObject({ annual_value: 960_000 });
   });
 });

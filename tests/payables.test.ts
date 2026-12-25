@@ -4,6 +4,7 @@ import { closeOrder, createRequisition, decideRequisition, recordReceipt } from 
 import { InvoiceIn, acceptDifference, approveRun, captureInvoice, decideInvoice, eligibility, explain, proposeRun, releaseRun, saveSupplier, setDispute, toggleRunItem, verifyBank } from '@/server/domain/payables';
 import { saveContract } from '@/server/domain/contracts';
 import { trail } from '@/server/domain/trail';
+import { dayOf, showDate } from '@/lib/dates';
 
 describe('payables', () => {
   let w: World, n = 0;
@@ -115,18 +116,20 @@ describe('payables', () => {
     const i = await bill({ poNumber: o.number, invoiceDate: '2026-09-10', lines: [L('Lens kit', 5, 10_000)] });
     const why = async () => (await eligibility(w.as('assistant'), '2026-10-14')).find((e) => e.id === i.id)!.reason;
     expect(await why()).toBeNull();
-    await setDispute(w.as('assistant'), i.id, true, 'Scratched'); expect(await why()).toBe('In dispute: Scratched');
+    const slip = async () => { const s = (await trail(w.as('auditor'), 'ap_invoice', i.id)).slips.find((x) => x.stage === 'payment')!; return [s.state, ...s.lines]; }; expect(await slip()).toEqual(['waiting', 'Ready for the next payment run']);
+    await setDispute(w.as('assistant'), i.id, true, 'Scratched'); expect(await why()).toBe('In dispute: Scratched'); expect(await slip()).toEqual(['held', 'Waiting until the dispute is settled']);
     expect((await explain(w.as('assistant'), i.id)).external).not.toContain('Scratched');
     await setDispute(w.as('assistant'), i.id, false); expect(await why()).toBeNull();
     await saveSupplier(w.as('assistant'), { name: 'Northlight Displays Ltd', email: 'accounts@screens.example', vatNumber: 'GB987654321', termsDays: 30, sortCode: '30-00-00', accountNumber: '99999999' }, w.supplier.screens);
-    expect(await why()).toBe('The supplier\'s bank details have not been verified.');
+    expect(await why()).toBe('The supplier\'s bank details have not been verified.'); expect(await slip()).toEqual(['held', 'Waiting for the supplier\'s bank details to be checked']);
     await expect(verifyBank(w.as('assistant'), w.supplier.screens, 'I called them')).rejects.toThrow(/role/);
     await verifyBank(w.as('manager'), w.supplier.screens, 'Called 0113 496 0000, spoke to accounts');
   });
   it('refuses a run above the approver\'s limit, and lets an item be taken out', async () => {
     w.at('2026-12-01');
     const r = await proposeRun(w.as('assistant'), '2026-12-01', w.bank);
-    const items = await w.db.q('select x.id, i.supplier_ref from payment_run_items x join ap_invoices i on i.id = x.invoice_id where run_id = $1', [r.id]);
+    const items = await w.db.q('select x.id, i.supplier_ref, i.id as invoice from payment_run_items x join ap_invoices i on i.id = x.invoice_id where run_id = $1', [r.id]);
+    expect((await trail(w.as('auditor'), 'ap_invoice', items.find((x) => x.supplier_ref === 'DIN-1')!.invoice)).slips.find((s) => s.stage === 'payment')).toMatchObject({ state: 'waiting', lines: ['In payment run RUN-00001, to pay on 1 Dec 2026'] });
     await toggleRunItem(w.as('assistant'), r.id, items.find((x) => x.supplier_ref === 'DIN-1')?.id ?? items[0].id, false);
     await expect(approveRun({ ...w.as('manager'), approvalLimit: 100 }, r.id)).rejects.toThrow(/above your £1.00 limit/);
     // Only the item taken out is free for another run.
@@ -138,6 +141,25 @@ describe('payables', () => {
     const t = await trail(w.as('auditor'), 'ap_invoice', (await w.db.q("select id from ap_invoices where supplier_ref = 'WC-1'"))[0].id);
     expect(t.slips.map((s) => s.stage)).toEqual(['requisition', 'order', 'receipt', 'receipt', 'invoice', 'credit', 'payment', 'bank']);
     expect(t.evidence.filter((e) => !e.ok).map((e) => e.what)).toEqual(['Invoice WC-1 on file', 'Credit note WC-1C on file', expect.stringMatching(/bank statement/)]);
+  });
+  it('shows what is still owed on an order when only part of it has been paid', async () => {
+    const o = await order([['Desk lamp', 4, 5_000]], { receive: [4] }), half = [L('Desk lamp', 2, 5_000)];
+    await bill({ supplierRef: 'DL-1', poNumber: o.number, invoiceDate: '2026-10-20', lines: half }); await bill({ supplierRef: 'DL-2', poNumber: o.number, invoiceDate: '2026-11-30', lines: half });
+    const owed = async () => (await trail(w.as('auditor'), 'po', o.po)).slips.filter((s) => s.stage === 'payment').map((s) => [s.title, s.state, s.amount, s.date]);
+    expect(await owed()).toEqual([['Payment', 'waiting', 24_000, '2026-11-19']]);
+    const r = await proposeRun(w.as('assistant'), '2026-12-01', w.bank); await approveRun(w.as('manager'), r.id); await releaseRun(w.as('assistant'), r.id);
+    expect(await owed()).toEqual([['Payment', 'done', 12_000, '2026-12-01'], ['Still to pay', 'waiting', 12_000, '2026-12-30']]); await ok();
+  });
+  it('says what let each bill in, and never claims a match or an approval that did not happen', async () => {
+    const on = showDate(dayOf(new Date().toISOString())), one = async (where: string) => (await w.db.q(`select i.id from ap_invoices i join ap_invoice_lines l on l.invoice_id = i.id where ${where} order by i.number limit 1`))[0].id as string;
+    const says = async (id: string) => { const t = await trail(w.as('auditor'), 'ap_invoice', id), s = t.slips.find((x) => x.entity?.id === id)!, e = t.evidence.find((x) => x.what.startsWith(`${s.number} `))!; return [s.lines[0], e.what.slice(s.number!.length + 1), e.ok, e.detail]; };
+    expect(await says(await one("i.supplier_ref = 'R-1'"))).toEqual(['Matched to the order and delivery', 'matched and posted', true, 'Every line agreed']);
+    expect(await says(await one("i.override_reason = 'Supplier gave notice in September'"))).toEqual(['Matched to the order, with a difference accepted', 'matched and posted', true, 'manager accepted the difference: Supplier gave notice in September']);
+    expect(await says(await one("l.match_note like 'Agreed%'"))).toEqual(['Agreed monthly charge under CON-00001', 'matched and posted', true, 'Agreed monthly charge under CON-00001']);
+    expect(await says(await one("i.supplier_ref = 'DIN-1'"))).toEqual(['Approved by manager, without an order', 'approved by someone other than whoever entered it', true, `manager, ${on}`]);
+    expect(await says(await one("l.description = 'Server room survey'"))).toEqual(['Approved by holder and manager, without an order', 'approved by someone other than whoever entered it', true, `holder, ${on}; manager, ${on}`]);
+    const waits = 'Waiting for the finance manager to approve. There is no purchase order.'; expect(await says(await one("l.description = 'Cleaning, October' and i.status = 'approval'"))).toEqual([waits, 'approved and posted', false, waits]);
+    const k = await bill({ kind: 'credit_note', creditsRef: 'DIN-1', supplierId: w.supplier.small, lines: [{ ...L('One guest fewer', 1, 2_000), accountId: w.acc('7210') }] }); expect(k.status).toBe('posted'); expect(await says(k.id)).toEqual(['Takes off what is owed', 'posted', true, 'It reduces what is owed, so nobody has to approve it']); await ok();
   });
   it('routes requests over budget or over a limit through more people', async () => {
     const steps = async (qty: number, price: number, who = 'staff') => { const r = await createRequisition(w.as(who), { title: 'Laptops', departmentId: w.dept('IT'), supplierId: w.supplier.screens, lines: [{ description: 'Dock', qty, unitPrice: price, taxCode: 'S', accountId: w.acc('7100') }] }); const s = (await w.db.q('select reason, approver_role from approvals where entity_id = $1 order by step', [r.id])); await w.db.q("update requisitions set status = 'cancelled' where id = $1", [r.id]); return s.map((x) => x.reason); };

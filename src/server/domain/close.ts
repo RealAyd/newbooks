@@ -1,17 +1,19 @@
-import { Ctx, UserError, asSystem, inTx, need, still } from '../context';
+import { Ctx, UserError, allowed, asSystem, inTx, need, still } from '../context';
 import { audit, maybe, one } from '../core';
 import { balanceOf, control, post, reverse, Period, balanceSheet, periodFor } from './ledger';
 import { bankAccounts, reconcile } from './banking';
 import { depreciationDue } from './assets';
 import { movesDue, offSchedule, suggestAdvance } from './advance';
+import { everyMonth } from './again';
 import { usedBy } from './cover';
 import { kindOf, plain } from './coding';
 import { costOf, reclaims } from './tax-codes';
 import { openPurchases, openSales } from './receivables';
 import { addDays, addMonths, Day, showDate } from '@/lib/dates';
 import { lineTotal, money, sum } from '@/lib/money';
+import { listed } from '@/lib/words';
 
-export interface Check { key: string; title: string; state: 'done' | 'todo' | 'note'; detail: string; href?: string; action?: 'depreciation' | 'accruals' | 'advance' }
+export interface Check { key: string; title: string; state: 'done' | 'todo' | 'note'; detail: string; href?: string; /** What the link does, when it does more than open something. */ go?: string; action?: 'depreciation' | 'accruals' | 'advance' }
 
 /** Goods received and not invoiced, line by line. It must always equal the accrual account. */
 export async function grniSchedule(ctx: Ctx) {
@@ -82,6 +84,10 @@ export async function closeChecks(ctx: Ctx, p: Period): Promise<Check[]> {
   out.push({ key: 'order', title: 'Earlier months closed', state: earlier ? 'todo' : 'done', detail: earlier ? `${earlier.name} is still open. Close it first.` : 'Nothing earlier is open.', href: '/close' });
   const jn = await ctx.db.q<{ number: string }>("select number from journals where org_id = $1 and period_id = $2 and status in ('draft','pending')", [ctx.org.id, p.id]);
   out.push({ key: 'journals', title: 'Journals approved', state: jn.length ? 'todo' : 'done', detail: jn.length ? `${jn.map((j) => j.number).join(', ')} ${jn.length === 1 ? 'is' : 'are'} waiting for approval.` : 'No journals are waiting.', href: '/ledger/journals' });
+  // Nobody notices a journal that isn't there, so the ones that come every month are looked for.
+  const usual = await everyMonth(ctx, p), missing = usual.filter((r) => !r.here);
+  for (const r of missing) out.push({ key: `usual:${r.last.id}`, title: `${r.what}: no journal yet`, state: 'note', detail: `One was entered in each of the last three months, most recently ${r.last.number}.`, ...(allowed(ctx, 'journal.draft') ? { href: `/ledger/journals/new?from=${r.last.id}&month=${p.start_date}`, go: 'Enter it' } : { href: `/ledger/journals/${r.last.id}` }) });
+  if (usual.length && !missing.length) out.push({ key: 'usual', title: 'Regular journals entered', state: 'done', detail: `${usual.length === 1 ? 'This comes every month and is in' : 'These come every month and are in'}: ${listed(usual.map((r) => r.what))}.`, href: '/ledger/journals' });
   for (const b of await bankAccounts(ctx)) {
     const r = await reconcile(ctx, b.id, at);
     const lines = r.notInLedger.length;
@@ -109,8 +115,7 @@ export async function closeChecks(ctx: Ctx, p: Period): Promise<Check[]> {
   return out;
 }
 
-/** The month to work on next: the earliest finished month that is still open. */
-/** The first month that has finished, has something in it and is still open. */
+/** The month to work on next: the first that has finished, has something in it and is still open. */
 export const monthToClose = (ctx: Ctx): Promise<Period | null> => maybe<Period>(ctx, "select p.* from periods p where p.org_id = $1 and p.status = 'open' and p.end_date < $2 and exists (select 1 from journals j where j.period_id = p.id and j.status = 'posted') order by p.start_date limit 1", [ctx.org.id, ctx.today]);
 export const closeChecksFor = (reader: Ctx): Promise<{ period: Period; checks: Check[] } | null> => still(reader, async (ctx) => {
   const p = await monthToClose(ctx);

@@ -1,5 +1,5 @@
 import { Ctx, UserError, inTx, need, asSystem } from '../context';
-import { audit, finishTasks, maybe, nextNumber, one, raiseTask, signOff } from '../core';
+import { audit, finishTasks, maybe, nextNumber, one, raiseTask, signOff, turnedDown } from '../core';
 import { createYear, yearOf } from './ledger';
 import { addDays, Day, fyLabel } from '@/lib/dates';
 import { bp, money, sum } from '@/lib/money';
@@ -55,10 +55,12 @@ export async function setBudget(ctx: Ctx, fy: number, accountId: string, departm
 
 // Preparing and approving a year ---------------------------------------------------------------
 
-export interface BudgetYear { id: string | null; fy: number; label: string; status: 'draft' | 'submitted' | 'approved'; submitted_by: string | null; submitted: string | null; submitted_on: Day | null; approved: string | null; approved_on: Day | null }
+export interface BudgetYear { id: string | null; fy: number; label: string; status: 'draft' | 'submitted' | 'approved'; submitted_by: string | null; submitted: string | null; submitted_on: Day | null; approved: string | null; approved_on: Day | null; /** What was said the last time it was sent back, until it is approved. */ back: { by: string; on: Day; why: string } | null }
 export async function budgetYear(ctx: Ctx, fy: number): Promise<BudgetYear> {
-  const y = await maybe(ctx, 'select y.*, s.name as submitted, a.name as approved from budget_years y left join users s on s.id = y.submitted_by left join users a on a.id = y.approved_by where y.org_id = $1 and y.fy = $2', [ctx.org.id, fy]);
-  return { id: null, submitted_by: null, submitted: null, submitted_on: null, approved: null, approved_on: null, status: 'draft', ...y, fy, label: fyLabel(fy, ctx.org.year_start_month) } as BudgetYear;
+  const y = await maybe(ctx, `select y.*, s.name as submitted, a.name as approved,
+    case when y.status <> 'approved' then (select jsonb_build_object('by', g.actor_name, 'on', nb_day(g.at), 'why', substr(g.summary, strpos(g.summary, ' sent back: ') + 12)) from audit_log g where g.org_id = y.org_id and g.entity_type = 'budget_year' and g.entity_id = y.id and g.action = 'returned' order by g.id desc limit 1) end as back
+    from budget_years y left join users s on s.id = y.submitted_by left join users a on a.id = y.approved_by where y.org_id = $1 and y.fy = $2`, [ctx.org.id, fy]);
+  return { id: null, submitted_by: null, submitted: null, submitted_on: null, approved: null, approved_on: null, back: null, status: 'draft', ...y, fy, label: fyLabel(fy, ctx.org.year_start_month) } as BudgetYear;
 }
 async function changeable(ctx: Ctx, fy: number): Promise<void> {
   const y = await budgetYear(ctx, fy);
@@ -138,7 +140,7 @@ export async function decideBudget(ctx: Ctx, fy: number, approve: boolean, comme
 
 // Moving money between budgets ------------------------------------------------------------------
 
-export interface NewTransfer { amount: number; reason: string; fromAccount: string; fromDepartment: string; toAccount: string; toDepartment: string }
+export interface NewTransfer { amount: number; reason: string; fromAccount: string; fromDepartment: string; toAccount: string; toDepartment: string; /** The one this takes the place of: turned down, withdrawn, or still waiting. */ replaces?: string | null }
 export async function requestTransfer(ctx: Ctx, t: NewTransfer): Promise<string> {
   if (ctx.role !== 'budget_holder') need(ctx, 'budget.edit');
   if (ctx.role === 'budget_holder' && t.fromDepartment !== ctx.departmentId) throw new UserError('You can only move money out of your own budget.');
@@ -146,23 +148,44 @@ export async function requestTransfer(ctx: Ctx, t: NewTransfer): Promise<string>
   if (!t.reason.trim()) throw new UserError('Say why the budget needs to move.');
   if (t.fromAccount === t.toAccount && t.fromDepartment === t.toDepartment) throw new UserError('Choose a different budget to move the money to.');
   return inTx(ctx, async (c) => {
+    const old = t.replaces ? await one(c, 'select t.*, (select n.number from budget_transfers n where n.replaces = t.id) as newer from budget_transfers t where t.org_id = $1 and t.id = $2 for update of t', [c.org.id, t.replaces]) : null;
+    if (old && old.requested_by !== c.userId) throw new UserError('Only the person who asked for a transfer can change it and ask again.');
+    if (old?.newer) throw new UserError(`${old.number} has already been asked for again, as ${old.newer}.`);
+    if (old?.status === 'approved') throw new UserError(`${old.number} was approved, so the money has already moved.`);
+    if (old?.status === 'requested') await withdrawn(c, old, 'replaced by the person who asked');
     const p = await position(c, t.fromAccount, t.fromDepartment, c.today);
     if (p.available < t.amount) throw new UserError(`Only ${money(p.available)} is left in that budget once orders and requests are counted.`);
     const y = yearOf(c, c.today);
     const per = await one(c, 'select number from periods where org_id = $1 and $2::date between start_date and end_date', [c.org.id, c.today]);
     const number = await nextNumber(c, 'transfer');
-    const [r] = await c.db.q('insert into budget_transfers (org_id, number, fy, period_no, amount, reason, from_account_id, from_department_id, to_account_id, to_department_id, requested_by, date) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) returning id',
-      [c.org.id, number, y.fy, per.number, t.amount, t.reason, t.fromAccount, t.fromDepartment, t.toAccount, t.toDepartment, c.userId, c.today]);
-    await audit(c, 'budget_transfer', r.id, 'requested', `${number}: ${money(t.amount)} requested. ${t.reason}`);
+    const [r] = await c.db.q('insert into budget_transfers (org_id, number, fy, period_no, amount, reason, from_account_id, from_department_id, to_account_id, to_department_id, requested_by, date, replaces) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) returning id',
+      [c.org.id, number, y.fy, per.number, t.amount, t.reason, t.fromAccount, t.fromDepartment, t.toAccount, t.toDepartment, c.userId, c.today, old?.id ?? null]);
+    if (old) await finishTasks(c, 'turned_down', old.id);
+    await audit(c, 'budget_transfer', r.id, 'requested', `${number}: ${money(t.amount)} requested${old ? ` in place of ${old.number}` : ''}. ${t.reason}`);
     await raiseTask(c, { not: [c.userId], kind: 'approve_transfer', title: `Approve budget transfer ${number}`, detail: `${money(t.amount)}. ${t.reason}`, entity: 'budget_transfer', entityId: r.id, role: 'finance_manager', due: addDays(c.today, 5) });
     return r.id as string;
   });
 }
-export async function decideTransfer(ctx: Ctx, id: string, approve: boolean): Promise<void> {
+async function withdrawn(c: Ctx, t: { id: string; number: string }, how: string): Promise<void> {
+  await c.db.q("update budget_transfers set status = 'withdrawn' where id = $1", [t.id]);
+  await audit(c, 'budget_transfer', t.id, 'withdrawn', `${t.number} ${how}`);
+  await finishTasks(c, 'approve_transfer', t.id, 'cancelled');
+}
+/** Whoever asked can change their mind for as long as nobody has decided. */
+export async function withdrawTransfer(ctx: Ctx, id: string): Promise<void> {
+  if (ctx.role !== 'budget_holder') need(ctx, 'budget.edit');
+  await inTx(ctx, async (c) => {
+    const t = await one(c, 'select id, number, status, requested_by from budget_transfers where org_id = $1 and id = $2 for update', [c.org.id, id]);
+    if (t.requested_by !== c.userId) throw new UserError('Only the person who asked can withdraw it.');
+    if (t.status !== 'requested') throw new UserError(`${t.number} has already been decided.`);
+    await withdrawn(c, t, 'withdrawn by the person who asked');
+  });
+}
+export async function decideTransfer(ctx: Ctx, id: string, approve: boolean, comment = ''): Promise<void> {
   need(ctx, 'budget.approve');
   await inTx(ctx, async (c) => {
     const t = await one(c, 'select * from budget_transfers where org_id = $1 and id = $2 for update', [c.org.id, id]);
-    if (t.status !== 'requested') throw new UserError(`${t.number} has already been decided.`);
+    if (t.status !== 'requested') throw new UserError(`${t.number} has already been ${t.status === 'withdrawn' ? 'withdrawn' : 'decided'}.`);
     const alone = await signOff(c, 'budget.approve', t.requested_by, 'You asked for this transfer, so someone else needs to approve it.');
     if (approve) {
       const p = await position(c, t.from_account_id, t.from_department_id, c.today);
@@ -170,9 +193,12 @@ export async function decideTransfer(ctx: Ctx, id: string, approve: boolean): Pr
       for (const [a, d, amt] of [[t.from_account_id, t.from_department_id, -t.amount], [t.to_account_id, t.to_department_id, t.amount]])
         await c.db.q('insert into budgets (org_id, fy, period_no, account_id, department_id, amount) values ($1,$2,$3,$4,$5,$6) on conflict (org_id, fy, period_no, account_id, department_id) do update set amount = budgets.amount + excluded.amount', [c.org.id, t.fy, t.period_no, a, d, amt]);
     }
-    await c.db.q('update budget_transfers set status = $2, decided_by = $3 where id = $1', [id, approve ? 'approved' : 'rejected', c.userId]);
-    await audit(c, 'budget_transfer', id, approve ? 'approved' : 'rejected', `${t.number} ${approve ? `approved${alone}` : 'rejected'}`);
+    const why = comment.trim();
+    if (!approve && !why) throw new UserError('Say why you are turning it down, so whoever asked knows what to change.');
+    await c.db.q('update budget_transfers set status = $2, decided_by = $3, declined_why = $4 where id = $1', [id, approve ? 'approved' : 'rejected', c.userId, approve ? null : why]);
+    await audit(c, 'budget_transfer', id, approve ? 'approved' : 'rejected', `${t.number} ${approve ? `approved${alone}` : 'turned down'}${why ? `: ${why}` : ''}`);
     await finishTasks(c, 'approve_transfer', id);
+    if (!approve) await turnedDown(c, { entity: 'budget_transfer', entityId: id, title: `${t.number} was turned down: moving ${money(t.amount)} between budgets`, why, to: t.requested_by });
     if (approve) await audit(asSystem(c), 'budget_transfer', id, 'applied', `Moved ${money(t.amount)} between budgets`);
   });
 }

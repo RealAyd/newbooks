@@ -134,7 +134,7 @@ describe('one person running everything', () => {
     expect(await invariants(w)).toEqual({ ok: true, why: [] });
   });
   it('shows an auditor what one person both prepared and approved', async () => {
-    const t = await trail(me, 'ap_invoice', bill); expect(t.evidence.find((e) => /different people/.test(e.what))!.ok).toBe(false);
+    const t = await trail(me, 'ap_invoice', bill); expect(t.evidence.find((e) => /different people/.test(e.what))!.ok).toBe(false); expect(t.evidence.find((e) => /other than whoever entered it/.test(e.what))).toMatchObject({ ok: false, detail: 'Sam did both' });
     const { result } = await report(me, 'approvals', { from: '2026-10-01', to: '2099-01-01' });
     expect(result.rows.map((r) => [r.cells.what, r.cells.approved]).sort()).toEqual([['Invoice', 'Sam, who prepared it'], ['Journal', 'Sam, who prepared it'], ['Payment run', 'Sam, who prepared it'], ['Request', 'Sam, who prepared it']]);
     expect(result.notes).toEqual(['4 of these were approved by the person who prepared them, because nobody else at One Ltd could.']);

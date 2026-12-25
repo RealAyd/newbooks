@@ -2,8 +2,9 @@
 import type { Taken } from '@/components/drop';
 import { act, Fields, inWords, linesFrom, type Said } from '@/server/act';
 import { UserError } from '@/server/context';
+import { heard } from '@/server/core';
 import type { InvoiceIn } from '@/server/domain/payables';
-import { acceptDifference, approveRun, cancelRun, captureInvoice, decideInvoice, proposeRun, recodeInvoice, rejectInvoice, releaseRun, saveSupplier, setDispute, toggleRunItem, verifyBank } from '@/server/domain/payables';
+import { acceptDifference, approveRun, cancelRun, captureInvoice, decideInvoice, declineRun, proposeRun, recodeInvoice, refuseBank, rejectInvoice, releaseRun, saveSupplier, setDispute, toggleRunItem, verifyBank } from '@/server/domain/payables';
 import { enterChecked, setAside, unsent, upload } from '@/server/domain/mail';
 import { isId, me } from '@/server/session';
 import { money } from '@/lib/money';
@@ -26,15 +27,16 @@ export async function enter(f: FormData): Promise<Said> {
 }
 export async function putAside(f: FormData): Promise<Said> { return act(f, async (c, v) => { await setAside(c, v.id(), v.text('why')); return { go: '/work', said: 'Set aside. The file is still on record.' }; }); }
 export async function decide(f: FormData): Promise<Said> {
-  return act(f, async (c, v) => { const yes = v.text('decision') === 'approve'; await decideInvoice(c, v.id(), yes, v.text('comment')); return yes ? 'Approved.' : 'Rejected. It won\'t be paid.'; });
+  return act(f, async (c, v) => { const yes = v.text('decision') === 'approve'; await decideInvoice(c, v.id(), yes, v.text('comment')); return yes ? 'Approved.' : 'Rejected. It won\'t be paid, and finance has a message ready to tell the supplier why.'; });
 }
 export async function accept(f: FormData): Promise<Said> {
   return act(f, async (c, v) => { await acceptDifference(c, v.id(), v.text('reason'), Object.fromEntries(v.all('extra').filter(isId).map((id) => [id, v.id(`account:${id}`, 'an account for the unordered item')]))); return 'Accepted. The invoice is ready to pay, and your reason is on record.'; });
 }
+const WRITTEN = ' A message to the supplier is ready for you to check.';
 export async function dispute(f: FormData): Promise<Said> {
-  return act(f, async (c, v) => { const on = v.text('on') === 'yes'; await setDispute(c, v.id(), on, v.text('reason')); return on ? 'Marked as in dispute. It won\'t be paid until the dispute is settled.' : 'The dispute is settled, and the invoice has been checked again.'; });
+  return act(f, async (c, v) => { const on = v.text('on') === 'yes', tell = on && v.yes('tell'); await setDispute(c, v.id(), on, v.text('reason'), tell); return on ? `Marked as in dispute. It won't be paid until the dispute is settled.${tell ? WRITTEN : ''}` : 'The dispute is settled, and the invoice has been checked again.'; });
 }
-export async function reject(f: FormData): Promise<Said> { return act(f, async (c, v) => { await rejectInvoice(c, v.id(), v.text('reason')); return 'Rejected. It won\'t be paid.'; }); }
+export async function reject(f: FormData): Promise<Said> { return act(f, async (c, v) => { const tell = v.yes('tell'); await rejectInvoice(c, v.id(), v.text('reason'), tell); return `Rejected. It won't be paid.${tell ? WRITTEN : ''}`; }); }
 export async function recode(f: FormData): Promise<Said> {
   return act(f, async (c, v) => { await recodeInvoice(c, v.id(), v.all('line').filter(isId).map((id) => ({ id, accountId: v.id(`account:${id}`, 'an account'), departmentId: v.idOrNone(`department:${id}`), fundId: v.idOrNone(`fund:${id}`) }))); return 'Coding changed.'; });
 }
@@ -42,7 +44,13 @@ export async function propose(f: FormData): Promise<Said> {
   return act(f, async (c, v) => { const r = await proposeRun(c, v.day('on', 'The payment date'), v.id('bank', 'the account to pay from'), v.dayOr('upto') ?? undefined); return { go: `/payables/runs/${r.id}`, said: `${r.number} proposes ${money(r.total)} across ${r.count} item${r.count === 1 ? '' : 's'}.` }; });
 }
 export async function toggle(f: FormData): Promise<Said> { return act(f, async (c, v) => { const on = v.text('on') === 'yes'; await toggleRunItem(c, v.id('run'), v.id('item'), on); return on ? 'Put back into the run.' : 'Taken out of the run.'; }); }
-export async function approve(f: FormData): Promise<Said> { return act(f, async (c, v) => { await approveRun(c, v.id()); return 'Approved. It can now be paid.'; }); }
+export async function decideRun(f: FormData): Promise<Said> {
+  return act(f, async (c, v) => {
+    if (v.text('do') === 'approve') { await approveRun(c, v.id()); return 'Approved. It can now be paid.'; }
+    await declineRun(c, v.id(), v.text('comment'));
+    return `Declined. The invoices can go into another run. ${await heard(c, v.id())}`;
+  });
+}
 export async function release(f: FormData): Promise<Said> {
   return act(f, async (c, v) => {
     const r = await releaseRun(c, v.id()), n = r.payments.length, not = await unsent(c, 'remittance', r.payments);
@@ -60,3 +68,10 @@ export async function supplier(f: FormData): Promise<Said> {
   });
 }
 export async function verify(f: FormData): Promise<Said> { return act(f, async (c, v) => { if (!v.yes('called')) throw new UserError('Tick the box once you have called the supplier on a number you already hold.'); await verifyBank(c, v.id(), v.text('how')); return 'Verified. This supplier can be paid.'; }); }
+export async function refuse(f: FormData): Promise<Said> {
+  return act(f, async (c, v) => {
+    const unchanged = v.text('kind') === 'unchanged';
+    await refuseBank(c, v.id(), v.text('how'), unchanged);
+    return unchanged ? 'Refused. Payments go to the details that were checked before. Whoever asked for the change may not be the supplier, so don\'t reply to them.' : 'Refused, and removed. Nothing can be paid until the right details are entered and checked.';
+  });
+}

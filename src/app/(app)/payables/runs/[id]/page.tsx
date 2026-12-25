@@ -1,42 +1,47 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { undoPaid } from '../../../banking/do';
-import { approve, cancel, release, toggle } from '../../do';
+import { cancel, decideRun, release, toggle } from '../../do';
+import { Declined } from '@/components/declined';
 import { Field, Form, Open, Send } from '@/components/form';
 import { Options } from '@/components/lines';
 import { More, limitOf } from '@/components/list';
 import { Table } from '@/components/table';
 import { History } from '@/components/trail';
-import { Facts, Get, Head, Note, Sect, Status, Tell, messageState } from '@/components/ui';
+import { Facts, Get, Go, Head, Note, Sect, Status, Tell, messageState, runState } from '@/components/ui';
 import { Unsent } from '@/components/unsent';
 import { allowed } from '@/server/context';
 import { canEmail, second } from '@/server/core';
+import { declinedBefore } from '@/server/domain/payables';
 import { eventsFor } from '@/server/domain/trail';
 import { Query, idOf, query, screen } from '@/server/session';
 import { showDate } from '@/lib/dates';
 import { money, sum } from '@/lib/money';
+import { full } from '@/lib/words';
 
 const dashed = (s: string | null) => (s ? s.replace(/(\d\d)(?=\d)/g, '$1-') : '');
 export default async function Run({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Query }) {
   const c = await screen('ap.view', 'payables'), id = await idOf(params), q = await query(searchParams), n = Math.max(300, limitOf(q)), path = `/payables/runs/${id}`;
-  const [r] = await c.db.q('select r.*, b.name as bank, u.name as prepared, a.name as approved from payment_runs r join bank_accounts b on b.id = r.bank_account_id left join users u on u.id = r.prepared_by left join users a on a.id = r.approved_by where r.org_id = $1 and r.id = $2', [c.org.id, id]);
+  const [r] = await c.db.q('select r.*, b.name as bank, u.name as prepared, a.name as approved, d.name as declined from payment_runs r join bank_accounts b on b.id = r.bank_account_id left join users u on u.id = r.prepared_by left join users a on a.id = r.approved_by left join users d on d.id = r.declined_by where r.org_id = $1 and r.id = $2', [c.org.id, id]);
   if (!r) notFound();
-  const [items, payments, events] = await Promise.all([
+  const [items, payments, events, before] = await Promise.all([
     c.db.q('select x.id, x.amount, x.included, i.id as invoice_id, i.supplier_ref, i.kind, i.due_date, i.supplier_id, s.name as supplier, s.bank_sort_code as sort_code, s.bank_account as account, s.bank_verified as verified from payment_run_items x join ap_invoices i on i.id = x.invoice_id join suppliers s on s.id = i.supplier_id where x.org_id = $1 and x.run_id = $2 order by s.name, i.due_date, i.supplier_ref', [c.org.id, id]),
     c.db.q("select p.id, p.supplier_id, p.number, p.amount, p.date, p.cancelled_on, p.cancel_reason, p.to_sort_code, p.to_account, m.id as message, m.kind, m.status as sent from payments p left join messages m on m.org_id = p.org_id and m.entity_type = 'payment' and m.entity_id = p.id and m.kind = 'remittance' where p.org_id = $1 and p.run_id = $2", [c.org.id, id]),
-    eventsFor(c, [id])]);
+    eventsFor(c, [id]), r.status === 'proposed' ? declinedBefore(c, id) : []]);
   const on = items.filter((i) => i.included), total = sum(on, (i) => i.amount), prepare = allowed(c, 'pay.prepare'), open = r.status === 'proposed', limit = c.approvalLimit;
   const suppliers = [...new Map(on.map((i) => [i.supplier_id, i])).values()].map((s) => { const p = payments.find((x) => x.supplier_id === s.supplier_id); return { id: s.supplier_id, name: s.supplier, sort: dashed(p ? p.to_sort_code : s.sort_code), account: p ? p.to_account : s.account, verified: !!p || s.verified, total: sum(on.filter((i) => i.supplier_id === s.supplier_id), (i) => i.amount), payment: p }; });
   const live = payments.filter((p) => !p.cancelled_on);
   const may = open && allowed(c, 'pay.approve') && (await second(c, 'pay.approve', r.prepared_by, 'You prepared this run, so someone else needs to approve it.')), out = (r.exclusions as { id: string; supplier: string; supplier_ref: string; outstanding: number; reason: string }[]) ?? [];
   return <div className="page">
-    <Head part="payment" kind="Payment run" number={r.number} title={`${money(total)} to ${suppliers.length} supplier${suppliers.length === 1 ? '' : 's'}`} back={{ href: '/payables/runs', label: 'Payment runs' }} status={<Status of="run" is={r.status} />} lead={`${r.status === 'released' ? 'Paid' : 'To pay'} on ${showDate(r.pay_date)} from ${r.bank}.`} />
+    <Head part="payment" kind="Payment run" number={r.number} title={`${money(total)} to ${suppliers.length} supplier${suppliers.length === 1 ? '' : 's'}`} back={{ href: '/payables/runs', label: 'Payment runs' }} status={<Status of="run" is={runState(r as { status: string; declined_by: string | null })} />} lead={`${r.status === 'released' ? 'Paid' : r.status === 'cancelled' ? 'Was to be paid' : 'To pay'} on ${showDate(r.pay_date)} from ${r.bank}.`} />
     <div className="main-side sect">
       <div>
         {live.length > 0 && <Unsent c={c} kind="remittance" about={live.map((p) => p.id)} what={(n) => `Remittance advice for ${n === live.length ? (n === 1 ? 'this payment' : `these ${n} payments`) : `${n} of these payments`} hasn't been sent`} />}
+        {r.declined && <Declined c={c} entity="payment_run" id={id} by={r.declined} why={r.declined_why}>{prepare && <Go href={`/payables/runs?by=${r.pay_date}`}>Propose another run</Go>}</Declined>}
+        {before.map((b) => <Note key={b.id}><p>{b.n === on.length ? (b.n === 1 ? 'The invoice in this run was' : 'Every invoice in this run was') : b.n === 1 ? 'One of these invoices was' : `${b.n} of these invoices were`} in <Link href={`/payables/runs/${b.id}`}>{b.number}</Link>{`, which ${b.by ?? 'a colleague'} turned down: ${full(b.why)}`}</p></Note>)}
         {may && may.why && <Note tone="hold">{may.why}</Note>}
         {may && may.ok && (total > limit ? <Note tone="hold">{`This run is above your ${money(limit, { round: true })} approval limit, so someone with a higher limit needs to approve it.`}</Note>
-          : <Sect title="Your decision" lead={`Every invoice here matched its order or was approved, and every supplier's bank details have been checked${may.both ? '' : ' by a second person'}.`}><Form act={approve}><input type="hidden" name="id" value={id} /><div className="buttons"><Send>{`Approve ${money(total)}`}</Send></div></Form></Sect>)}
+          : <Sect title="Your decision" lead={`Every invoice here matched its order or was approved, and every supplier's bank details have been checked${may.both ? '' : ' by a second person'}.`}><Form act={decideRun}><input type="hidden" name="id" value={id} />{!may.both && <Field label="Comment" hint="Needed only if you decline it."><textarea name="comment" maxLength={600} /></Field>}<div className="buttons"><Send name="do" value="approve">{`Approve ${money(total)}`}</Send>{!may.both && <Send kind="stop" name="do" value="decline">Decline</Send>}</div></Form></Sect>)}
         {r.status === 'approved' && prepare && <Sect title="Pay it at your bank" lead={`NewBooks doesn't move money. Make the payments at your bank from this list, then record them here. ${canEmail(c.org) ? 'Remittance advice goes to each supplier when you do.' : 'Email isn\'t connected, so download each remittance advice then and send it yourself.'}`}><div className="buttons"><Get href={`/api/runs/${id}`}>Download the payment list</Get><Form act={release} className="plain-form" sure={`Record ${money(total)} as paid? Do this only once the payments have been made at your bank.`}><input type="hidden" name="id" value={id} /><Send>Record it as paid</Send></Form></div></Sect>}
         <Sect title="What each supplier gets"><Table caption="Payments by supplier" rows={suppliers} href={(s) => `/payables/suppliers/${s.id}`} total={{ name: 'Total', total: money(total, { symbol: false }) }}
           cols={[{ key: 'name', label: 'Supplier' }, { key: 'account', label: 'Bank details', cell: (s) => <>{s.account ? `${s.sort} ending ${s.account.slice(-4)}` : s.payment ? 'Not recorded' : 'None held'}{!s.verified && <Tell tone="bad">Not verified</Tell>}</> }, { key: 'total', label: 'Amount', kind: 'money' }, ...(payments.length ? [{ key: 'payment', label: 'Remittance advice', cell: (s: (typeof suppliers)[number]) => s.payment && <><a href={`/api/papers/payment/${s.payment.id}`} download>{s.payment.number}</a><span className="sub">{s.payment.cancelled_on ? <Tell tone="bad">{`Undone on ${showDate(s.payment.cancelled_on)}`}</Tell> : s.payment.message && <Status of="message" is={messageState({ kind: s.payment.kind, status: s.payment.sent })} />}</span></> }] : [])]} />

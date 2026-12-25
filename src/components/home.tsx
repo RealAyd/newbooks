@@ -37,17 +37,17 @@ export async function DoneForYou({ c }: { c: Ctx }) {
 
 /** Month end as a list that shortens itself. */
 export function MonthEnd({ p, checks }: { p: Period; checks: Check[] }) {
-  const left = checks.filter((x) => x.state === 'todo');
+  const left = checks.filter((x) => x.state === 'todo'), look = checks.filter((x) => x.state === 'note');
   return <Sect title={`Closing ${p.name}`} aside={<Link href="/close">Open month end</Link>}>
-    <ul className="checks">{(left.length ? left : checks).slice(0, 6).map((x) => <li key={x.key}><Mark tone={x.state === 'todo' ? 'hold' : x.state === 'done' ? 'good' : 'quiet'} /><span><b>{x.href ? <Link href={x.href}>{x.title}</Link> : x.title}</b><small>{x.detail}</small></span></li>)}</ul>
-    {left.length > 0 && <p className="more">{`${many(checks.length - left.length, 'other check')} passed without anyone doing anything.`}</p>}
-    {!left.length && <p className="more">Every check has passed. The month can be closed.</p>}
+    <ul className="checks">{(left.length ? left : [...look, ...checks.filter((x) => x.state === 'done')]).slice(0, 6).map((x) => <li key={x.key}><Mark tone={x.state === 'todo' ? 'hold' : x.state === 'done' ? 'good' : 'quiet'} /><span><b>{x.href ? <Link href={x.href}>{x.title}</Link> : x.title}</b><small>{x.detail}</small></span></li>)}</ul>
+    <p className="more">{[look.length > 0 && left.length > 0 && `${many(look.length, 'other thing')} ${look.length === 1 ? 'is' : 'are'} worth a look before it is closed.`, left.length > 0 && `${many(checks.length - left.length - look.length, 'other check')} passed without anyone doing anything.`, !left.length && (look.length ? `The month can be closed. ${look.length === 1 ? 'One thing is' : `${look.length} things are`} worth a look first.` : 'Every check has passed. The month can be closed.')].filter(Boolean).join(' ')}</p>
   </Sect>;
 }
 
 /** Who is holding things up. Finance never has to run a report to find out. */
 export async function Waiting({ c }: { c: Ctx }) {
-  const rows = await c.db.q<Task & { days: number }>("select t.*, u.name as assignee, $3::date - t.created_on as days from tasks t left join users u on u.id = t.assignee_id where t.org_id = $1 and t.status = 'open' and not (t.assignee_id = $2 or (t.assignee_id is null and t.assignee_role = any($4::text[]))) order by t.created_on", [c.org.id, c.userId, c.today, await rolesOf(c)]);
+  // Something that was turned down waits for whoever asked, and holds nobody else up.
+  const rows = await c.db.q<Task & { days: number }>("select t.*, u.name as assignee, $3::date - t.created_on as days from tasks t left join users u on u.id = t.assignee_id where t.org_id = $1 and t.status = 'open' and t.kind <> 'turned_down' and not (t.assignee_id = $2 or (t.assignee_id is null and t.assignee_role = any($4::text[]))) order by t.created_on", [c.org.id, c.userId, c.today, await rolesOf(c)]);
   const by = [...Map.groupBy(rows, (r) => r.assignee ?? ROLES[r.assignee_role as Role] ?? 'Anyone').entries()].map(([who, ts]) => ({ id: who, who, n: ts.length, oldest: Math.max(...ts.map((t) => t.days)), first: ts[0] })).sort((a, b) => b.oldest - a.oldest);
   return <Sect title="Waiting on other people" aside={allowed(c, 'audit.view') && <Link href="/work?show=everyone">Everything open</Link>}>
     <Table caption="Work waiting on other people" rows={by} empty="Nobody is holding anything up." cols={[{ key: 'who', label: 'Who' }, { key: 'first', label: 'Longest waiting', wide: true, cell: (r) => <Link href={taskLink(r.first)}>{r.first.title}</Link> }, { key: 'oldest', label: 'Days', kind: 'count' }, { key: 'n', label: 'Items', kind: 'count' }]} />

@@ -1,11 +1,11 @@
 import { Ctx, UserError } from '../context';
 import { maybe, one } from '../core';
 import { docsFor, Doc } from './documents';
-import { explain } from './payables';
+import { Explanation, explain } from './payables';
 import { Quotes, quotesFor } from './quotes';
-import { Day, showDate } from '@/lib/dates';
+import { Day, dayOf, showDate } from '@/lib/dates';
 import { lineTotal, money, qtyText, sum } from '@/lib/money';
-import { full } from '@/lib/words';
+import { full, listed } from '@/lib/words';
 
 export type Stage = 'requisition' | 'order' | 'receipt' | 'invoice' | 'credit' | 'payment' | 'bank' | 'sale' | 'journal';
 export interface Slip {
@@ -52,6 +52,25 @@ function compared(q: Quotes, approvals: { status: string; name: string | null; c
   ].filter(Boolean).join(' ') };
 }
 
+/** What an approved bill is waiting for, in the few words there is room for. */
+const STOPS = ['In dispute', 'Approved'];
+const untilPaid = (e: Explanation): string => e.stage === 'In dispute' ? 'Waiting until the dispute is settled' : e.stage === 'Approved' ? `Waiting for the supplier's bank details${e.waitingFor ? ' to be checked' : ''}` : e.stage === 'In a payment run' ? e.internal.replace(/\.$/, '') : 'Ready for the next payment run';
+/** What let a bill into the accounts. Auditors rely on this, so it says which of the ways in it really was. */
+async function wayIn(ctx: Ctx, i: Record<string, any>, waiting: string): Promise<{ slip: string; check: Evidence }> {
+  const ref = i.supplier_ref, posted = !!i.journal_id;
+  if (i.opening) return { slip: 'Brought forward from the previous system', check: { what: `${ref} brought forward`, ok: posted, detail: 'Part of the opening balances' } };
+  if (!posted) return { slip: waiting, check: { what: `${ref} ${i.po_id ? 'matched' : 'approved'} and posted`, ok: false, detail: waiting } };
+  const [n] = await ctx.db.q<{ agreed: string | null; near: boolean }>("select max(match_note) filter (where match_note like 'Agreed %') as agreed, coalesce(bool_or(match_note like '%small price difference%'), false) as near from ap_invoice_lines where org_id = $1 and invoice_id = $2", [ctx.org.id, i.id]);
+  const matched = (slip: string, detail: string) => ({ slip, check: { what: `${ref} matched and posted`, ok: true, detail } });
+  if (i.override_reason) return matched('Matched to the order, with a difference accepted', `${(await person(ctx, i.override_by)) ?? 'Finance'} accepted the difference: ${i.override_reason}`);
+  if (i.po_id) return matched('Matched to the order and delivery', n.near ? 'Every line agreed, apart from small price differences' : 'Every line agreed');
+  if (i.kind === 'credit_note') return { slip: 'Takes off what is owed', check: { what: `${ref} posted`, ok: true, detail: 'It reduces what is owed, so nobody has to approve it' } };
+  if (n.agreed) return matched(n.agreed, n.agreed);
+  const said = await ctx.db.q<{ action: string; user_id: string; name: string; on: Day }>("select action, user_id, actor_name as name, nb_day(at) as on from audit_log where org_id = $1 and entity_type = 'ap_invoice' and entity_id = $2 and actor = 'user' and action in ('captured','approved') order by id", [ctx.org.id, i.id]);
+  const by = said.filter((e) => e.action === 'approved'), typed = said.find((e) => e.action === 'captured'), both = by.find((e) => e.user_id === typed?.user_id);
+  return { slip: by.length ? `Approved by ${listed([...new Set(by.map((e) => e.name))])}, without an order` : 'No order, and no approval on record', check: { what: `${ref} approved by someone other than whoever entered it`, ok: by.length > 0 && !both, detail: both ? `${both.name} did both` : by.map((e) => `${e.name}, ${showDate(e.on)}`).join('; ') || 'Nobody approved it' } };
+}
+
 async function purchaseTrail(ctx: Ctx, reqId: string | null, poId: string | null, invId: string | null): Promise<Trail> {
   const o = ctx.org.id;
   const slips: Slip[] = [], related: { type: string; id: string }[] = [], evidence: Evidence[] = [];
@@ -59,11 +78,12 @@ async function purchaseTrail(ctx: Ctx, reqId: string | null, poId: string | null
   reqId ??= po?.requisition_id ?? null;
   const pos = poId ? await ctx.db.q('select * from po_line_position where org_id = $1 and po_id = $2 order by line_no', [o, poId]) : [];
   const invoices = await ctx.db.q(`select i.*, s.name as supplier from ap_invoices i join suppliers s on s.id = i.supplier_id where i.org_id = $1 and (i.status <> 'rejected' or i.id = $3) and (${poId ? 'i.po_id = $2' : 'i.id = $2'} or i.credits_invoice_id in (select id from ap_invoices x where x.org_id = $1 and ${poId ? 'x.po_id = $2' : 'x.id = $2'})) order by i.invoice_date, i.number`, [o, poId ?? invId ?? reqId, invId]);
-  let party = po?.supplier ?? invoices[0]?.supplier ?? '';
+  // Once a request is turned down, or an order is closed with nothing delivered, there is no bill to wait for.
+  let party = po?.supplier ?? invoices[0]?.supplier ?? '', over = false;
 
   if (reqId) {
     const r = await one(ctx, 'select r.*, u.name as requester, s.name as supplier, d.name as department from requisitions r join users u on u.id = r.requester_id join suppliers s on s.id = r.supplier_id join departments d on d.id = r.department_id where r.org_id = $1 and r.id = $2', [o, reqId]);
-    party ||= r.supplier;
+    party ||= r.supplier; over = ['rejected', 'cancelled'].includes(r.status);
     const ls = await ctx.db.q('select * from requisition_lines where requisition_id = $1 order by line_no', [reqId]);
     const ap = await ctx.db.q("select a.*, u.name from approvals a left join users u on u.id = a.decided_by where a.org_id = $1 and a.entity_type = 'requisition' and a.entity_id = $2 order by step", [o, reqId]), q = await quotesFor(ctx, reqId), short = r.status === 'submitted' && q.short && !q.reason;
     related.push({ type: 'requisition', id: reqId });
@@ -71,7 +91,7 @@ async function purchaseTrail(ctx: Ctx, reqId: string | null, poId: string | null
       lines: [...ls.map((l: any) => `${qtyText(l.qty)} x ${l.description}`), ...(short ? [`Waiting for ${q.short === 1 ? 'one more quote' : `${q.short} more quotes`}`] : q.has > 1 ? [`${q.has} quotes compared`] : []), ...(short ? [] : ap).map((a) => (a.status === 'approved' ? `Approved by ${a.name}` : a.status === 'rejected' ? `Turned down by ${a.name}` : `${a.status === 'skipped' ? 'Not needed' : 'Waiting'}: ${a.reason}`))] });
     if (q.needed || q.has > 1) evidence.push(compared(q, ap));
     const asked = ap.filter((a) => a.status !== 'skipped');
-    evidence.push({ what: 'Request approved by someone other than the requester', ok: asked.length > 0 && asked.every((a) => a.status === 'approved' && a.decided_by !== r.requester_id), detail: ap.filter((a) => a.name).map((a) => `${a.name}, ${showDate(a.decided_at?.slice(0, 10))}`).join('; ') || 'Not approved yet' });
+    evidence.push({ what: 'Request approved by someone other than the requester', ok: asked.length > 0 && asked.every((a) => a.status === 'approved' && a.decided_by !== r.requester_id), detail: ap.filter((a) => a.name).map((a) => `${a.name}${a.decided_at ? `, ${showDate(dayOf(a.decided_at))}` : ''}`).join('; ') || 'Not approved yet' });
   }
   if (po) {
     related.push({ type: 'po', id: poId! });
@@ -84,6 +104,7 @@ async function purchaseTrail(ctx: Ctx, reqId: string | null, poId: string | null
       slips.push({ stage: 'receipt', state: 'done', title: 'Goods received', number: g.number, date: g.date, amount: sum(ls, (l: any) => lineTotal(l.qty, l.unit_price)), who: g.name, href: `/purchasing/orders/${poId}`, entity: { type: 'grn', id: g.id }, docs: await docsFor(ctx, 'grn', g.id), journal: j, lines: [...ls.map((l: any) => `${qtyText(l.qty)} x ${l.description}`), ...(g.note ? [g.note] : [])] });
     }
     const short = pos.filter((l: any) => l.received < l.qty);
+    over = po.status === 'closed' && !grns.length;
     if (short.length && po.status !== 'closed') slips.push({ stage: 'receipt', state: grns.length ? 'held' : 'waiting', title: 'Still to arrive', number: null, date: po.needed_by, amount: sum(short, (l: any) => lineTotal(l.qty, l.unit_price) - lineTotal(l.received, l.unit_price)), who: po.receiver ? `${po.receiver} to confirm` : null, href: `/purchasing/orders/${poId}`, entity: null, docs: [], journal: null, lines: short.map((l: any) => `${qtyText(l.qty - l.received)} x ${l.description}`) });
     // What matters for the invoice is that everything charged for arrived, net of credits. The rest of the order can still be on its way.
     const billed = await ctx.db.q<{ id: string; qty: number }>("select l.po_line_id as id, sum(case when i.kind = 'credit_note' then -l.qty else l.qty end) as qty from ap_invoice_lines l join ap_invoices i on i.id = l.invoice_id where l.org_id = $1 and i.po_id = $2 and i.status <> 'rejected' and l.po_line_id is not null group by l.po_line_id", [o, poId]);
@@ -91,15 +112,16 @@ async function purchaseTrail(ctx: Ctx, reqId: string | null, poId: string | null
     const gap = pos.filter((l: any) => l.received < due(l));
     evidence.push({ what: billed.length ? 'Everything invoiced was delivered' : 'Delivery confirmed', ok: !gap.length, detail: gap.length ? gap.map((l: any) => `${qtyText(l.received)} of ${qtyText(due(l))} x ${l.description}`).join(', ') : grns.map((g) => `${g.number} by ${g.name ?? 'the previous system'}`).join('; ') || 'Nothing to deliver' });
   }
-  if (!invoices.length) slips.push({ stage: 'invoice', state: 'waiting', title: 'Invoice', number: null, date: null, amount: null, who: party, href: null, entity: null, docs: [], journal: null, lines: ['Not received yet'] });
-  const pays = new Set<string>();
+  if (!invoices.length && !over) slips.push({ stage: 'invoice', state: 'waiting', title: 'Invoice', number: null, date: null, amount: null, who: party, href: null, entity: null, docs: [], journal: null, lines: ['Not received yet'] });
+  const pays = new Set<string>(), unpaid: Explanation[] = [];
   for (const i of invoices) {
     const e = await explain(ctx, i.id), docs = await docsFor(ctx, 'ap_invoice', i.id);
     related.push({ type: 'ap_invoice', id: i.id });
-    const held = ['on_hold', 'approval', 'captured', 'rejected'].includes(i.status) || i.disputed;
-    slips.push({ stage: i.kind === 'credit_note' ? 'credit' : 'invoice', state: held ? 'held' : 'done', title: i.kind === 'credit_note' ? 'Credit note' : 'Invoice', number: i.supplier_ref, date: i.invoice_date, amount: i.gross, who: i.supplier, href: `/payables/${i.id}`, entity: { type: 'ap_invoice', id: i.id }, docs, journal: await journalOf(ctx, i.journal_id), lines: [held ? e.internal : i.po_id ? 'Matched to the order and delivery' : 'Approved without an order'] });
+    const held = ['on_hold', 'approval', 'captured', 'rejected'].includes(i.status) || i.disputed, way = await wayIn(ctx, i, e.internal);
+    slips.push({ stage: i.kind === 'credit_note' ? 'credit' : 'invoice', state: held ? 'held' : 'done', title: i.kind === 'credit_note' ? 'Credit note' : 'Invoice', number: i.supplier_ref, date: i.invoice_date, amount: i.gross, who: i.supplier, href: `/payables/${i.id}`, entity: { type: 'ap_invoice', id: i.id }, docs, journal: await journalOf(ctx, i.journal_id), lines: [held ? e.internal : way.slip] });
     evidence.push({ what: `${i.kind === 'credit_note' ? 'Credit note' : 'Invoice'} ${i.supplier_ref} on file`, ok: docs.length > 0, detail: docs.length ? docs.map((d) => d.filename).join(', ') : 'No copy is attached' });
-    evidence.push({ what: `${i.supplier_ref} matched and posted`, ok: !!i.journal_id, detail: i.override_reason ? `Price difference accepted: ${i.override_reason}` : i.journal_id ? (i.opening ? 'Brought forward in the opening balances' : 'Every line agreed') : e.internal });
+    evidence.push(way.check);
+    if (i.status === 'posted' && i.kind === 'invoice') unpaid.push(e);
     for (const p of await ctx.db.q('select a.payment_id, p.cancelled_on from payment_allocations a join payments p on p.id = a.payment_id where a.org_id = $1 and a.invoice_id = $2', [o, i.id])) { if (p.cancelled_on) related.push({ type: 'payment', id: p.payment_id }); else pays.add(p.payment_id); }
   }
   for (const d of await ctx.db.q<{ id: string }>('select d.id from deferrals d join ap_invoice_lines l on l.id = d.bill_line_id where d.org_id = $1 and l.invoice_id = any($2::uuid[])', [o, invoices.map((i) => i.id)])) related.push({ type: 'deferral', id: d.id });
@@ -111,7 +133,9 @@ async function purchaseTrail(ctx: Ctx, reqId: string | null, poId: string | null
     evidence.push({ what: `Payment ${p.number} prepared and approved by different people`, ok: !!p.approved_by && p.approved_by !== p.prepared_by, detail: p.approved_by && p.approved_by === p.prepared_by ? `${p.prepared} did both` : `${p.prepared} and ${p.approved}` });
     await bankSlip(ctx, p.journal_id, slips, evidence, p.number);
   }
-  if (!pays.size && invoices.some((i) => i.status === 'posted' && i.kind === 'invoice')) slips.push({ stage: 'payment', state: 'waiting', title: 'Payment', number: null, date: invoices.find((i) => i.status === 'posted').due_date, amount: sum(invoices.filter((i) => i.status === 'posted'), (i) => (i.kind === 'credit_note' ? -1 : 1) * (i.gross - i.paid)), who: null, href: null, entity: null, docs: [], journal: null, lines: ['Ready for the next payment run'] });
+  // One part of an order can be paid while another waits, so what is still owed is shown either way.
+  const owed = invoices.filter((i) => i.status === 'posted');
+  if (unpaid.length) slips.push({ stage: 'payment', state: unpaid.some((e) => STOPS.includes(e.stage)) ? 'held' : 'waiting', title: pays.size ? 'Still to pay' : 'Payment', number: null, date: owed.filter((i) => i.kind === 'invoice').map((i) => i.due_date).sort()[0], amount: sum(owed, (i) => (i.kind === 'credit_note' ? -1 : 1) * (i.gross - i.paid)), who: null, href: null, entity: null, docs: [], journal: null, lines: [...new Set(unpaid.map(untilPaid))] });
   return finish(ctx, po?.title ?? (invoices[0] ? `Invoice ${invoices[0].supplier_ref}` : 'Purchase'), party, slips, evidence, related);
 }
 

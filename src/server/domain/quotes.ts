@@ -1,5 +1,5 @@
 import { Ctx, UserError, allowed, asSystem, inTx, need } from '../context';
-import { audit, automated, canEmail, finishTasks, maybe, one, raiseTask, sendMessage } from '../core';
+import { audit, automated, canEmail, carryPapers, finishTasks, maybe, one, raiseTask, sendMessage } from '../core';
 import { Opened, keep, openFile, remember } from './documents';
 import { Transcript, priceOf, readByRules, transcribe } from './extract';
 import { askNext, mayOpen, withdrawn } from './purchasing';
@@ -210,8 +210,10 @@ export async function carry(ctx: Ctx, from: string, to: { id: string; number: st
     const lines = await ctx.db.q('select qty, unit_price, tax_code from requisition_lines where org_id = $1 and requisition_id = $2', [ctx.org.id, from]), net = sum(lines, (l) => lineTotal(l.qty, l.unit_price)), vat = sum(lines, (l) => vatOn(lineTotal(l.qty, l.unit_price), l.tax_code));
     if (net > 0) await ctx.db.q('insert into quotes (org_id, requisition_id, company, supplier_id, net, vat, note, received_on, created_by) values ($1,$2,$3,$4,$5,$6,$7,$8,$9) on conflict (requisition_id, lower(company)) do update set net = excluded.net, vat = excluded.vat, declined = false', [ctx.org.id, to.id, old.supplier, old.supplier_id, net, vat, `The price asked for in ${old.number}`, old.date, old.requester_id]);
   }
-  await ctx.db.q("insert into document_links (org_id, document_id, entity_type, entity_id) select org_id, document_id, 'requisition', $3 from document_links where org_id = $1 and entity_type = 'requisition' and entity_id = $2 on conflict do nothing", [ctx.org.id, from, to.id]);
+  await carryPapers(ctx, 'requisition', from, to.id);
+  await finishTasks(ctx, 'turned_down', from);
   await ctx.db.q('update requisitions set replaces = $2 where id = $1', [to.id, from]);
+  await audit(ctx, 'requisition', to.id, 'replaces', `${to.number} takes the place of ${old.number}`);
   if (old.status === 'submitted') await withdrawn(ctx, old, `${old.number} replaced by ${to.number}`);
 }
 

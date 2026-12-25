@@ -1,7 +1,8 @@
 'use server';
 import { act, type Fields, type Said } from '@/server/act';
 import { UserError } from '@/server/context';
-import { decideBudget, decideTransfer, prepareBudget, requestTransfer, setBudget, submitBudget } from '@/server/domain/budgets';
+import { heard } from '@/server/core';
+import { decideBudget, decideTransfer, prepareBudget, requestTransfer, setBudget, submitBudget, withdrawTransfer } from '@/server/domain/budgets';
 import { type Change, deleteScenario, saveScenario } from '@/server/domain/scenarios';
 import { isId } from '@/server/session';
 import { parseMoney } from '@/lib/money';
@@ -31,11 +32,12 @@ const pair = (s: string, what: string): [string, string] => { const [a, d] = s.s
 export async function move(f: FormData): Promise<Said> {
   return act(f, async (c, v) => {
     const [fromAccount, fromDepartment] = pair(v.text('from'), 'the budget to take it from');
-    await requestTransfer(c, { fromAccount, fromDepartment, toAccount: v.id('to', 'the account to move it to'), toDepartment: v.id('department', 'a department'), amount: v.money('amount', 'The amount'), reason: v.text('reason') });
-    return 'Sent for approval. The budgets change once it is approved.';
+    await requestTransfer(c, { fromAccount, fromDepartment, toAccount: v.id('to', 'the account to move it to'), toDepartment: v.id('department', 'a department'), amount: v.money('amount', 'The amount'), reason: v.text('reason'), replaces: v.idOrNone('replaces') });
+    return { go: '/budgets/transfers', said: 'Sent for approval. The budgets change once it is approved.' };
   });
 }
-export async function decideMove(f: FormData): Promise<Said> { return act(f, async (c, v) => { const yes = v.text('do') === 'approve'; await decideTransfer(c, v.id(), yes); return yes ? 'Approved. The money has moved.' : 'Declined. Nothing has moved.'; }); }
+export async function decideMove(f: FormData): Promise<Said> { return act(f, async (c, v) => { const yes = v.text('do') === 'approve'; await decideTransfer(c, v.id(), yes, v.text('comment')); return yes ? 'Approved. The money has moved.' : `Declined. Nothing has moved. ${await heard(c, v.id())}`; }); }
+export async function withdrawMove(f: FormData): Promise<Said> { return act(f, async (c, v) => { await withdrawTransfer(c, v.id()); return 'Withdrawn. Nothing has moved.'; }); }
 
 export async function scenario(f: FormData): Promise<Said> {
   return act(f, async (c, v) => {

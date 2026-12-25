@@ -14,6 +14,7 @@ import { againstBudget, lastMonth } from '@/server/reports/variance';
 import { Query, isId, query, screen } from '@/server/session';
 import { fyLabel, fyStart, showDate, showMonth } from '@/lib/dates';
 import { acc, money, sum } from '@/lib/money';
+import { full } from '@/lib/words';
 
 const PATH = '/budgets';
 export default async function Budgets({ searchParams }: { searchParams: Query }) {
@@ -32,8 +33,8 @@ export default async function Budgets({ searchParams }: { searchParams: Query })
   const add = edit && y.status === 'draft' && <Open label="Add a budget"><form action="/budgets/line" className="form"><input type="hidden" name="year" value={fy} /><div className="row"><Field label="Account"><select name="account" required><Options list={plannable} none="Choose" /></select></Field><Field label="Department"><select name="department" required defaultValue={dept ?? ''}><Options list={departments} none="Choose" /></select></Field></div><div className="buttons"><button className="btn main" type="submit">Enter the amounts</button></div></form></Open>;
   const lines = fy === now ? [] : await budgetLines(c, fy, dept), nothing = fy !== now && !lines.length;
   const may = y.status === 'submitted' && allowed(c, 'budget.approve') && (await second(c, 'budget.approve', y.submitted_by, 'You sent it, so someone else needs to approve it.'));
-  const state = y.status === 'submitted' ? <Note tone="hold"><p>{`${y.submitted} sent the ${y.label} budget for approval on ${showDate(y.submitted_on)}.`}</p>{may && may.why && <p>{may.why}</p>}{may && may.ok && <Form act={decideYear}><input type="hidden" name="year" value={fy} /><Field label="Comment" hint="Needed only if you send it back."><textarea name="comment" maxLength={600} /></Field><div className="buttons"><Send name="do" value="approve">Approve the budget</Send><Send kind="stop" name="do" value="return">Send it back</Send></div></Form>}</Note>
-    : y.status === 'draft' && edit && !nothing ? <Note><p>{`The ${y.label} budget is a draft. Once it is approved, it only changes through transfers.`}</p><Form act={decideYear} className="plain-form"><input type="hidden" name="year" value={fy} /><Send small kind="plain" name="do" value="submit">Send it for approval</Send></Form></Note> : null;
+  const state = y.status === 'submitted' ? <Note tone="hold"><p>{`${y.submitted} sent the ${y.label} budget for approval on ${showDate(y.submitted_on)}.`}</p>{y.back && <p>{`${y.back.by} had sent it back on ${showDate(y.back.on)}: ${full(y.back.why)}`}</p>}{may && may.why && <p>{may.why}</p>}{may && may.ok && <Form act={decideYear}><input type="hidden" name="year" value={fy} /><Field label="Comment" hint="Needed only if you send it back."><textarea name="comment" maxLength={600} /></Field><div className="buttons"><Send name="do" value="approve">Approve the budget</Send><Send kind="stop" name="do" value="return">Send it back</Send></div></Form>}</Note>
+    : y.status === 'draft' && edit && !nothing ? <Note tone={y.back ? 'bad' : 'plain'}>{y.back && <p>{`${y.back.by} sent it back on ${showDate(y.back.on)}: ${full(y.back.why)}`}</p>}<p>{`The ${y.label} budget is a draft. Once it is approved, it only changes through transfers.`}</p><Form act={decideYear} className="plain-form"><input type="hidden" name="year" value={fy} /><Send small kind="plain" name="do" value="submit">Send it for approval</Send></Form></Note> : null;
 
   if (fy !== now) {
     const income = lines.filter((l) => l.type === 'income'), costs = lines.filter((l) => l.type === 'expense'), result = sum(income, (l) => l.total) - sum(costs, (l) => l.total);

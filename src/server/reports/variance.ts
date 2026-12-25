@@ -3,7 +3,7 @@ import { one } from '../core';
 import { kindOf, plain } from '../domain/coding';
 import { yearOf } from '../domain/ledger';
 import { Result, Row, col } from './types';
-import { addDays, addMonths, Day, showDate, showMonth, startOfMonth } from '@/lib/dates';
+import { addDays, addMonths, Day, monthsBetween, showDate, showMonth, startOfMonth } from '@/lib/dates';
 import { money, qtyText, sum } from '@/lib/money';
 
 export interface Link { label: string; href: string }
@@ -99,7 +99,6 @@ export async function explainAccount(ctx: Ctx, accountId: string, from: Day, to:
   if (base) keep.push({ text: !months ? 'There are no earlier months to compare with, so this is the whole budget' : budget ? `A usual ${span === 1 ? 'month' : `${span} months`} here comes to ${money(usualTotal, { round: true })}, and the budget is ${money(budget, { round: true })}` : `There is no budget here, and a usual ${span === 1 ? 'month' : `${span} months`} comes to ${money(usualTotal, { round: true })}`, amount: base, links: [{ label: 'Budget', href: '/budgets' }] });
   return { account, department, from, to, actual, budget, variance: actual - budget, usual: usualTotal, months, reasons: keep.filter((r) => r.amount) };
 }
-const monthsBetween = (a: Day, b: Day) => (+b.slice(0, 4) - +a.slice(0, 4)) * 12 + +b.slice(5, 7) - +a.slice(5, 7);
 const uniq = (ls: Link[]) => [...new Map(ls.map((l) => [l.href, l])).values()];
 
 async function itemPrices(ctx: Ctx, accountId: string, dept: string | null, from: Day, to: Day) {

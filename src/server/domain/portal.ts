@@ -2,7 +2,7 @@ import { Ctx, Forbidden, UserError, need } from '../context';
 import { maybe, one } from '../core';
 import { systemCtx } from '../org';
 import { addressOf, inboxOf, receive } from './mail';
-import { explain } from './payables';
+import { explain, hearing } from './payables';
 import type { Day } from '@/lib/dates';
 import { showDate } from '@/lib/dates';
 
@@ -32,10 +32,12 @@ export async function portal(ctx: Ctx, limit = 40): Promise<Portal> {
   const checking = await ctx.db.q<Portal['checking'][number]>("select distinct d.id, d.filename as name, m.on_date as date from messages m join document_links l on l.org_id = m.org_id and l.entity_type = 'message' and l.entity_id = m.id join documents d on d.id = l.document_id join tasks t on t.org_id = m.org_id and t.entity_id = d.id and t.kind = 'review_document' and t.status = 'open' where m.org_id = $1 and m.supplier_id = $2 and m.direction = 'in' order by m.on_date desc limit 20", p);
   // An answer appears only once somebody has approved it to be sent.
   const talk = await ctx.db.q<{ id: string; date: Day; subject: string; body: string; answer: string | null }>("select m.id, m.on_date as date, m.subject, m.body, (select r.body from messages r where r.org_id = m.org_id and r.in_reply_to = m.id and r.direction = 'out' and r.status in ('queued','sent','failed') order by r.created_at desc limit 1) as answer from messages m where m.org_id = $1 and m.supplier_id = $2 and m.direction = 'in' and m.kind = 'enquiry' order by m.created_at desc limit 8", p);
+  const told = new Map<string, string>();
+  for (const k of credits) if (k.status === 'rejected') told.set(k.id, await hearing(ctx, k.id, 'why'));
   return {
     supplier: { name: s.name, account: s.bank_account ? s.bank_account.slice(-4) : null, checked: s.bank_verified },
     open: await list(OPEN, 'due_date, invoice_date', limit), more: Math.max(0, n!.n - limit), closed: await list("status in ('paid','rejected')", 'invoice_date desc', 30), owed: n!.owed,
-    credits: credits.map((k) => ({ id: k.id, ref: k.ref, date: k.date, gross: k.gross, words: k.status === 'rejected' ? 'Not accepted. A colleague will write to you with the reason.' : k.paid >= k.gross ? 'Taken off what you were paid.' : k.status === 'posted' ? 'Will be taken off your next payment.' : `Being checked${k.against ? ` with invoice ${k.against}` : ''}.` })),
+    credits: credits.map((k) => ({ id: k.id, ref: k.ref, date: k.date, gross: k.gross, words: k.status === 'rejected' ? `Not accepted. ${told.get(k.id)}` : k.paid >= k.gross ? 'Taken off what you were paid.' : k.status === 'posted' ? 'Will be taken off your next payment.' : `Being checked${k.against ? ` with invoice ${k.against}` : ''}.` })),
     checking, talk: talk.map((t) => ({ id: t.id, date: t.date, about: t.subject, asked: t.body, answer: t.answer })), writeTo: ctx.org.email ?? inboxOf(ctx.org),
   };
 }

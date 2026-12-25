@@ -1,9 +1,10 @@
 'use server';
 import { act, type Said } from '@/server/act';
-import { type Line, decideJournal, reverseManual, saveAccount, submitJournal } from '@/server/domain/ledger';
+import { type Line, decideJournal, reverseManual, saveAccount, submitJournal, withdrawJournal } from '@/server/domain/ledger';
 import { UserError } from '@/server/context';
+import { heard } from '@/server/core';
 import { isId } from '@/server/session';
-import { addMonths, startOfMonth } from '@/lib/dates';
+import { addMonths, showDate, startOfMonth } from '@/lib/dates';
 import { parseMoney } from '@/lib/money';
 
 export async function account(f: FormData): Promise<Said> {
@@ -24,9 +25,15 @@ export async function journal(f: FormData): Promise<Said> {
       lines.push({ accountId: r.accountId, departmentId: isId(r.departmentId) ? r.departmentId : null, fundId: isId(r.fundId) ? r.fundId : null, description: r.description || undefined, debit, credit });
     }
     const date = v.day('date', 'The date');
-    const j = await submitJournal(c, { date, description: v.text('description'), lines, autoReverseOn: v.yes('reverse') ? addMonths(startOfMonth(date), 1) : null });
+    const j = await submitJournal(c, { date, description: v.text('description'), lines, autoReverseOn: v.yes('reverse') ? addMonths(startOfMonth(date), 1) : null, replaces: v.idOrNone('replaces'), startedFrom: v.idOrNone('startedFrom') });
     return { go: `/ledger/journals/${j.id}`, said: `${j.number} sent for approval. It counts once it has been approved.` };
   });
 }
-export async function decideOne(f: FormData): Promise<Said> { return act(f, async (c, v) => { const yes = v.text('do') === 'approve'; await decideJournal(c, v.id(), yes, v.text('comment')); return yes ? 'Approved and posted.' : 'Declined. The person who prepared it can see why.'; }); }
+export async function decideOne(f: FormData): Promise<Said> {
+  return act(f, async (c, v) => {
+    const yes = v.text('do') === 'approve', out = await decideJournal(c, v.id(), yes, v.text('comment'));
+    return yes ? `Approved and posted.${out ? ` It comes out again on ${showDate(out.date)}, in ${out.number}.` : ''}` : `Declined. ${await heard(c, v.id())}`;
+  });
+}
+export async function takeBack(f: FormData): Promise<Said> { return act(f, async (c, v) => { await withdrawJournal(c, v.id()); return 'Withdrawn. It never had any effect on the accounts.'; }); }
 export async function undo(f: FormData): Promise<Said> { return act(f, async (c, v) => { const r = await reverseManual(c, v.id(), v.day('date', 'The date'), v.text('reason')); return { go: `/ledger/journals/${r.id}`, said: `Reversed by ${r.number}, shown here.` }; }); }

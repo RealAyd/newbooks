@@ -7,7 +7,7 @@ import { tokens } from './coding';
 import { controlChecks } from './close';
 import { costVatRate } from './tax-codes';
 import { store } from './documents';
-import { addDays, Day, isDay, parseDate, showDate } from '@/lib/dates';
+import { addDays, Day, dayOf, isDay, parseDate, showDate } from '@/lib/dates';
 import { parseCsv } from '@/lib/csv';
 import { xlsx } from '@/lib/xlsx';
 import { lineTotal, money, parseMoney, qtyText, sum } from '@/lib/money';
@@ -455,7 +455,7 @@ export async function rehearsalBook(ctx: Ctx, id: string): Promise<{ name: strin
   need(ctx, 'migration.run');
   const m = await project(ctx, id), r = m.last_report;
   if (!r) throw new UserError('Rehearse the move first, so there is a result to download.');
-  const about = [ctx.org.name, `Balances at ${showDate(m.cutover)} from ${m.source_system}`, `${m.status === 'committed' ? 'Loaded' : `Rehearsal ${m.rehearsals}`} on ${showDate(r.at.slice(0, 10))}. ${r.passed ? 'Every check passed.' : 'Some checks did not pass.'}`];
+  const about = [ctx.org.name, `Balances at ${showDate(m.cutover)} from ${m.source_system}`, `${m.status === 'committed' ? 'Loaded' : `Rehearsal ${m.rehearsals}`} on ${showDate(dayOf(r.at))}. ${r.passed ? 'Every check passed.' : 'Some checks did not pass.'}`];
   return { name: `Move from ${m.source_system} ${m.cutover}.xlsx`.replace(/[^\w .-]+/g, ' '), data: xlsx([
     { name: 'Checks', title: 'Checks', about, cols: [{ label: 'Check', width: 44 }, { label: 'Result', width: 14 }, { label: 'Detail', width: 90 }], rows: r.checks.flatMap((c) => [{ cells: [c.title, { pass: 'Passed', fail: 'Put right', note: 'Note' }[c.state], c.detail], bold: c.state === 'fail' }, ...(c.state === 'pass' ? [] : c.rows ?? []).map((x) => ({ cells: ['', '', x] }))]) },
     ...(r.compared.length ? [{ name: 'Accounts compared', title: 'Every account, before and after', about, cols: [{ label: 'Code', width: 10 }, { label: 'Account', width: 44 }, { label: m.source_system, kind: 'money' as const, width: 18 }, { label: 'NewBooks', kind: 'money' as const, width: 18 }, { label: 'Difference', kind: 'money' as const, width: 18 }], rows: r.compared.map((x) => ({ cells: [x.code, x.name, x.source, x.result, x.result - x.source] })) }] : []),

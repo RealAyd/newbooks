@@ -64,5 +64,6 @@ export const VAT_KEPT = 'VAT that can\'t be reclaimed', VAT_BACK = 'VAT accrued 
 const INSIDE = new RegExp(`^(${VAT_KEPT}|${VAT_BACK}): `);
 /** A description without the month or reference that makes each entry different: "Electricity, July 2026" is "Electricity". */
 export const plain = (s: string): string => s.replace(INSIDE, '').replace(new RegExp(`,?\\s*\\b((for|to)\\s+)?(${MONTHS})\\s+\\d{4}\\b`, 'gi'), '').replace(/\b[A-Z]{2,4}-\d+\b/g, '').replace(/\s+/g, ' ').replace(/[\s,:]+$/, '').trim() || s;
+const SHORT = 'jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec', TIMES = new RegExp(`\\d+(st|nd|rd|th)\\b|\\b(${MONTHS}|${SHORT})\\b`, 'g');
 /** Two entries are the same kind of thing if they differ only by date, month or number. */
-export const kindOf = (s: string): string => plain(s).toLowerCase().replace(/[^a-z ]+/g, ' ').replace(/\s+/g, ' ').trim();
+export const kindOf = (s: string): string => plain(s).toLowerCase().replace(TIMES, ' ').replace(/[^a-z ]+/g, ' ').replace(/\s+/g, ' ').trim();
