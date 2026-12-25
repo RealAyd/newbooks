@@ -1,6 +1,6 @@
-import { Ctx, UserError, inTx, need } from '../context';
-import { audit, finishTasks, maybe, nextNumber, one } from '../core';
-import { AbsenceRow, EmployeeRow, TOLD, absencesOf, decideAll, employer, fullName, load, payAccounts, schedules } from './pay-records';
+import { Ctx, UserError, asSystem, inTx, need } from '../context';
+import { audit, finishTasks, maybe, nextNumber, one, raiseTask } from '../core';
+import { AbsenceRow, EmployeeRow, STANDS, TOLD, absencesOf, decideAll, employer, fullName, load, payAccounts, schedules } from './pay-records';
 import { redraft } from './payroll';
 import { FREQUENCIES, Frequency, periodOn, taxYear, taxYearName, taxYearStart } from '../payroll/calendar';
 import { LEAVE, Leave } from '../payroll/leave';
@@ -267,6 +267,10 @@ export async function setLeaving(ctx: Ctx, id: string, on: Day | null): Promise<
     }
     await c.db.q('update employees set left_on = $2 where id = $1', [id, on]);
     await audit(c, 'employee', id, on ? 'left' : 'updated', on ? `${fullName(p)} leaves on ${showDate(on)}` : `${fullName(p)} is not leaving`);
+    await finishTasks(c, 'order_left', id, 'cancelled');
+    // Whoever sent an order has to hear that the pay it comes out of is ending.
+    const orders = on ? await c.db.q<{ kind: OrderKind; payee: string; reference: string | null }>(`select o.kind, o.payee, o.reference from employee_orders o where o.org_id = $1 and o.employee_id = $2 and (o.ends_on is null or o.ends_on >= $3) and (o.owed is null or o.owed > (select coalesce(sum(t.amount),0) from payslip_orders t join payslips s on s.id = t.payslip_id join pay_runs r on r.id = s.run_id where t.order_id = o.id and r.status in ${STANDS})) order by o.received_on, o.payee, o.id`, [c.org.id, id, on]) : [];
+    if (orders.length) await raiseTask(asSystem(c), { kind: 'order_left', title: `Tell ${listed([...new Set(orders.map((o) => o.payee))])} that ${fullName(p)} is leaving`, detail: `Their last day is ${showDate(on)}. ${orders.map((o) => `${o.payee}${o.reference ? `, reference ${o.reference},` : ''} has to be told by ${showDate(addDays(on!, ORDERS[o.kind].tell))}.`).join(' ')} Anything still paid to them after that has the order taken from it as usual.`, entity: 'employee', entityId: id, assignee: c.userId, role: 'management_accountant', due: addDays(on!, Math.min(...orders.map((o) => ORDERS[o.kind].tell))) });
     await redraft(c);
   });
 }
@@ -307,6 +311,15 @@ async function stop(ctx: Ctx, table: 'employee_items' | 'employee_orders', used:
 export const stopItem = (ctx: Ctx, itemId: string, on: Day): Promise<void> => stop(ctx, 'employee_items', 'payslip_lines', itemId, on);
 export const stopOrder = (ctx: Ctx, orderId: string, on: Day): Promise<void> => stop(ctx, 'employee_orders', 'payslip_orders', orderId, on);
 
+/** Says that whoever sent an order has been told that somebody left. */
+export async function toldOrders(ctx: Ctx, id: string): Promise<void> {
+  need(ctx, 'payroll.run');
+  await inTx(ctx, async (c) => {
+    const p = await getPerson(c, id);
+    if (!(await finishTasks(c, 'order_left', id))) throw new UserError('Nobody is waiting to be told.');
+    await audit(c, 'employee', id, 'updated', `Everybody with an order against ${fullName(p)} has been told that they left`);
+  });
+}
 export interface OrderIn { kind: OrderKind; payee: string; reference?: string | null; received: Day; amount?: number; protect?: number; owed?: number | null; fee?: boolean; from?: Day | null }
 /** A court order, child maintenance or benefit debt that the employer has been told to take from pay. */
 export async function addOrder(ctx: Ctx, id: string, o: OrderIn): Promise<void> {
@@ -317,6 +330,7 @@ export async function addOrder(ctx: Ctx, id: string, o: OrderIn): Promise<void> 
   day(o.received, 'The day you received it');
   if (k.fixed && !((o.amount ?? 0) > 0)) throw new UserError('Enter what the order says to take on each pay day.');
   if (!k.fixed && !(o.owed! > 0) && !o.kind.startsWith('benefit')) throw new UserError('Enter the total that is owed, from the order.');
+  if ((o.kind === 'court' || o.kind === 'debt') && !((o.protect ?? 0) > 0)) throw new UserError('Enter the protected earnings rate from the order, which is what they have to be left with.');
   await inTx(ctx, async (c) => {
     const p = await getPerson(c, id);
     await c.db.q('insert into employee_orders (org_id, employee_id, kind, payee, reference, received_on, amount, protect, owed, fee, starts_on, created_by) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)', [c.org.id, id, o.kind, clean(o.payee), clean(o.reference), o.received, k.fixed ? o.amount : 0, o.protect ?? 0, o.owed ?? null, !!o.fee, o.from ?? o.received, c.userId]);

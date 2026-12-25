@@ -68,7 +68,7 @@ async function save(c: Ctx, r: Run, w: Worked): Promise<void> {
       out: b.enrolled && p.pension === 'out' ? { from: p.pensionFrom, left: p.pensionLeft, refund: p.refund, why: p.row.pension_why } : null } satisfies Workings,
   })));
   await insertAll(c, 'payslip_lines', LINE_COLS, slips.flatMap(({ id, p, b }) => b.lines.map((l, i) => ({ id: randomUUID(), payslip_id: id, line_no: i + 1, key: l.key, kind: l.kind, name: l.name, amount: l.amount, quantity: l.quantity ?? null, rate: l.rate ?? null, item_id: l.itemId ?? null, absence_id: l.absenceId ?? null, account_id: l.accountId ?? null, by_hand: l.by ? people.get(`${p.id} ${l.key}`) : null, was: l.by ? l.was ?? null : null, note: l.by ? l.note ?? null : null }))));
-  await insertAll(c, 'payslip_orders', { payslip_id: 'uuid', order_id: 'uuid', amount: 'bigint', fee: 'bigint' }, slips.flatMap(({ id, b }) => b.slip.taken.map((t) => ({ payslip_id: id, order_id: t.id, amount: t.amount, fee: t.fee }))));
+  await insertAll(c, 'payslip_orders', { payslip_id: 'uuid', order_id: 'uuid', amount: 'bigint', fee: 'bigint', asked: 'bigint', protect: 'bigint', behind: 'bigint', guard: 'bigint' }, slips.flatMap(({ id, b }) => b.slip.taken.map(({ id: order_id, ...t }) => ({ payslip_id: id, order_id, ...t }))));
   await c.db.q('update pay_runs set flags = $2 where id = $1', [r.id, JSON.stringify(w.flags)]);
 }
 /** Works a draft out again. Whatever somebody typed is kept. */
@@ -368,58 +368,83 @@ export async function cancelPay(ctx: Ctx, runId: string, why = ''): Promise<void
 
 // Paying people ----------------------------------------------------------------------------------
 
-export interface PayTo { employeeId: string; number: string; name: string; sortCode: string; account: string; amount: number; reference: string; /** Their details have changed since the run was approved. */ moved: boolean }
-/** Who to pay from an approved run, to the details that were approved. */
-export async function wageList(ctx: Ctx, runId: string): Promise<{ run: Run; lines: PayTo[]; without: string[] }> {
+/** SQL: what somebody on a payslip `s` is still to be sent. The bank can send one person's pay back when everybody else had theirs. */
+const LEFT = "s.net - coalesce((select sum(p.amount) from pay_payments p where p.run_id = s.run_id and p.employee_id = s.employee_id and p.cancelled_on is null), 0)";
+export interface PayTo { employeeId: string; number: string; name: string; sortCode: string | null; account: string | null; amount: number; paid: number; reference: string; /** Their details have changed since the run was approved. */ moved: boolean }
+/** Who is still to be paid from an approved run, to the details that were approved. */
+export async function wageList(ctx: Ctx, runId: string): Promise<{ run: Run; lines: PayTo[] }> {
   need(ctx, 'payroll.view');
   const r = await getRun(ctx, runId, false);
   if (!['approved', 'paid'].includes(r.status)) throw new UserError(`${r.number} has to be approved before anybody can be paid.`);
-  const rows = await ctx.db.q<any>('select s.net, s.workings, e.id, e.number, e.first_names, e.last_name, e.sort_code, e.account_number, e.account_name from payslips s join employees e on e.id = s.employee_id where s.org_id = $1 and s.run_id = $2 and s.net > 0 order by lower(e.last_name), lower(e.first_names), e.number', [ctx.org.id, runId]);
-  const has = rows.filter((x) => x.workings.account);
-  return { run: r, without: rows.filter((x) => !x.workings.account).map(fullName), lines: has.map((x) => ({ employeeId: x.id, number: x.number, name: x.workings.accountName || fullName(x), sortCode: x.workings.sortCode, account: x.workings.account, amount: x.net, reference: `${ctx.org.name.replace(/[^A-Za-z0-9 ]/g, '').slice(0, 11).trim().toUpperCase()} PAY`, moved: x.sort_code !== x.workings.sortCode || x.account_number !== x.workings.account })) };
+  const rows = await ctx.db.q<any>(`select s.net, ${LEFT} as amount, s.workings, e.id, e.number, e.first_names, e.last_name, e.sort_code, e.account_number from payslips s join employees e on e.id = s.employee_id where s.org_id = $1 and s.run_id = $2 and s.net <> 0 order by lower(e.last_name), lower(e.first_names), e.number`, [ctx.org.id, runId]);
+  return { run: r, lines: rows.map((x) => ({ employeeId: x.id, number: x.number, name: x.workings.accountName || fullName(x), sortCode: x.workings.sortCode, account: x.workings.account, amount: x.amount, paid: x.net - x.amount, reference: `${ctx.org.name.replace(/[^A-Za-z0-9 ]/g, '').slice(0, 11).trim().toUpperCase()} PAY`, moved: x.sort_code !== x.workings.sortCode || x.account_number !== x.workings.account })) };
 }
-/** Records that people have been paid, which is what the bank statement is matched to. */
-export async function recordPaid(ctx: Ctx, runId: string, o: { date: Day; bankAccountId?: string | null }): Promise<{ net: number; journals: string[] }> {
+/** Records that people have been paid, which is what the bank statement is matched to. It covers everybody who is still to be paid unless some are named. */
+export async function recordPaid(ctx: Ctx, runId: string, o: { date: Day; bankAccountId?: string | null; employeeIds?: string[] }): Promise<{ net: number; journals: { id: string; employeeId: string | null; amount: number }[]; left: number }> {
   need(ctx, 'payroll.run');
   return inTx(ctx, async (c) => {
     const r = await getRun(c, runId), e = await theEmployer(c), a = await payAccounts(c);
     if (r.status !== 'approved') throw new UserError(r.status === 'paid' ? `${r.number} is already recorded as paid.` : `${r.number} must be approved first.`);
     if (!isDay(o.date) || o.date > c.today || o.date < addDays(r.starts_on, -1)) throw new UserError('Enter the day they were paid, today or earlier.');
     const bank = await one<{ id: string; name: string; account_id: string }>(c, 'select id, name, account_id from bank_accounts where org_id = $1 and id = $2', [c.org.id, o.bankAccountId ?? e.bank_account_id], 'Choose the account they were paid from.');
-    const slips = await c.db.q<{ id: string; employee_id: string; number: string; net: number }>('select s.id, s.employee_id, e.number, s.net from payslips s join employees e on e.id = s.employee_id where s.org_id = $1 and s.run_id = $2 and s.net <> 0 order by e.number', [c.org.id, r.id]), what = runName(r, r.schedule);
-    const date = await postingDate(c, o.date), journals: string[] = [];
+    const all = (await c.db.q<{ employee_id: string; number: string; left: number }>(`select s.employee_id, e.number, ${LEFT} as left from payslips s join employees e on e.id = s.employee_id where s.org_id = $1 and s.run_id = $2 order by e.number`, [c.org.id, r.id])).filter((s) => s.left), now = o.employeeIds ? all.filter((s) => o.employeeIds!.includes(s.employee_id)) : all;
+    if (!now.length) throw new UserError('Choose who was paid.');
+    const what = runName(r, r.schedule), date = await postingDate(c, o.date), journals: { id: string; employeeId: string | null; amount: number }[] = [];
     // The ledger is read by more people than payroll is, so a payment to one person is described by their number.
-    for (const p of e.each_person ? slips.map((s) => ({ amount: s.net, employee: s.employee_id as string | null, text: `Pay for ${what}, number ${s.number}` })) : [{ amount: sum(slips, (s) => s.net), employee: null, text: `Pay for ${what}` }]) {
-      if (!p.amount) continue;
-      const id = randomUUID(), j = await post(asSystem(c), { date, description: p.text, source: 'pay_payment', sourceId: id, lines: [{ accountId: a.wages.id, ...(p.amount > 0 ? { debit: p.amount } : { credit: -p.amount }) }, { accountId: bank.account_id, ...(p.amount > 0 ? { credit: p.amount } : { debit: -p.amount }) }] });
-      await c.db.q("insert into pay_payments (id, org_id, kind, run_id, employee_id, date, amount, bank_account_id, journal_id, created_by) values ($1,$2,'wages',$3,$4,$5,$6,$7,$8,$9)", [id, c.org.id, r.id, p.employee, date, p.amount, bank.id, j.id, c.userId]);
-      journals.push(j.id);
+    for (const p of e.each_person ? now.map((s) => ({ who: [s], text: `Pay for ${what}, number ${s.number}` })) : [{ who: now, text: now.length === 1 && all.length > 1 ? `Pay for ${what}, number ${now[0].number}` : `Pay for ${what}` }]) {
+      const amount = sum(p.who, (s) => s.left);
+      if (!amount) continue;
+      const j = await post(asSystem(c), { date, description: p.text, source: 'pay_payment', sourceId: r.id, lines: [{ accountId: a.wages.id, ...(amount > 0 ? { debit: amount } : { credit: -amount }) }, { accountId: bank.account_id, ...(amount > 0 ? { credit: amount } : { debit: -amount }) }] });
+      for (const s of p.who) await c.db.q("insert into pay_payments (org_id, kind, run_id, employee_id, date, amount, bank_account_id, journal_id, created_by) values ($1,'wages',$2,$3,$4,$5,$6,$7,$8)", [c.org.id, r.id, s.employee_id, date, s.left, bank.id, j.id, c.system ? null : c.userId]);
+      journals.push({ id: j.id, employeeId: p.who.length === 1 ? p.who[0].employee_id : null, amount });
     }
-    await c.db.q("update pay_runs set status = 'paid', paid_on = $2, bank_account_id = $3 where id = $1", [r.id, date, bank.id]);
-    await finishTasks(c, 'pay_people', r.id);
-    await audit(c, 'pay_run', r.id, 'paid', `${r.number} recorded as paid from ${bank.name} on ${showDate(date)}: ${money(sum(slips, (s) => s.net))}`);
-    return { net: sum(slips, (s) => s.net), journals };
+    const net = sum(now, (s) => s.left), left = sum(all, (s) => s.left) - net;
+    if (now.length === all.length) { await c.db.q("update pay_runs set status = 'paid', paid_on = $2, bank_account_id = $3 where id = $1", [r.id, date, bank.id]); await finishTasks(c, 'pay_people', r.id); }
+    await audit(c, 'pay_run', r.id, 'paid', `${r.number} recorded as paid from ${bank.name} on ${showDate(date)}: ${money(net)}${now.length < all.length ? ` to ${people(now.length)}, with ${people(all.length - now.length)} still to pay` : ''}`);
+    return { net, journals, left };
   });
 }
+const payAgain = async (c: Ctx, r: Run & { schedule: ScheduleRow }, detail: string): Promise<void> => {
+  const [x] = await c.db.q<{ n: number; left: number }>(`select count(*) as n, coalesce(sum(left_over),0) as left from (select ${LEFT} as left_over from payslips s where s.org_id = $1 and s.run_id = $2) q where left_over <> 0`, [c.org.id, r.id]);
+  await c.db.q("update pay_runs set status = 'approved', paid_on = null where id = $1 and status = 'paid'", [r.id]);
+  await finishTasks(c, 'pay_people', r.id, 'cancelled');
+  await raiseTask(asSystem(c), { kind: 'pay_people', title: `Pay ${people(x.n)} for ${runName(r, r.schedule)}`, detail: `${money(x.left)} is still to be paid. ${detail}`, entity: 'pay_run', entityId: r.id, role: 'management_accountant', due: sooner(r.bank_day, c.today), high: true });
+};
 /** Takes back a record of payment that never happened. The run is still approved, so it can be paid. */
-export async function undoPaid(ctx: Ctx, runId: string, why: string): Promise<void> {
-  need(ctx, 'payroll.approve');
+export async function undoPaid(ctx: Ctx, runId: string, why: string, journalId?: string): Promise<void> {
+  need(ctx, journalId ? 'bank.process' : 'payroll.approve');
   if (!why.trim()) throw new UserError('Say what happened.');
   await inTx(ctx, async (c) => {
-    const r = await getRun(c, runId);
-    if (r.status !== 'paid') throw new UserError(`${r.number} isn't recorded as paid.`);
-    for (const p of await c.db.q<{ id: string; journal_id: string; date: Day }>('select id, journal_id, date from pay_payments where org_id = $1 and run_id = $2 and cancelled_on is null', [c.org.id, r.id])) await undoPayment(c, p, why.trim());
-    await c.db.q("update pay_runs set status = 'approved', paid_on = null where id = $1", [r.id]);
-    const t = await totals(c, r.id);
-    await raiseTask(asSystem(c), { kind: 'pay_people', title: `Pay ${people(t.people)} for ${runName(r, r.schedule)}`, detail: `${money(t.net)} was recorded as paid by mistake: ${why.trim()}`, entity: 'pay_run', entityId: r.id, role: 'management_accountant', due: sooner(r.bank_day, c.today), high: true });
+    const r = await getRun(c, runId), js = await c.db.q<{ id: string; date: Day }>('select journal_id as id, min(date) as date from pay_payments where org_id = $1 and run_id = $2 and cancelled_on is null and amount > 0 and ($3::uuid is null or journal_id = $3) group by 1 order by 1', [c.org.id, r.id, journalId ?? null]);
+    if (!js.length) throw new UserError(`${r.number} isn't recorded as paid.`);
+    if (await maybe(c, 'select 1 from pay_payments where org_id = $1 and run_id = $2 and cancelled_on is null and amount < 0', [c.org.id, r.id])) throw new UserError('The bank has sent some of this back since, so it was paid. Record what came back instead.');
+    for (const j of js) await undoPayment(c, j, why.trim());
+    await payAgain(c, r, `It was recorded as paid by mistake: ${why.trim()}`);
     await audit(c, 'pay_run', r.id, 'unpaid', `${r.number} is no longer recorded as paid: ${why.trim()}`);
   });
 }
-/** Reverses one recorded payment and lets go of its bank line. */
-export async function undoPayment(c: Ctx, p: { id: string; journal_id: string; date: Day }, why: string): Promise<void> {
-  const back = await reverse(asSystem(c), p.journal_id, await postingDate(c, p.date), why);
-  await c.db.q('update bank_transactions set journal_id = null, match_note = null, matched_at = null, by_hand = true where org_id = $1 and journal_id = $2', [c.org.id, p.journal_id]);
-  await c.db.q('update pay_payments set cancelled_on = $2, cancel_journal_id = $3, cancel_reason = $4 where id = $1', [p.id, c.today, back.id, why]);
+/** The bank sent one person's pay back, usually because the account was wrong or closed. They are owed it again. */
+export async function returnPay(ctx: Ctx, runId: string, o: { employeeId: string; date: Day; bankAccountId?: string | null; why: string }): Promise<{ amount: number; journalId: string }> {
+  need(ctx, 'payroll.run');
+  if (!o.why.trim()) throw new UserError('Say why the bank sent it back.');
+  return inTx(ctx, async (c) => {
+    const r = await getRun(c, runId), a = await payAccounts(c), who = await one<EmployeeRow>(c, 'select * from employees where org_id = $1 and id = $2', [c.org.id, o.employeeId]);
+    const [p] = await c.db.q<{ amount: number; bank: string; date: Day }>('select coalesce(sum(amount),0) as amount, (array_agg(bank_account_id order by created_at desc, id))[1] as bank, max(date) as date from pay_payments where org_id = $1 and run_id = $2 and employee_id = $3 and cancelled_on is null', [c.org.id, r.id, who.id]);
+    if (!(p.amount > 0)) throw new UserError(`${fullName(who)} hasn't been recorded as paid from ${r.number}.`);
+    if (!isDay(o.date) || o.date > c.today || o.date < p.date) throw new UserError('Enter the day the money came back.');
+    const bank = await one<{ id: string; account_id: string }>(c, 'select id, account_id from bank_accounts where org_id = $1 and id = $2', [c.org.id, o.bankAccountId ?? p.bank], 'Choose the account it came back to.');
+    const date = await postingDate(c, o.date), j = await post(asSystem(c), { date, description: `Pay for ${runName(r, r.schedule)} sent back by the bank, number ${who.number}`, source: 'pay_payment', sourceId: r.id, lines: [{ accountId: bank.account_id, debit: p.amount }, { accountId: a.wages.id, credit: p.amount }] });
+    await c.db.q("insert into pay_payments (org_id, kind, run_id, employee_id, date, amount, bank_account_id, journal_id, reference, created_by) values ($1,'wages',$2,$3,$4,$5,$6,$7,$8,$9)", [c.org.id, r.id, who.id, date, -p.amount, bank.id, j.id, o.why.trim(), c.userId]);
+    await payAgain(c, r, `The bank sent back what was paid to ${fullName(who)}: ${o.why.trim()}`);
+    await audit(c, 'pay_run', r.id, 'returned', `${r.number}: the bank sent back ${fullName(who)}'s pay. ${o.why.trim()}`);
+    return { amount: p.amount, journalId: j.id };
+  });
+}
+/** Reverses the entry for a recorded payment and lets go of its bank line. */
+export async function undoPayment(c: Ctx, j: { id: string; date: Day }, why: string): Promise<void> {
+  const back = await reverse(asSystem(c), j.id, await postingDate(c, j.date), why);
+  await c.db.q('update bank_transactions set journal_id = null, match_note = null, matched_at = null, by_hand = true where org_id = $1 and journal_id = $2', [c.org.id, j.id]);
+  await c.db.q('update pay_payments set cancelled_on = $2, cancel_journal_id = $3, cancel_reason = $4 where org_id = $5 and journal_id = $1', [j.id, c.today, back.id, why, c.org.id]);
 }
 
 /** The daily round: works out each pay in good time, and warns before the rates run out. */

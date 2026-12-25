@@ -185,18 +185,63 @@ describe('Student loans, pensions and orders', () => {
   });
   it('leaves people what the law says they must be left with', () => {
     const o = (x: Partial<Order>): Order => ({ id: 'a', kind: 'child', received: '2026-05-01', amount: 0, protect: 0, left: null, fee: false, ...x }), none = { student: 0, postgrad: 0 };
+    const took = (r: ReturnType<typeof orders>) => r.taken.map((t) => [t.id, t.amount, t.fee]);
     // The Child Maintenance Service's own examples.
-    expect(orders([o({ amount: 25_000 })], 120_000, none, 'month').taken).toEqual([{ id: 'a', amount: 25_000, fee: 0 }]);
-    expect(orders([o({ amount: 25_000 })], 50_000, none, 'month').taken).toEqual([{ id: 'a', amount: 20_000, fee: 0 }]);
-    expect(orders([o({ amount: 3200, fee: true })], 48_000, none, 'week', 3).taken).toEqual([{ id: 'a', amount: 9600, fee: 100 }]);
+    expect(took(orders([o({ amount: 25_000 })], 120_000, none, 'month'))).toEqual([['a', 25_000, 0]]);
+    expect(orders([o({ amount: 25_000 })], 50_000, none, 'month').taken).toEqual([{ id: 'a', amount: 20_000, fee: 0, asked: 25_000, protect: 0, behind: 5000, guard: 0 }]);
+    expect(took(orders([o({ amount: 3200, fee: true })], 48_000, none, 'week', { covers: 3 }))).toEqual([['a', 9600, 100]]);
     // A court sets the amount to be left. A county court debt comes after everything else, whenever it arrived.
-    const both = [o({ id: 'debt', kind: 'debt', received: '2026-01-01', amount: 20_000, protect: 80_000 }), o({ id: 'fine', kind: 'fine', amount: 15_000, protect: 90_000 })];
-    expect(orders(both, 110_000, none, 'month').taken).toEqual([{ id: 'fine', amount: 15_000, fee: 0 }, { id: 'debt', amount: 15_000, fee: 0 }]);
+    const both = [o({ id: 'debt', kind: 'debt', received: '2026-01-01', amount: 20_000, protect: 80_000 }), o({ id: 'fine', kind: 'court', amount: 15_000, protect: 90_000 })];
+    expect(took(orders(both, 110_000, none, 'month'))).toEqual([['fine', 15_000, 0], ['debt', 15_000, 0]]);
     // Student loans give way to what a court protects, the postgraduate one last. A benefit debt gives way to all of them.
-    expect(orders([o({ id: 'fine', kind: 'fine', amount: 15_000, protect: 90_000 })], 107_550, { student: 2000, postgrad: 1500 }, 'month')).toEqual({ taken: [{ id: 'fine', amount: 15_000, fee: 0 }], student: 1000, postgrad: 1500 });
-    expect(orders([o({ id: 'dea', kind: 'benefit_fixed', amount: 30_000 }), o({ amount: 25_000 })], 100_000, { student: 3000, postgrad: 0 }, 'month').taken).toEqual([{ id: 'a', amount: 25_000, fee: 0 }, { id: 'dea', amount: 12_000, fee: 0 }]);
+    expect(orders([o({ id: 'fine', kind: 'court', amount: 15_000, protect: 90_000 })], 107_550, { student: 2000, postgrad: 1500 }, 'month')).toMatchObject({ taken: [{ id: 'fine', amount: 15_000 }], student: 1000, postgrad: 1500 });
+    expect(took(orders([o({ id: 'dea', kind: 'benefit_fixed', amount: 30_000 }), o({ amount: 25_000 })], 100_000, { student: 3000, postgrad: 0 }, 'month'))).toEqual([['a', 25_000, 0], ['dea', 12_000, 0]]);
     expect(orders([o({ amount: 25_000, left: 4000 })], 120_000, none, 'month').taken[0].amount).toBe(4000);
-    expect(orders([o({ amount: 25_000 })], -500, none, 'month').taken).toEqual([]);
+    expect(took(orders([o({ amount: 25_000 })], -500, none, 'month'))).toEqual([['a', 0, 0]]);
+  });
+  it('carries on what couldn\'t be taken, as the court and the Child Maintenance Service explain it', () => {
+    // GOV.UK's examples for a weekly order of £25 that leaves £150: what is taken, the £1, what is left, and what is carried on.
+    let o: Order = { id: 'a', kind: 'court', received: '2026-05-01', amount: 2500, protect: 15_000, left: null, fee: true };
+    const week = (net: number) => { const [t] = orders([o], net, { student: 0, postgrad: 0 }, 'week').taken; o = { ...o, behind: t.behind, guard: t.guard }; return [t.amount, t.fee, net - t.amount - t.fee, t.behind, t.guard]; };
+    expect(week(19_000)).toEqual([2500, 100, 16_400, 0, 0]);
+    expect(week(17_000)).toEqual([2000, 100, 14_900, 500, 0]);
+    expect(week(19_000)).toEqual([3000, 100, 15_900, 0, 0]);
+    expect(week(14_000)).toEqual([0, 0, 14_000, 2500, 1000]);
+    expect(week(19_000)).toEqual([3000, 100, 15_900, 2000, 0]);
+    // A shortfall in what they had to be left with adds up until it has been made good.
+    o = { ...o, behind: 0, guard: 0 };
+    expect([14_000, 14_500, 15_500, 20_000].map((n) => week(n).slice(3))).toEqual([[2500, 1000], [5000, 1500], [7500, 1000], [6000, 0]]);
+    // A county court debt starts afresh each time, and so does anything taken by percentage.
+    expect(orders([{ ...o, kind: 'debt', behind: 0, guard: 0 }], 17_000, { student: 0, postgrad: 0 }, 'week').taken[0]).toMatchObject({ amount: 2000, behind: 0, guard: 0 });
+  });
+  it('works out orders on two payments in the same month together', () => {
+    // DWP's example: £1,625.73 on the 25th and a bonus of £550 on the 30th.
+    const o = (kind: Order['kind'], x: Partial<Order> = {}): Order => ({ id: 'a', kind, received: '2026-05-01', amount: 0, protect: 0, left: null, fee: true, ...x }), none = { student: 0, postgrad: 0 };
+    const twice = (x: Order, first: number, second: number, day = false) => {
+      const [t] = orders([x], first, none, 'month').taken, had = { net: first, student: 0, postgrad: 0, by: { a: { ...t, day: day ? t.amount : 0 } }, day: { net: day ? first : 0, regular: day } }, [u] = orders([{ ...x, behind: t.behind, guard: t.guard, left: x.left && x.left - t.amount }], second, none, 'month', { had, extra: true }).taken;
+      return [t.amount, u.amount, u.fee];
+    };
+    expect(twice(o('benefit'), 162_573, 55_000)).toEqual([24_386, 8250, 100]);
+    expect(twice(o('benefit_higher'), 162_573, 55_000)).toEqual([48_772, 16_500, 100]);
+    // A set amount is taken once a month, whatever else is paid. More pay lets it catch up.
+    expect(twice(o('child', { amount: 25_000 }), 162_573, 55_000)).toEqual([25_000, 0, 0]);
+    expect(twice(o('child', { amount: 25_000 }), 50_000, 10_000)).toEqual([20_000, 4000, 100]);
+    expect(twice(o('court', { amount: 25_000, protect: 90_000 }), 100_000, 10_000)).toEqual([10_000, 10_000, 100]);
+    // Council tax and fines take a fifth of a payment on a day of its own, and look it up with their pay when it comes on the same day.
+    expect(twice(o('council', { left: 500_000 }), 162_573, 55_000)).toEqual([27_637, 11_000, 100]);
+    expect(twice(o('council', { left: 500_000 }), 162_573, 55_000, true)).toEqual([27_637, 14_489, 100]); // £421.265 for the two, less £276.37
+  });
+  it('takes nothing for a benefit debt from low pay, and no £1 that brings somebody below the minimum wage', () => {
+    const o = (kind: Order['kind'], amount = 0): Order[] => [{ id: 'a', kind, received: '2026-05-01', amount, protect: 0, left: null, fee: true }], none = { student: 0, postgrad: 0 };
+    expect(orders(o('benefit_fixed', 5000), 43_000, none, 'month').taken).toEqual([]);
+    expect(orders(o('benefit_fixed', 5000), 43_100, none, 'month').taken[0]).toMatchObject({ amount: 5000, fee: 100 });
+    expect(orders(o('benefit_fixed', 5000), 10_000, none, 'week').taken).toEqual([]);
+    expect(orders(o('benefit_fixed', 5000), 90_000, none, 'month', { spare: 99 }).taken[0]).toMatchObject({ amount: 5000, fee: 0 });
+  });
+  it('takes a magistrates\' fine by its own table', () => {
+    // The Fines Collection Regulations 2006, tables A and B: the last penny of one band and the first of the next.
+    expect([5500, 5600, 10_000, 13_500, 16_500, 26_000, 37_000, 40_000].map((n) => byTable('fine', n, 'week'))).toEqual([0, 168, 300, 675, 1155, 3120, 6290, 7790]);
+    expect([22_000, 40_000, 54_000, 66_000, 104_000, 148_000, 200_000].map((n) => byTable('fine', n, 'month'))).toEqual([0, 1200, 2700, 4620, 12_480, 25_160, 51_160]);
   });
 });
 

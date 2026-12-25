@@ -9,6 +9,7 @@ import { controlChecks } from '@/server/domain/close';
 import { balanceSheet, trialBalance } from '@/server/domain/ledger';
 import { setBudget } from '@/server/domain/budgets';
 import { vatReturn } from '@/server/domain/tax';
+import { owedOf, wagesOwed } from '@/server/domain/pay-owed';
 import { sum } from '@/lib/money';
 import { type Day, addDays } from '@/lib/dates';
 
@@ -94,6 +95,10 @@ export async function invariants(w: World): Promise<{ ok: boolean; why: string[]
   // What the schedule of amounts paid in advance says it holds has to be what its own journals put there.
   const [d] = await c.db.q("select (select coalesce(sum(case when d.kind = 'cost' then 1 else -1 end * e.amount), 0) from deferral_entries e join deferrals d on d.id = e.deferral_id where e.org_id = $1) as held, (select coalesce(sum(amount), 0) from ledger_lines where org_id = $1 and source = 'prepayment' and control in ('prepayments','deferred')) as posted", [c.org.id]);
   if (Number(d.held) !== Number(d.posted)) why.push(`Paid in advance: the schedule holds ${d.held} and its journals ${d.posted}`);
+  // Everything payroll says it owes has to be on the ledger, and everything on the ledger has to be owed to somebody.
+  for (const k of ['paye', 'pensions', 'pay_other'] as const) { const s = await owedOf(c, k); if (s.ours !== s.detail || s.left !== s.ledger) why.push(`${k}: payslips ${s.detail}, ledger ${s.ours}, listed ${s.left} of ${s.ledger}`); }
+  const net = await wagesOwed(c, c.today);
+  if (net.ours !== net.detail) why.push(`Net pay: payslips ${net.detail}, ledger ${net.ours}`);
   why.push(...(await totalsOff(c.db)), ...(await openItemsOff(c, [0, 1, 7, 20, 45].map((n) => addDays(c.today, -n)))));
   return { ok: !why.length, why };
 }

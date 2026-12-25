@@ -7,17 +7,19 @@ import { raiseNotices } from './contracts';
 import { bankAccounts, autoMatch } from './banking';
 import { overdueReversals } from './ledger';
 import { watchTurnover } from './tax';
+import { preparePay } from './payroll';
+import { remindOwed } from './pay-owed';
 import { deliver, mailReady } from './mail';
 import { daysBetween, showDate, today, weekday } from '@/lib/dates';
 
-export interface Sweep { reminders: number; escalations: number; chased: number; notices: number; matched: number; sent: number }
+export interface Sweep { reminders: number; escalations: number; chased: number; notices: number; matched: number; pay: number; sent: number }
 const REPEAT = 3, ESCALATE_AFTER = 3;
 
 /** The daily round nobody has to do any more. Safe to run as often as you like: each step acts once a day at most. */
 export async function sweep(ctx: Ctx): Promise<Sweep> {
   const sys = asSystem(ctx);
   const out = await inTx(sys, async (c) => {
-    const r = { reminders: 0, escalations: 0, chased: 0, notices: 0, matched: 0 };
+    const r = { reminders: 0, escalations: 0, chased: 0, notices: 0, matched: 0, pay: 0 };
     const late = await c.db.q(
       `select t.*, u.name, u.email from tasks t join users u on u.id = t.assignee_id
        where t.org_id = $1 and t.status = 'open' and t.kind in ('confirm_receipt','approve_requisition','approve_invoice') and (t.due_on < $2 or (t.priority = 'high' and t.created_on < $2)) order by t.due_on, t.created_on, t.title, t.id for update of t`, [c.org.id, c.today]);
@@ -41,7 +43,9 @@ export async function sweep(ctx: Ctx): Promise<Sweep> {
     r.notices = await raiseNotices(c);
     await watchTurnover(c);
     await overdueReversals(c);
+    r.pay = await preparePay(c);
     for (const b of await bankAccounts(c)) r.matched += await autoMatch(c, b.id);
+    await remindOwed(c);
     return r;
   });
   const sent = await deliver(sys);
@@ -52,7 +56,7 @@ export async function sweep(ctx: Ctx): Promise<Sweep> {
 const london = (at: Date, o: Intl.DateTimeFormatOptions): string => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London', ...o }).format(at);
 /** The daily round for every organisation. One that fails is logged and tried again later, and never stops the others. */
 export async function rounds(d: Db, only: 'all' | 'due' = 'all'): Promise<{ done: number; failed: number; totals: Sweep }> {
-  const totals: Sweep = { reminders: 0, escalations: 0, chased: 0, notices: 0, matched: 0, sent: 0 }, now = today();
+  const totals: Sweep = { reminders: 0, escalations: 0, chased: 0, notices: 0, matched: 0, pay: 0, sent: 0 }, now = today();
   let done = 0, failed = 0;
   for (const o of await d.q<Org & { swept_at: string | null }>('select * from organisations order by created_at, id')) {
     // Whoever changes the time first does the work, so two copies of NewBooks can't both do it.

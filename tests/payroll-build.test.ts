@@ -20,8 +20,8 @@ class Payroll {
   pay(on: Day, typed: Typed[] = [], kind: RunIn['kind'] = 'regular', pays?: Day) {
     const b = this.see(on, typed, kind, pays), per = periodOn(this.s, on);
     const past: Past = { year: 2027, pays: pays ?? per.pays, start: per.start, end: per.end, regular: kind === 'regular', code: b.code, letter: b.letter, payee: this.p.payee, gross: b.slip.gross, taxable: b.slip.taxable, niable: b.slip.niable, tax: b.slip.tax.tax, student: b.slip.student, postgrad: b.slip.postgrad, nic: b.slip.ni,
-      pension: { employee: b.slip.pension?.employee ?? 0, employer: b.slip.pension?.employer ?? 0, given: b.given }, lines: b.lines.map((l) => ({ key: l.key, kind: l.kind, amount: l.amount, quantity: l.quantity ?? null, itemId: l.itemId ?? null, absenceId: l.absenceId ?? null, byHand: !!l.by })) };
-    this.p = { ...this.p, past: [...this.p.past, past], orders: this.p.orders.map((o) => ({ ...o, taken: o.taken + (b.slip.taken.find((t) => t.id === o.id)?.amount ?? 0) })) };
+      pension: { employee: b.slip.pension?.employee ?? 0, employer: b.slip.pension?.employer ?? 0, given: b.given }, lines: b.lines.map((l) => ({ key: l.key, kind: l.kind, amount: l.amount, quantity: l.quantity ?? null, itemId: l.itemId ?? null, absenceId: l.absenceId ?? null, byHand: !!l.by })), attachable: b.slip.attachable, orders: b.slip.taken };
+    this.p = { ...this.p, past: [...this.p.past, past], orders: this.p.orders.map((o) => { const t = b.slip.taken.find((x) => x.id === o.id); return t ? { ...o, taken: o.taken + t.amount, behind: t.behind, guard: t.guard } : o; }) };
     if (b.enrolled) this.p = { ...this.p, pension: 'in', pensionFrom: b.enrolled };
     return b;
   }

@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
-import { World, codes, invariants, world } from './world';
+import { World, codes, world } from './world';
+import { Different, addStaff, openTasks, passPay, soundBooks, startPayroll } from './payroll-world';
 import { NewPerson, addItem, addOrder, addPerson, choosePension, dropAbsence, people, person, recordAbsence, saveBefore, saveDetails, saveEmployer, savePayee, savePension, saveSchedule, setLeaving, setPay } from '@/server/domain/employees';
 import { approvePay, cancelPay, clearLine, prepareExtra, prepareRun, recordPaid, sendBack, submitPay, totals, typeHours, typeLine, undoPaid, wageList } from '@/server/domain/payroll';
 import type { Flag } from '@/server/payroll/build';
@@ -7,23 +8,16 @@ import type { Day } from '@/lib/dates';
 
 let w: World, monthly: string;
 const P = 100;
-type Different = { details?: Partial<NewPerson['details']>; pay?: Partial<NewPerson['pay']>; tax?: Partial<NewPerson['tax']>; bank?: NewPerson['bank']; paidFrom?: Day };
-const add = async (first: string, o: Different = {}): Promise<string> => (await addPerson(w.as('accountant'), {
-  details: { firstNames: first, lastName: 'Tester', nino: null, born: '1985-05-05', gender: 'F', address: '1 High Street\nLeeds', postcode: 'LS1 1AA', scheduleId: monthly, startedOn: '2020-01-06', ...o.details },
-  pay: { from: o.details?.startedOn ?? '2020-01-06', basis: 'salary', amount: 36_000 * P, hours: 37.5, departmentId: w.dept('IT'), ...o.pay }, tax: { from: 'code', code: '1257L', ...o.tax }, bank: o.bank === undefined ? { sortCode: '20-00-00', accountNumber: '11112222' } : o.bank, paidFrom: o.paidFrom,
-})).id;
-const setUp = async (startsOn: Day, o: Partial<Parameters<typeof saveEmployer>[1]> = {}): Promise<void> => {
-  await saveEmployer(w.as('accountant'), { payeOffice: '123', payeReference: 'AB456', accountsReference: '123PA00012345', startsOn, small: false, allowance: true, levy: false, quarterly: false, bankAccountId: w.bank, eachPerson: false, ...o });
-  monthly = await saveSchedule(w.as('accountant'), { name: 'Monthly staff', frequency: 'month', anchor: null, payDay: 28, inArrears: false });
-};
+const add = (first: string, o?: Different): Promise<string> => addStaff(w, monthly, first, o);
+const setUp = async (startsOn: Day, o?: Parameters<typeof startPayroll>[2]): Promise<void> => { monthly = await startPayroll(w, startsOn, o); };
 const slip = async (run: string, id: string): Promise<any> => (await w.db.q('select * from payslips where run_id = $1 and employee_id = $2', [run, id]))[0];
 const lines = async (run: string, id: string): Promise<Record<string, number>> => Object.fromEntries((await w.db.q("select l.name, l.amount from payslip_lines l join payslips s on s.id = l.payslip_id where s.run_id = $1 and s.employee_id = $2 order by l.line_no", [run, id])).map((l) => [l.name, l.amount]));
 const said = async (run: string, id: string): Promise<string> => ((await slip(run, id)).flags as Flag[]).map((f) => `${f.level}: ${f.text}`).join('\n');
 const run = async (id: string): Promise<any> => (await w.db.q('select * from pay_runs where id = $1', [id]))[0];
-const pass = async (id: string): Promise<void> => { await submitPay(w.as('accountant'), id); await approvePay(w.as('manager'), id); };
+const pass = (id: string): Promise<void> => passPay(w, id);
 const month = async (d: Day): Promise<string> => { w.at(d); return (await prepareRun(w.as('accountant'), monthly)).id; };
-const tasks = async (kind: string): Promise<{ title: string; entity_id: string; due_on: Day }[]> => w.db.q("select title, entity_id, due_on from tasks where org_id = $1 and kind = $2 and status = 'open' order by title", [w.org.id, kind]);
-const sound = async (): Promise<void> => expect(await invariants(w)).toEqual({ ok: true, why: [] });
+const tasks = (kind: string) => openTasks(w, kind);
+const sound = (): Promise<void> => soundBooks(w);
 
 describe('a month of pay', () => {
   let anna: string, ben: string, cara: string, april: string;
@@ -89,7 +83,8 @@ describe('a month of pay', () => {
     expect(list.lines.map((l) => [l.name, l.sortCode, l.account, l.amount])).toEqual([['Anna Tester', '200000', '11112222', 245_364], ['Ben Tester', '200000', '11112222', 146_004], ['Cara Tester', '200000', '11112222', 173_364]]);
     w.at('2026-04-28');
     const { journals } = await recordPaid(w.as('accountant'), april, { date: '2026-04-28' });
-    expect(await codes(w, journals[0])).toEqual({ '1200': -564_732, '2230': 564_732 });
+    expect(journals.map((j) => [j.employeeId, j.amount])).toEqual([[null, 564_732]]);
+    expect(await codes(w, journals[0].id)).toEqual({ '1200': -564_732, '2230': 564_732 });
     await expect(recordPaid(w.as('accountant'), april, { date: '2026-04-28' })).rejects.toThrow('already recorded as paid');
     await expect(cancelPay(w.as('manager'), april, 'Wrong')).rejects.toThrow('has been paid');
     expect(await tasks('pay_people')).toEqual([]);
@@ -239,7 +234,7 @@ describe('pensions', () => {
     expect((await person(w.as('accountant'), anna)).pension).toBe('assess');
     await pass(r);
     expect(await person(w.as('accountant'), anna)).toMatchObject({ pension: 'in', pensionFrom: '2026-04-01' });
-    expect(await tasks('pension_duty')).toEqual([{ title: 'Tell Anna Tester about their pension', entity_id: anna, due_on: '2026-05-13' }]);
+    expect(await tasks('pension_duty')).toMatchObject([{ title: 'Tell Anna Tester about their pension', entity_id: anna, due_on: '2026-05-13' }]);
     expect(await codes(w, (await run(r)).journal_id)).toMatchObject({ '2220': -17_360, '6020': 7_440 });
   });
   it('gives everything back to somebody who opts out in time', async () => {
@@ -329,7 +324,7 @@ describe('records', () => {
   it('take what a court says, and stop when it is paid', async () => {
     w = await world({ today: '2026-04-20' }); await setUp('2026-04-28', { allowance: false });
     const id = await add('Omar');
-    await addOrder(w.as('accountant'), id, { kind: 'fine', payee: 'Leeds Magistrates\' Court', reference: 'L1', received: '2026-04-10', amount: 40_000, protect: 100_000, owed: 70_000, fee: true });
+    await addOrder(w.as('accountant'), id, { kind: 'court', payee: 'Leeds Magistrates\' Court', reference: 'L1', received: '2026-04-10', amount: 40_000, protect: 100_000, owed: 70_000, fee: true });
     const april = await month('2026-04-20'); await pass(april);
     expect(await slip(april, id)).toMatchObject({ taken: 40_100, net: 245_364 - 40_100 });
     expect(await codes(w, (await run(april)).journal_id)).toMatchObject({ '2231': -40_000, '6000': 300_000 - 100 });

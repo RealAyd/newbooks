@@ -60,14 +60,15 @@ export async function load(c: Ctx, ids: string[], not?: string): Promise<(Person
   if (!ids.length) return [];
   const q = <T>(sql: string) => c.db.q<T & { employee_id: string }>(sql, [c.org.id, ids]);
   const rows = await c.db.q<EmployeeRow & { bank_name: string | null }>('select e.*, u.name as bank_name from employees e left join users u on u.id = e.bank_by where e.org_id = $1 and e.id = any($2::uuid[]) order by lower(e.last_name), lower(e.first_names), e.number', [c.org.id, ids]);
-  const [pay, items, orders, absences, before, slips, lines] = await Promise.all([
+  const [pay, items, orders, absences, before, slips, lines, held] = await Promise.all([
     q<any>('select p.*, u.name as who from employee_pay p left join users u on u.id = p.created_by where p.org_id = $1 and p.employee_id = any($2::uuid[]) order by p.from_date'), q<any>('select * from employee_items where org_id = $1 and employee_id = any($2::uuid[]) order by created_at, name, id'),
-    q<any>(`select o.*, coalesce((select sum(t.amount) from payslip_orders t join payslips s on s.id = t.payslip_id join pay_runs r on r.id = s.run_id where t.order_id = o.id and r.status in ${STANDS}), 0) as taken from employee_orders o where o.org_id = $1 and o.employee_id = any($2::uuid[]) order by o.received_on, o.id`),
+    q<any>(`select o.*, coalesce((select sum(t.amount) from payslip_orders t join payslips s on s.id = t.payslip_id join pay_runs r on r.id = s.run_id where t.order_id = o.id and r.status in ${STANDS}), 0) as taken, coalesce(l.behind, 0) as behind, coalesce(l.guard, 0) as guard from employee_orders o left join lateral (select t.behind, t.guard from payslip_orders t join payslips s on s.id = t.payslip_id join pay_runs r on r.id = s.run_id where t.order_id = o.id and r.status in ${STANDS} order by r.pay_day desc, r.number desc limit 1) l on true where o.org_id = $1 and o.employee_id = any($2::uuid[]) order by o.received_on, o.id`),
     q<any>('select * from absences where org_id = $1 and employee_id = any($2::uuid[]) order by starts_on, created_at, id'), q<any>('select * from employee_before where org_id = $1 and employee_id = any($2::uuid[])'),
     c.db.q<any>(`select s.*, r.tax_year, r.pay_day, r.starts_on, r.ends_on, r.kind from payslips s join pay_runs r on r.id = s.run_id where s.org_id = $1 and s.employee_id = any($2::uuid[]) and r.status in ${STANDS} and r.id is distinct from $3 order by r.pay_day, r.number`, [c.org.id, ids, not ?? null]),
     c.db.q<any>(`select l.payslip_id, l.key, l.kind, l.amount, l.quantity, l.item_id, l.absence_id, l.by_hand is not null as by_hand from payslip_lines l join payslips s on s.id = l.payslip_id join pay_runs r on r.id = s.run_id where l.org_id = $1 and s.employee_id = any($2::uuid[]) and r.status in ${STANDS} and r.id is distinct from $3 order by l.payslip_id, l.line_no`, [c.org.id, ids, not ?? null]),
+    c.db.q<any>(`select o.* from payslip_orders o join payslips s on s.id = o.payslip_id join pay_runs r on r.id = s.run_id where o.org_id = $1 and s.employee_id = any($2::uuid[]) and r.status in ${STANDS} and r.id is distinct from $3 order by o.payslip_id, o.order_id`, [c.org.id, ids, not ?? null]),
   ]);
-  const by = <T extends { employee_id: string }>(xs: T[]) => Map.groupBy(xs, (x) => x.employee_id), P = by(pay), I = by(items), O = by(orders), A = by(absences), S = by(slips), L = Map.groupBy(lines, (l) => l.payslip_id as string);
+  const by = <T extends { employee_id: string }>(xs: T[]) => Map.groupBy(xs, (x) => x.employee_id), P = by(pay), I = by(items), O = by(orders), A = by(absences), S = by(slips), L = Map.groupBy(lines, (l) => l.payslip_id as string), H = Map.groupBy(held, (o) => o.payslip_id as string);
   return rows.map((e) => {
     const b = before.filter((x) => x.employee_id === e.id).sort((x, y) => y.year - x.year)[0];
     return {
@@ -76,13 +77,14 @@ export async function load(c: Ctx, ids: string[], not?: string): Promise<(Person
       earlier: e.earlier_year ? { year: e.earlier_year, pay: e.earlier_pay, tax: e.earlier_tax } : null, pension: e.pension, pensionFrom: e.pension_from, pensionLeft: e.pension_left, refund: e.pension_refund, pensionEmployee: e.pension_employee, pensionEmployer: e.pension_employer,
       pay: (P.get(e.id) ?? []).map((x) => ({ from: x.from_date, basis: x.basis, amount: x.amount, hours: x.hours, works: [...x.works].map(Number), departmentId: x.department_id, fundId: x.fund_id, by: x.who })),
       items: (I.get(e.id) ?? []).map((x) => ({ id: x.id, kind: x.kind, name: x.name, amount: x.amount, from: x.starts_on, to: x.ends_on, stopAt: x.stop_at, accountId: x.account_id })),
-      orders: (O.get(e.id) ?? []).map((x) => ({ id: x.id, kind: x.kind, payee: x.payee, received: x.received_on, amount: x.amount, protect: x.protect, owed: x.owed, fee: x.fee, from: x.starts_on, to: x.ends_on, taken: Number(x.taken) })),
+      orders: (O.get(e.id) ?? []).map((x) => ({ id: x.id, kind: x.kind, payee: x.payee, received: x.received_on, amount: x.amount, protect: x.protect, owed: x.owed, fee: x.fee, from: x.starts_on, to: x.ends_on, taken: x.taken, behind: x.behind, guard: x.guard })),
       absences: (A.get(e.id) ?? []).map((x) => ({ id: x.id, kind: x.kind, start: x.starts_on, end: x.ends_on, entitled: x.entitled, awe: x.awe, fullPay: x.full_pay, weeks: x.weeks, had: x.had, settledTo: x.settled_to, void: x.void })),
       before: b ? { year: b.year, taxable: b.taxable, tax: b.tax, leaving: b.leaving, ni: b.ni } : null,
       past: (S.get(e.id) ?? []).map((s): Past => ({
         year: s.tax_year, pays: s.pay_day, start: s.starts_on, end: s.ends_on, regular: s.kind === 'regular', code: s.tax_code, letter: s.ni_letter, payee: s.workings.account ? `${s.workings.sortCode} ${s.workings.account}` : null, gross: s.gross, taxable: s.taxable, niable: s.niable, tax: s.tax, student: s.student, postgrad: s.postgrad,
         nic: { employee: s.ni_employee, employer: s.ni_employer, atLel: s.at_lel, toPt: s.to_pt, toUel: s.to_uel }, pension: { employee: s.pension_employee, employer: s.pension_employer, given: s.pension_given },
         lines: (L.get(s.id) ?? []).map((l) => ({ key: l.key, kind: l.kind, amount: l.amount, quantity: l.quantity, itemId: l.item_id, absenceId: l.absence_id, byHand: l.by_hand })),
+        attachable: s.workings.attachable, orders: (H.get(s.id) ?? []).map((o) => ({ id: o.order_id, amount: o.amount, fee: o.fee, asked: o.asked, protect: o.protect })),
       })),
     };
   });

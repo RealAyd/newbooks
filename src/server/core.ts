@@ -74,7 +74,7 @@ const STAND_IN: Partial<Record<Role, Role[]>> = {
 const NEEDS: Record<string, Permission> = {
   approve_requisition: 'req.approve', approve_invoice: 'ap.override', price_query: 'ap.override', approve_run: 'pay.approve', verify_bank: 'suppliers.bank',
   approve_journal: 'journal.approve', approve_budget: 'budget.approve', approve_transfer: 'budget.approve', approve_bursary: 'education.approve',
-  check_pay: 'payroll.run', approve_pay: 'payroll.approve', pay_people: 'payroll.run', pay_owed: 'payroll.run', pay_rates: 'payroll.run', pension_duty: 'payroll.run',
+  check_pay: 'payroll.run', approve_pay: 'payroll.approve', pay_people: 'payroll.run', pay_owed: 'payroll.run', pay_rates: 'payroll.run', pension_duty: 'payroll.run', order_left: 'payroll.run',
 };
 type Out = (string | null | undefined)[];
 const rolesHeld = async (ctx: Ctx, not: Out = []): Promise<Set<Role>> => new Set((await ctx.db.q<{ role: Role }>('select distinct role from memberships where org_id = $1 and active and not user_id = any($2::uuid[])', [ctx.org.id, not.filter(Boolean)])).map((m) => m.role));

@@ -2,7 +2,7 @@ import type { Plan, TaxYear } from './years';
 import { FREQUENCIES, Frequency, taxPeriod } from './calendar';
 import { TaxOut, readCode, taxFor } from './paye';
 import { Letter, Limits, Nic, limits, nicOn, partYear } from './ni';
-import { Contribution, Order, Scheme, Taken, loans, orders, pension } from './deductions';
+import { Contribution, Held, Order, Scheme, Taken, loans, orders, pension } from './deductions';
 import type { Day } from '@/lib/dates';
 import { bp, sum } from '@/lib/money';
 
@@ -15,10 +15,12 @@ export const LINES = {
   ssp: { name: 'Statutory sick pay', ...PAY, basic: true }, smp: { name: 'Statutory maternity pay', ...FAMILY }, sap: { name: 'Statutory adoption pay', ...FAMILY }, spp: { name: 'Statutory paternity pay', ...FAMILY }, shpp: { name: 'Statutory shared parental pay', ...FAMILY },
   spbp: { name: 'Statutory parental bereavement pay', ...FAMILY }, sncp: { name: 'Statutory neonatal care pay', ...FAMILY },
   sacrifice: { name: 'Given up from salary', ...PAY }, benefit: { name: 'Taxed benefit', ...PAY, ni: false, cash: false, attach: false },
-  expenses: { name: 'Expenses repaid', tax: false, ni: false, cash: true, basic: false, attach: false }, leaving: { name: 'Compensation for losing their job', tax: false, ni: false, cash: true, basic: false, attach: false },
+  expenses: { name: 'Expenses repaid', tax: false, ni: false, cash: true, basic: false, attach: false }, leaving: { name: 'Compensation for losing their job', tax: false, ni: false, cash: true, basic: false, attach: true }, redundancy: { name: 'Statutory redundancy pay', tax: false, ni: false, cash: true, basic: false, attach: false },
   deduct: { name: 'Deduction', tax: false, ni: false, cash: true, basic: false, attach: false },
 } as const;
 export type LineKind = keyof typeof LINES;
+/** Paid because a job has ended. The part above the first £30,000 is taxed. */
+export const ENDING: readonly LineKind[] = ['leaving', 'redundancy'];
 export const STATUTORY = ['smp', 'sap', 'spp', 'shpp', 'spbp', 'sncp'] as const;
 export interface Line { kind: LineKind; name: string; amount: number; quantity?: number | null; rate?: number | null; itemId?: string | null; accountId?: string | null }
 /** Compensation up to this much, across every payment for the same job, is free of tax. */
@@ -33,7 +35,7 @@ export interface SlipIn {
   plan: Plan | null; postgrad: boolean; scheme: Scheme | null; usual?: number; /** Whether pension contributions come off before court orders are worked out. */ occupational?: boolean;
   /** Contributions to give back to somebody who has opted out, in place of new ones. */ refund?: { employee: number; employer: number } | null;
   /** What has been paid already for the same week or month. National Insurance, loans and pensions are worked out on the two together. */ with?: Already | null;
-  lines: Line[]; orders: Order[]; before: SoFar;
+  lines: Line[]; orders: Order[]; /** What orders and loans have already taken for the same week or month. */ held?: Held | null; /** How far this pay is above the minimum wage, before anything given up for a pension. Empty when it isn't known. */ spare?: number | null; /** A payment outside the usual pay days. */ extra?: boolean; before: SoFar;
 }
 export interface Already { niable: number; nic: Nic; student: number; postgrad: number; pension: { employee: number; employer: number }; all: number; basic: number }
 export interface Slip {
@@ -48,7 +50,7 @@ export function work(i: SlipIn): Slip {
   const scheme = i.scheme, w = i.with, given = sum(i.lines, (l) => (l.kind === 'sacrifice' ? l.amount : 0)), due = scheme && !i.refund ? pension(i.y, scheme, i.frequency, i.covers, { all: total('ni') - given + (w?.all ?? 0), basic: total('basic') + (w?.basic ?? 0) }, i.usual) : null;
   const contribution: Contribution | null = i.refund ? { on: 0, employee: -i.refund.employee, employer: -i.refund.employer } : due && w ? { on: due.on, employee: Math.max(0, due.employee - w.pension.employee), employer: Math.max(0, due.employer - w.pension.employer) } : due;
   const upFront = scheme?.relief === 'sacrifice' ? contribution!.employee : 0, beforeTax = scheme?.relief === 'net' ? contribution!.employee : 0;
-  const leaving = sum(i.lines, (l) => (l.kind === 'leaving' ? l.amount : 0)), over = (n: number) => Math.max(0, n - LEAVING_FREE), taxedLeaving = over(i.before.leaving + leaving) - over(i.before.leaving);
+  const leaving = sum(i.lines, (l) => (ENDING.includes(l.kind) ? l.amount : 0)), over = (n: number) => Math.max(0, n - LEAVING_FREE), taxedLeaving = over(i.before.leaving + leaving) - over(i.before.leaving);
   const benefit = sum(i.lines, (l) => (l.kind === 'benefit' ? l.amount : 0)), taxable = total('tax') + taxedLeaving - upFront - beforeTax, niable = total('ni') - upFront;
 
   const p = taxPeriod(i.pays, i.frequency), one = i.frequency === 'month' ? 1 : FREQUENCIES[i.frequency].weeks;
@@ -65,7 +67,7 @@ export function work(i: SlipIn): Slip {
   }
   const both = i.after ? { student: 0, postgrad: 0 } : loans(i.y, i.plan, i.postgrad, niable + (w?.niable ?? 0), i.frequency, i.covers), loan = { student: Math.max(0, both.student - (w?.student ?? 0)), postgrad: Math.max(0, both.postgrad - (w?.postgrad ?? 0)) };
   const attachable = total('attach') - upFront - tax.tax - ni.employee - (i.occupational && scheme?.relief !== 'sacrifice' ? contribution?.employee ?? 0 : 0);
-  const held = orders(i.orders, attachable, loan, i.frequency, i.covers), deducted = -sum(i.lines, (x) => (x.kind === 'deduct' ? x.amount : 0)), gross = total('cash') + deducted - upFront;
+  const held = orders(i.orders, attachable, loan, i.frequency, { covers: i.covers, had: i.held, spare: (i.spare ?? Infinity) - upFront, extra: i.extra }), deducted = -sum(i.lines, (x) => (x.kind === 'deduct' ? x.amount : 0)), gross = total('cash') + deducted - upFront;
   const net = gross - tax.tax - ni.employee - held.student - held.postgrad - (contribution?.employee ?? 0) + upFront - sum(held.taken, (t) => t.amount + t.fee) - deducted;
   return {
     gross, taxable, niable, basic: total('basic'), tax, letter: i.letter, limits: l, ni, class1a: bp(taxedLeaving, i.y.ni.employer), student: held.student, postgrad: held.postgrad,

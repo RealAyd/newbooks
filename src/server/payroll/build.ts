@@ -2,8 +2,8 @@ import type { TaxYear } from './years';
 import { FREQUENCIES, Frequency, Period, Schedule, nextPeriod, periodOn, taxMonth, taxWeek, taxYear, taxYearEnd, taxYearStart } from './calendar';
 import { NI_BASIS, NiBasis, LETTERS, Letter, ageOn, letterFor } from './ni';
 import { LEAVE, Leave, Micro, isFamily, statutory, workDays } from './leave';
-import { Order, OrderKind, ORDERS, STANDING, Scheme, Standing, standing } from './deductions';
-import { LINES, Line, LineKind, NiToDate, Slip, SlipIn, work } from './slip';
+import { Held, Order, OrderKind, ORDERS, STANDING, Scheme, Standing, Taken, standing } from './deductions';
+import { ENDING, LINES, Line, LineKind, NiToDate, Slip, SlipIn, work } from './slip';
 import { readCode } from './paye';
 import type { Plan } from './years';
 import { Day, addDays, addMonths, showDate, showMonth, showDay } from '@/lib/dates';
@@ -12,14 +12,14 @@ import { lineTotal, money, mulDiv, qtyText, sum } from '@/lib/money';
 /** Turns what is known about somebody into the lines of one payslip, and says what a person should look at. No database here. */
 export interface PayRow { from: Day; basis: 'salary' | 'hourly'; amount: number; /** A week. None for somebody whose hours vary. */ hours: number | null; works: number[]; departmentId: string | null; fundId: string | null; /** Who entered it. */ by?: string | null }
 export interface Item { id: string; kind: 'bonus' | 'commission' | 'other' | 'benefit' | 'expenses' | 'sacrifice' | 'deduct'; name: string; amount: number; from: Day; to: Day | null; /** Ends once this much has gone through in total. */ stopAt: number | null; accountId: string | null }
-export interface OrderRow { id: string; kind: OrderKind; payee: string; received: Day; amount: number; protect: number; owed: number | null; fee: boolean; from: Day; to: Day | null; /** Taken on earlier payslips. */ taken: number }
+export interface OrderRow { id: string; kind: OrderKind; payee: string; received: Day; amount: number; protect: number; owed: number | null; fee: boolean; from: Day; to: Day | null; /** Taken on earlier payslips. */ taken: number; /** Carried from the last one. */ behind: number; guard: number }
 export interface Absence { id: string; kind: Leave; start: Day; end: Day | null; entitled: boolean; awe: Micro | null; fullPay: boolean; weeks: number | null; had: number; settledTo: Day | null; void: boolean }
 export interface PastLine { key: string; kind: LineKind; amount: number; quantity: number | null; itemId: string | null; absenceId: string | null; byHand: boolean }
 /** An earlier payslip that still stands. */
 export interface Past {
   year: number; pays: Day; start: Day; end: Day; regular: boolean; code: string; letter: Letter; /** The account it was paid to. */ payee: string | null;
   gross: number; taxable: number; niable: number; tax: number; student: number; postgrad: number; nic: { employee: number; employer: number; atLel: number; toPt: number; toUel: number };
-  pension: { employee: number; employer: number; given: number }; lines: PastLine[];
+  pension: { employee: number; employer: number; given: number }; lines: PastLine[]; /** Pay that orders could be taken from, and what each one took. */ attachable: number; orders: Omit<Taken, 'behind' | 'guard'>[];
 }
 export interface Before { year: number; taxable: number; tax: number; leaving: number; ni: NiToDate[] }
 export interface Person {
@@ -34,6 +34,9 @@ export interface RunIn { kind: 'regular' | 'extra'; schedule: Schedule; period: 
 /** A line somebody typed: a change to one that NewBooks works out, or one of their own. */
 export interface Typed { key: string; kind: LineKind; name: string; amount: number; quantity: number | null; rate: number | null; accountId: string | null; note: string | null; by: string }
 export interface Made extends Line { key: string; absenceId?: string | null; by?: string | null; was?: number | null; note?: string | null }
+/** Who has to hear when less than an order asks for could be taken. */
+const COURT = (taken: number): string => (taken ? '' : 'Tell the courts\' payment office (CAPS) that nothing could be taken, and why.'), BENEFIT = (taken: number): string => (taken ? '' : 'Tell DWP that nothing was taken, and why.');
+const TELL: Record<OrderKind, (taken: number) => string> = { child: () => 'Send the Child Maintenance Service an updated payment schedule.', court: COURT, debt: COURT, fine: COURT, council: () => '', council_wales: () => '', benefit: BENEFIT, benefit_higher: BENEFIT, benefit_fixed: BENEFIT };
 export type Level = 'stop' | 'look' | 'note';
 export interface Flag { level: Level; text: string }
 export interface Built {
@@ -149,7 +152,7 @@ export function build(p: Person, r: RunIn, e: Employer, typed: Typed[]): Built {
   const brought = p.before?.year === y.year ? p.before : null, appointed = director && p.directorFrom! > taxYearStart(y.year) ? p.directorFrom : null;
   const counted = appointed ? mine.filter((x) => x.pays >= appointed) : mine, ni = new Map<Letter, NiToDate>();
   for (const x of [...(brought && !(appointed && appointed >= p.paidFrom) ? brought.ni : []), ...counted.map((x) => ({ letter: x.letter, earned: x.niable, ...x.nic }))]) { const h = ni.get(x.letter); ni.set(x.letter, h ? { letter: x.letter, earned: h.earned + x.earned, employee: h.employee + x.employee, employer: h.employer + x.employer, atLel: h.atLel + x.atLel, toPt: h.toPt + x.toPt, toUel: h.toUel + x.toUel } : { ...x }); }
-  const same = p.past.filter((x) => earningsPeriod(s.frequency, x.pays) === earningsPeriod(s.frequency, per.pays)), leaving = sum(p.past.flatMap((x) => x.lines), (l) => (l.kind === 'leaving' ? l.amount : 0));
+  const same = p.past.filter((x) => earningsPeriod(s.frequency, x.pays) === earningsPeriod(s.frequency, per.pays)), leaving = sum(p.past.flatMap((x) => x.lines), (l) => (ENDING.includes(l.kind) ? l.amount : 0));
 
   const niable = sum(lines, (l) => (LINES[l.kind].ni ? l.amount : 0)), where = after ? 'none' : standing(y, p.born, per.pays, niable, s.frequency), waited = !e.wait || per.end >= addMonths(p.started, e.wait);
   const again = p.pension === 'out' && !!e.reenrol && e.reenrol <= per.end && (!p.pensionLeft || p.pensionLeft <= addMonths(e.reenrol, -12));
@@ -160,17 +163,24 @@ export function build(p: Person, r: RunIn, e: Employer, typed: Typed[]): Built {
   const inside = p.pension === 'out' && p.refund && p.pensionFrom ? p.past.filter((x) => x.end >= p.pensionFrom!) : [];
   const refund = e.scheme && !belongs ? { employee: sum(inside, (x) => x.pension.employee + x.pension.given), employer: sum(inside, (x) => x.pension.employer - x.pension.given) } : { employee: 0, employer: 0 };
 
-  const orders: Order[] = after ? [] : p.orders.filter((o) => o.from <= per.pays && (!o.to || o.to >= per.pays) && (o.owed === null || o.taken < o.owed)).map((o) => ({ id: o.id, kind: o.kind, received: o.received, amount: o.amount, protect: o.protect, left: o.owed === null ? null : o.owed - o.taken, fee: o.fee }));
+  // An order goes on being taken from whatever is paid after somebody leaves. Two regular pay days are two periods, but an extra payment shares one.
+  const orders: Order[] = p.orders.filter((o) => o.from <= per.pays && (!o.to || o.to >= per.pays) && (o.owed === null || o.taken < o.owed)).map((o) => ({ id: o.id, kind: o.kind, received: o.received, amount: o.amount, protect: o.protect, left: o.owed === null ? null : o.owed - o.taken, fee: o.fee, behind: o.behind, guard: o.guard }));
+  const shared = same.filter((x) => !(x.regular && regular)), by: Held['by'] = {};
+  for (const x of shared) for (const t of x.orders) by[t.id] = { amount: (by[t.id]?.amount ?? 0) + t.amount, fee: (by[t.id]?.fee ?? 0) + t.fee, asked: t.asked, protect: t.protect, day: (by[t.id]?.day ?? 0) + (x.pays === per.pays ? t.amount : 0) };
+  const rows = [...p.pay].sort((a, b) => (a.from < b.from ? -1 : 1)), upto = sooner(per.end, p.left), pay = rows.findLast((x) => x.from <= upto) ?? rows[0] ?? null, times = FREQUENCIES[s.frequency].times, week = pay?.hours ?? null, least = leastWage(y, p, per.start), rate = !pay ? null : pay.basis === 'hourly' ? pay.amount : week ? Math.floor(pay.amount / 52 / week) : null;
+  const worked = !pay ? null : pay.basis === 'hourly' ? sum(lines, (l) => (l.kind === 'hours' ? l.quantity ?? 0 : 0)) : week ? ((52 * week) / times) * Math.min(1, sum(lines, (l) => (l.kind === 'salary' || l.kind === 'away' ? l.amount : 0)) / Math.max(1, pay.amount / times)) : null;
+  const spare = least === null || rate === null || worked === null ? null : Math.max(0, Math.floor((rate - least) * worked) + sum(lines, (l) => (['sacrifice', 'bonus', 'commission'].includes(l.kind) ? l.amount : 0)));
   const input: SlipIn = {
     y, pays: per.pays, frequency: s.frequency, covers: 1, code: read ? code : '0T', week1, letter, director, after, plan: p.plan, postgrad: p.postgrad, scheme: scheme ?? (refund.employee || refund.employer ? e.scheme : null), refund: refund.employee || refund.employer ? refund : null,
-    usual: auto.family > 0 ? auto.normal : undefined, occupational: e.occupational, lines, orders,
+    usual: auto.family > 0 ? auto.normal : undefined, occupational: e.occupational, lines, orders, spare, extra: !regular,
+    held: shared.length ? { net: sum(shared, (x) => x.attachable), student: sum(shared, (x) => x.student), postgrad: sum(shared, (x) => x.postgrad), by, day: { net: sum(shared, (x) => (x.pays === per.pays ? x.attachable : 0)), regular: shared.some((x) => x.regular && x.pays === per.pays) } } : null,
     with: same.length && !after ? { niable: sum(same, (x) => x.niable), nic: { employee: sum(same, (x) => x.nic.employee), employer: sum(same, (x) => x.nic.employer), atLel: sum(same, (x) => x.nic.atLel), toPt: sum(same, (x) => x.nic.toPt), toUel: sum(same, (x) => x.nic.toUel) }, student: sum(same, (x) => x.student), postgrad: sum(same, (x) => x.postgrad), pension: { employee: sum(same, (x) => x.pension.employee + x.pension.given), employer: sum(same, (x) => x.pension.employer - x.pension.given) }, all: sum(same.flatMap((x) => x.lines), (l) => (LINES[l.kind].ni && l.kind !== 'sacrifice' ? l.amount : 0)), basic: sum(same.flatMap((x) => x.lines), (l) => (LINES[l.kind].basic ? l.amount : 0)) } : null,
     before: { taxable: sum(mine, (x) => x.taxable) + (brought?.taxable ?? 0) + (p.earlier?.year === y.year ? p.earlier.pay : 0), tax: sum(mine, (x) => x.tax) + (brought?.tax ?? 0) + (p.earlier?.year === y.year ? p.earlier.tax : 0), ni: [...ni.values()], leaving: leaving + (p.before?.leaving ?? 0) },
   };
   const slip = work(input), given = slip.given;
 
   // What a person should look at before this is approved.
-  const last = p.past.filter((x) => x.regular).at(-1), rows = [...p.pay].sort((a, b) => (a.from < b.from ? -1 : 1)), upto = sooner(per.end, p.left), pay = rows.findLast((x) => x.from <= upto) ?? rows[0] ?? null;
+  const last = p.past.filter((x) => x.regular).at(-1);
   for (const l of lines) if (l.kind === 'hours' && l.key.startsWith('pay:') && !l.by && rows.find((x) => `pay:${x.from}` === l.key)?.hours === null) flag('stop', 'Enter the hours they worked. Enter 0 if there were none.');
   if (slip.net < 0) flag('stop', `Deductions are ${money(-slip.net)} more than their pay.`);
   if (!p.payee) flag('look', 'No bank details, so they can\'t be paid with everybody else.');
@@ -191,11 +201,18 @@ export function build(p: Person, r: RunIn, e: Employer, typed: Typed[]): Built {
   else if (where === 'must' && !e.scheme && p.pension === 'assess') flag('look', `${STANDING.must}, but no pension has been set up here.`);
   else if (where === 'must' && p.pension === 'assess' && !waited) flag('note', `They will be assessed for the pension on ${showDate(addMonths(p.started, e.wait))}.`);
   if (refund.employee || refund.employer) flag('note', `They opted out of the pension, so ${money(refund.employee)} goes back to them.`);
-  for (const o of p.orders) { const t = slip.taken.find((x) => x.id === o.id), asked = orders.find((x) => x.id === o.id); if (asked && ORDERS[o.kind].fixed && (t?.amount ?? 0) < Math.min(o.amount, asked.left ?? Infinity)) flag('look', `Only ${money(t?.amount ?? 0)} of ${money(o.amount)} could be taken for ${o.payee}, because of what they have to be left with. Tell ${o.payee}.`); }
-  const hours = lines.some((l) => l.kind === 'hours') ? sum(lines, (l) => (l.kind === 'hours' || l.kind === 'overtime' ? l.quantity ?? 0 : 0)) : null, least = leastWage(y, p, per.start), cut = sum(lines, (l) => (l.kind === 'sacrifice' ? -l.amount : 0)) + given;
+  for (const o of p.orders) {
+    const on = orders.find((x) => x.id === o.id), t = slip.taken.find((x) => x.id === o.id), had = by[o.id]?.amount ?? 0, due = t ? Math.min(t.asked, on!.left === null ? Infinity : on!.left + had) - had : 0;
+    if (!on) continue;
+    const short = t && ORDERS[o.kind].fixed ? due - t.amount : 0;
+    if (short) flag('look', `${t!.amount ? `Only ${money(t!.amount)} of ${money(due)}` : `None of the ${money(due)}`} could be taken for ${o.payee}, because of what they have to be left with. ${t!.behind ? `${t!.amount ? 'The rest' : 'It'} is carried to their next pay.` : 'It isn\'t carried forward.'} ${TELL[o.kind](t!.amount)}`.trim());
+    else if (!t?.amount && !had && regular && (o.kind === 'fine' || o.kind.startsWith('benefit'))) flag('look', `Nothing could be taken for ${o.payee}, because ${t ? 'other orders and loans come first' : 'their pay is too low'}. ${TELL[o.kind](0)}`);
+    if (t?.amount && on.fee && !t.fee && spare !== null && spare - given < 100) flag('note', `The £1 for your costs wasn't taken with the money for ${o.payee}, because it would bring them below the minimum wage.`);
+  }
+  const hours = lines.some((l) => l.kind === 'hours') ? sum(lines, (l) => (l.kind === 'hours' || l.kind === 'overtime' ? l.quantity ?? 0 : 0)) : null, cut = sum(lines, (l) => (l.kind === 'sacrifice' ? -l.amount : 0)) + given;
   if (least && pay && !after && regular && niable) {
-    const week = pay.hours, share = week ? mulDiv(cut * FREQUENCIES[s.frequency].times, 1, Math.max(1, Math.round(52 * week))) : 0, rate = (pay.basis === 'hourly' ? pay.amount : week ? Math.floor(pay.amount / 52 / week) : Infinity) - share;
-    if (rate < least) flag('look', `They are paid ${money(rate)} an hour${share ? ' after what they give up' : ''}. The least the law allows for them is ${money(least)}.`);
+    const share = week ? mulDiv(cut * times, 1, Math.max(1, Math.round(52 * week))) : 0, now = (rate ?? Infinity) - share;
+    if (now < least) flag('look', `They are paid ${money(now)} an hour${share ? ' after what they give up' : ''}. The least the law allows for them is ${money(least)}.`);
   }
   for (const l of lines) if (l.by && l.was !== undefined && l.was !== null && l.kind !== 'hours' && l.was !== l.amount) flag('look', `${l.name} was changed by ${l.by} from ${money(l.was)} to ${money(l.amount)}${l.note ? `: ${l.note}` : ''}.`);
   if (p.niBasis !== 'standard' && p.niUntil && p.niUntil >= per.start && p.niUntil <= addMonths(per.end, 1)) flag('note', `${NI_BASIS[p.niBasis]} ends on ${showDate(p.niUntil)}.`);

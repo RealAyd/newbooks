@@ -35,15 +35,15 @@ export function standing(y: TaxYear, born: Day, on: Day, earned: number, f: Freq
 
 /** Orders to take money from pay. Priority orders are dealt with first, oldest first. */
 export const ORDERS = {
-  child: { name: 'Child maintenance', first: true, fixed: true }, fine: { name: 'Court order for a fine or maintenance', first: true, fixed: true },
-  council: { name: 'Council tax, England', first: true, fixed: false }, council_wales: { name: 'Council tax, Wales', first: true, fixed: false },
-  benefit: { name: 'Benefit debt, standard rate', first: false, fixed: false }, benefit_higher: { name: 'Benefit debt, higher rate', first: false, fixed: false }, benefit_fixed: { name: 'Benefit debt, fixed amount', first: false, fixed: true },
-  debt: { name: 'County court debt', first: false, fixed: true },
+  child: { name: 'Child maintenance', first: true, fixed: true, tell: 10 }, court: { name: 'Court order with a set amount, for maintenance or a fine', first: true, fixed: true, tell: 10 }, fine: { name: 'Court fine, by percentage', first: true, fixed: false, tell: 10 },
+  council: { name: 'Council tax, England', first: true, fixed: false, tell: 14 }, council_wales: { name: 'Council tax, Wales', first: true, fixed: false, tell: 14 },
+  benefit: { name: 'Benefit debt, standard rate', first: false, fixed: false, tell: 10 }, benefit_higher: { name: 'Benefit debt, higher rate', first: false, fixed: false, tell: 10 }, benefit_fixed: { name: 'Benefit debt, fixed amount', first: false, fixed: true, tell: 10 },
+  debt: { name: 'County court debt', first: false, fixed: true, tell: 10 },
 } as const;
 export type OrderKind = keyof typeof ORDERS;
 type Table = [upTo: number, rate: number][];
-const WEEK = { council: [[7_500, 0], [13_500, 300], [18_500, 500], [22_500, 700], [35_500, 1200], [50_500, 1700]], council_wales: [[10_500, 0], [19_000, 300], [26_000, 500], [32_000, 700], [50_500, 1200], [71_500, 1700]], benefit: [[10_000, 0], [16_000, 300], [22_000, 500], [27_000, 700], [37_500, 1100], [52_000, 1500], [Infinity, 2000]], benefit_higher: [[10_000, 500], [16_000, 600], [22_000, 1000], [27_000, 1400], [37_500, 2200], [52_000, 3000], [Infinity, 4000]] } satisfies Record<string, Table>;
-const MONTH = { council: [[30_000, 0], [55_000, 300], [74_000, 500], [90_000, 700], [142_000, 1200], [202_000, 1700]], council_wales: [[43_000, 0], [78_000, 300], [105_000, 500], [128_000, 700], [201_000, 1200], [286_000, 1700]], benefit: [[43_000, 0], [69_000, 300], [95_000, 500], [116_000, 700], [161_500, 1100], [224_000, 1500], [Infinity, 2000]], benefit_higher: [[43_000, 500], [69_000, 600], [95_000, 1000], [116_000, 1400], [161_500, 2200], [224_000, 3000], [Infinity, 4000]] } satisfies Record<string, Table>;
+const WEEK = { fine: [[5_500, 0], [10_000, 300], [13_500, 500], [16_500, 700], [26_000, 1200], [37_000, 1700]], council: [[7_500, 0], [13_500, 300], [18_500, 500], [22_500, 700], [35_500, 1200], [50_500, 1700]], council_wales: [[10_500, 0], [19_000, 300], [26_000, 500], [32_000, 700], [50_500, 1200], [71_500, 1700]], benefit: [[10_000, 0], [16_000, 300], [22_000, 500], [27_000, 700], [37_500, 1100], [52_000, 1500], [Infinity, 2000]], benefit_higher: [[10_000, 500], [16_000, 600], [22_000, 1000], [27_000, 1400], [37_500, 2200], [52_000, 3000], [Infinity, 4000]] } satisfies Record<string, Table>;
+const MONTH = { fine: [[22_000, 0], [40_000, 300], [54_000, 500], [66_000, 700], [104_000, 1200], [148_000, 1700]], council: [[30_000, 0], [55_000, 300], [74_000, 500], [90_000, 700], [142_000, 1200], [202_000, 1700]], council_wales: [[43_000, 0], [78_000, 300], [105_000, 500], [128_000, 700], [201_000, 1200], [286_000, 1700]], benefit: [[43_000, 0], [69_000, 300], [95_000, 500], [116_000, 700], [161_500, 1100], [224_000, 1500], [Infinity, 2000]], benefit_higher: [[43_000, 500], [69_000, 600], [95_000, 1000], [116_000, 1400], [161_500, 2200], [224_000, 3000], [Infinity, 4000]] } satisfies Record<string, Table>;
 /** To the nearest penny, with exactly half a penny dropped. */
 const near = (n: number, rate: number): number => Math.floor((n * rate + 4_999) / 10_000);
 /** What a percentage order takes from take-home pay. Pay for several weeks is looked up as one and multiplied back. */
@@ -52,25 +52,47 @@ export function byTable(kind: keyof typeof WEEK, net: number, f: Frequency, cove
   return Math.max(0, band ? near(one, band[1]) : near(top[0], top[1]) + near(one - top[0], 5000)) * n;
 }
 
-export interface Order { id: string; kind: OrderKind; received: Day; /** For a fixed order: what to take each time, and what they must be left with. */ amount: number; protect: number; /** What is still owed, when the order says. */ left: number | null; /** The £1 the employer may keep each time. */ fee: boolean }
-export interface Taken { id: string; amount: number; fee: number }
-/** Works out orders and student loans together, because each limits the other. `net` is pay after tax, National Insurance and an occupational pension. */
-export function orders(list: Order[], net: number, loan: { student: number; postgrad: number }, f: Frequency, covers = 1): { taken: Taken[]; student: number; postgrad: number } {
+export interface Order {
+  id: string; kind: OrderKind; received: Day; /** For a fixed order: what to take each time, and what they must be left with. */ amount: number; protect: number; /** What is still owed, when the order says. */ left: number | null; /** The £1 the employer may keep each time. */ fee: boolean;
+  /** Carried from the pay day before: what couldn't be taken then, and how far their pay fell short of what they must be left with. */ behind?: number; guard?: number;
+}
+/** What an order took. `asked` and `protect` are for the whole week or month, and `behind` and `guard` are carried to the next. */
+export interface Taken { id: string; amount: number; fee: number; asked: number; protect: number; behind: number; guard: number }
+/** What was already taken when somebody is paid more than once for the same week or month. `day` is the part of it that was paid on this same day. */
+export interface Held { net: number; student: number; postgrad: number; by: Record<string, Pick<Taken, 'amount' | 'fee' | 'asked' | 'protect'> & { day: number }>; day: { net: number; regular: boolean } }
+/** Only these make up for a week or month when there wasn't enough. The others start afresh each time. */
+const CARRIED: readonly OrderKind[] = ['child', 'court'];
+const TABLES: readonly OrderKind[] = ['fine', 'council', 'council_wales'];
+/**
+ * Works out orders and student loans together, because each limits the other. `net` is pay after tax, National Insurance and an
+ * occupational pension. A second payment in the same week or month is worked out on the two together, less what the first one took.
+ * `spare` is how much their pay is above the minimum wage, which the £1 for the employer can't take them below. `extra` is a payment
+ * outside the usual pay days.
+ */
+export function orders(list: Order[], net: number, loan: { student: number; postgrad: number }, f: Frequency, { covers = 1, had = null, spare = Infinity, extra = false }: { covers?: number; had?: Held | null; spare?: number; extra?: boolean } = {}): { taken: Taken[]; student: number; postgrad: number } {
   const order = [...list].sort((a, b) => +ORDERS[b.kind].first - +ORDERS[a.kind].first || +(a.kind === 'debt') - +(b.kind === 'debt') || (a.received < b.received ? -1 : a.received > b.received ? 1 : a.id < b.id ? -1 : 1));
-  const forty = Math.max(0, net) - Math.ceil((Math.max(0, net) * 60) / 100), taken: Taken[] = [];
-  let rest = Math.max(0, net), out = 0, kept = 0, student = loan.student, postgrad = loan.postgrad;
+  const all = Math.max(0, net + (had?.net ?? 0)), forty = all - Math.ceil((all * 60) / 100), taken: Taken[] = [];
+  let rest = all, out = 0, kept = 0, over = spare, day = Math.max(0, net + (had?.day.net ?? 0)), student = loan.student + (had?.student ?? 0), postgrad = loan.postgrad + (had?.postgrad ?? 0);
   const take = (o: Order) => {
-    const asked = o.kind === 'council' || o.kind === 'council_wales' ? byTable(o.kind, rest, f, covers) : o.kind === 'benefit' || o.kind === 'benefit_higher' ? byTable(o.kind, Math.max(0, net), f, covers) : o.amount * covers;
+    const h = had?.by[o.id], before = h?.amount ?? 0, carries = CARRIED.includes(o.kind), start = rest, most = o.left === null ? Infinity : o.left + before;
+    // A percentage of council tax or a fine is taken one pay day at a time. A payment outside the usual days has a fifth taken instead.
+    const each = TABLES.includes(o.kind) ? before + Math.max(0, (extra && !had?.day.regular ? near(day, 2000) : byTable(o.kind as 'fine', day, f, covers)) - (h?.day ?? 0))
+      : o.kind === 'benefit' || o.kind === 'benefit_higher' ? byTable(o.kind, all, f, covers)
+      // Nothing is due for a benefit debt from pay below the first line of its table, even when the amount is fixed.
+      : o.kind === 'benefit_fixed' && !byTable('benefit', all, f, covers) ? 0 : carries && h ? before : o.amount * covers;
+    const asked = each + (carries ? o.behind ?? 0 : 0), protect = h ? h.protect : o.protect && o.protect * covers + (carries ? o.guard ?? 0 : 0);
     // Child maintenance and benefit debts leave at least 60% of pay after everything taken so far. A court sets its own amount.
-    const room = o.kind === 'child' || o.kind.startsWith('benefit') ? forty - out : o.protect ? rest - o.protect * covers : rest;
-    const amount = Math.max(0, Math.min(asked, room, rest, o.left ?? Infinity));
-    if (o.protect) kept = Math.max(kept, o.protect * covers);
-    if (amount) { const fee = o.fee && rest - amount >= 100 ? 100 : 0; taken.push({ id: o.id, amount, fee }); rest -= amount + fee; out += amount; }
+    const room = o.kind === 'child' || o.kind.startsWith('benefit') ? forty - out : rest - protect, total = Math.max(before, Math.min(asked, room, rest, most)), amount = total - before;
+    kept = Math.max(kept, protect);
+    rest -= total + (h?.fee ?? 0); out += total; day = Math.max(0, day - amount - (h?.day ?? 0));
+    const fee = amount && o.fee && rest >= 100 && over >= 100 ? 100 : 0;
+    rest -= fee; over -= fee;
+    if (asked) taken.push({ id: o.id, amount, fee, asked, protect, behind: carries ? Math.max(0, Math.min(asked, most) - total) : 0, guard: carries ? Math.max(0, protect - start) : 0 });
   };
   for (const o of order.filter((x) => ORDERS[x.kind].first)) take(o);
   // A loan can't take somebody below what a court said they must be left with. The postgraduate one comes first.
   if (kept) { const room = Math.floor(Math.max(0, rest - kept) / 100) * 100; postgrad = Math.min(postgrad, room); student = Math.min(student, room - postgrad); }
   rest -= student + postgrad; out += student + postgrad;
   for (const o of order.filter((x) => !ORDERS[x.kind].first)) take(o);
-  return { taken, student, postgrad };
+  return { taken, student: Math.max(0, student - (had?.student ?? 0)), postgrad: Math.max(0, postgrad - (had?.postgrad ?? 0)) };
 }

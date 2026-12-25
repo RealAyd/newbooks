@@ -1,8 +1,10 @@
-import { Ctx, UserError, asSystem, inTx, need } from '../context';
+import { Ctx, UserError, allowed, asSystem, inTx, need } from '../context';
 import { audit, automated, maybe, one } from '../core';
 import { control, post, postingDate, reverse } from './ledger';
 import { Bill, Contract, chargeOf, contractFor, regular } from './contracts';
 import { recordReceipt, openSales, openPurchases, undoReceipt } from './receivables';
+import { recordPaid, undoPaid } from './payroll';
+import { Expected, OWED_ON, expected, payCash, payOwed, undoOwed } from './pay-owed';
 import { isTaxCode, reclaims, registered, vatOn, TAX, TaxCode } from './tax-codes';
 import { addDays, addMonths, Day, daysBetween, endOfMonth, parseDate, showDate, startOfMonth } from '@/lib/dates';
 import { parseCsv } from '@/lib/csv';
@@ -52,15 +54,15 @@ export async function importStatement(ctx: Ctx, bankId: string, lines: Statement
   });
 }
 
-export interface Tx { id: string; bank_account_id: string; date: Day; description: string; amount: number; journal_id: string | null; suggestion: { kind: 'journal' | 'customer'; id: string; text: string } | null; by_hand: boolean }
+export interface Tx { id: string; bank_account_id: string; date: Day; description: string; amount: number; journal_id: string | null; suggestion: { kind: 'journal' | 'customer' | 'pay'; id: string; text: string } | null; by_hand: boolean }
 const openTx = (ctx: Ctx, bankId: string) => ctx.db.q<Tx>('select * from bank_transactions where org_id = $1 and bank_account_id = $2 and journal_id is null order by date, id', [ctx.org.id, bankId]);
 
 /** An entry that was undone, and the entry that undid it, only belong to a statement if the money really moved. */
 const PAIRED = 'exists (select 1 from journals k where k.org_id = j.org_id and (k.id = j.reversed_by or k.id = j.reversal_of) and not exists (select 1 from bank_transactions t where t.org_id = k.org_id and t.bank_account_id = $5 and t.journal_id = k.id))';
-interface Entry { id: string; number: string; date: Day; description: string; amount: number }
+interface Entry { id: string; number: string; date: Day; description: string; amount: number; source: string; source_id: string | null }
 /** Entries for these amounts that no statement line has reached. */
 const unreached = (ctx: Ctx, bank: BankAccount, from: Day, to: Day, amounts: number[], all = false) => ctx.db.q<Entry>(
-  `select j.id, j.number, j.date, j.description, sum(l.debit - l.credit) as amount from journals j join journal_lines l on l.journal_id = j.id
+  `select j.id, j.number, j.date, j.description, j.source, j.source_id, sum(l.debit - l.credit) as amount from journals j join journal_lines l on l.journal_id = j.id
    where j.org_id = $1 and j.status = 'posted' and j.source <> 'opening' and l.account_id = $2 and j.date between $3 and $4
      and not exists (select 1 from bank_transactions t where t.org_id = j.org_id and t.bank_account_id = $5 and t.journal_id = j.id) and ($6 or not ${PAIRED})
    group by j.id having sum(l.debit - l.credit) = any($7::bigint[]) order by j.date, j.number`, [ctx.org.id, bank.account_id, from, to, bank.id, all, amounts]);
@@ -79,6 +81,8 @@ async function pick(ctx: Ctx, text: string, cs: Entry[], named: boolean): Promis
     const ids = new Set(fits.map((k) => k.id));
     if (ids.size) return ids.size === 1 ? cs.find((x) => ids.has(x.id))! : null;
   }
+  // Two people paid the same from one pay run are interchangeable, so either will do.
+  if (cs[0].source === 'pay_payment' && cs.every((x) => x.source === 'pay_payment' && x.source_id === cs[0].source_id && x.date === cs[0].date)) return cs[0];
   // The right amount is enough when only one entry has it, unless that entry is somebody's and the bank names somebody else.
   return cs.length === 1 && !(known.length && named) ? cs[0] : null;
 }
@@ -93,9 +97,25 @@ export async function autoMatch(ctx: Ctx, bankId: string): Promise<number> {
 async function matchOnce(ctx: Ctx, bankId: string): Promise<number> {
   const sys = asSystem(ctx), b = await getBank(ctx, bankId), lines = (await openTx(ctx, bankId)).filter((t) => !t.by_hand);
   if (!lines.length) return 0;
+  let pay = lines.some((t) => t.amount < 0) ? await expected(ctx) : null;
+  const payer: Ctx = { ...sys, role: 'finance_manager' };
+  // Where the bank shows a line for each person, a pay run has been paid once every one of them is there.
+  for (const g of pay?.each ?? []) {
+    const near = lines.filter((t) => t.amount < 0 && t.date >= g.from && t.date <= g.to), used = new Set<Tx>();
+    const found = g.people.map((p) => { const tx = near.find((t) => t.amount === -p.amount && !used.has(t)); if (tx) used.add(tx); return { p, tx }; });
+    if (found.some((x) => !x.tx)) continue;
+    for (const [date, xs] of Map.groupBy(found, (x) => x.tx!.date)) for (const j of (await recordPaid(payer, g.runId, { date, bankAccountId: bankId, employeeIds: xs.map((x) => x.p.id) })).journals) {
+      const { tx } = xs.find((x) => x.p.id === j.employeeId)!;
+      await link(sys, tx!, j.id, `paid as part of ${g.text}`); await automated(sys, 'bank_match', 'bank_transaction', tx!.id);
+    }
+    return found.length;
+  }
+  // The bank has to say who a deduction went to, because small round amounts turn up for other reasons. Net pay is a single figure to the penny.
+  const says = (x: Expected, tx: Tx) => (x.kind === 'paye' ? /hmrc|hm revenue|\bpaye\b/i.test(tx.description) : x.kind !== 'wages' && ((x.kind === 'pensions' && /pension/i.test(tx.description)) || naming(x.payee)(tx.description) || (!!x.quote && bare(x.quote).length > 4 && bare(tx.description).includes(bare(x.quote)))));
+  const owing = (tx: Tx) => { const near = (pay?.whole ?? []).filter((x) => x.amount === -tx.amount && tx.date >= x.from && tx.date <= x.to), sure = near.filter((x) => says(x, tx)); return sure.length ? { sure, may: [] } : everyone.some((is) => is(tx.description)) ? { sure: [], may: [] } : { sure: near.filter((x) => x.kind === 'wages'), may: near }; };
   // Everything the lines could belong to is read once and kept up to date here, because a statement can have hundreds of lines.
   const waiting = Map.groupBy(await unreached(ctx, b, addDays(lines[0].date, -10), addDays(lines.at(-1)!.date, 10), [...new Set(lines.map((t) => t.amount))]), (e) => e.amount);
-  const rules = await ctx.db.q('select r.*, a.code, a.name from bank_rules r join accounts a on a.id = r.account_id where r.org_id = $1 order by length(r.contains) desc, r.contains, r.id', [ctx.org.id]);
+  const rules = await ctx.db.q('select r.*, a.code, a.name, a.control from bank_rules r join accounts a on a.id = r.account_id where r.org_id = $1 order by length(r.contains) desc, r.contains, r.id', [ctx.org.id]);
   const everyone = (await ctx.db.q<{ name: string }>('select name from suppliers where org_id = $1 union select name from customers where org_id = $1', [ctx.org.id])).map((x) => naming(x.name)), who = await payers(ctx);
   const matched = async (tx: Tx, journalId: string, note: string) => { await link(sys, tx, journalId, note); await automated(sys, 'bank_match', 'bank_transaction', tx.id); n++; };
   let n = 0;
@@ -104,6 +124,13 @@ async function matchOnce(ctx: Ctx, bankId: string): Promise<number> {
     if (hit) { await matched(tx, hit.id, `matched to ${hit.number}, ${hit.description}`); waiting.set(tx.amount, waiting.get(tx.amount)!.filter((e) => e !== hit)); continue; }
     if (cs.length > 1) { await suggest(ctx, tx, { kind: 'journal', id: cs[0].id, text: `${cs.length} entries for this amount. The nearest is ${cs[0].number}, ${cs[0].description}.` }); continue; }
 
+    const { sure, may } = cs.length ? { sure: [], may: [] } : owing(tx);
+    if (sure.length === 1 && may.length < 2) {
+      const [x] = sure, paid = x.kind === 'wages' ? (await recordPaid(payer, x.runId!, { date: tx.date, bankAccountId: bankId })).journals[0].id : (await payOwed(payer, { kind: x.kind, whose: x.whose, amount: x.amount, date: tx.date, bankAccountId: bankId })).journalId;
+      await matched(tx, paid, `paid as ${x.text}`); pay = await expected(ctx); continue;
+    }
+    if (sure.length || may.length) { await suggest(ctx, tx, { kind: 'pay', id: '', text: `This is the amount owed for ${listed((sure.length ? sure : may).map((x) => x.text), 'or')}. If that is what it paid, record it under Payroll and it will be matched.` }); continue; }
+
     const found = tx.amount > 0 ? who.paid(tx) : null;
     if (found?.certain) {
       const r = await recordReceipt({ ...sys, role: 'finance_manager' }, { customerId: found.customerId, date: tx.date, amount: tx.amount, bankAccountId: bankId, reference: tx.description, allocate: 'auto' });
@@ -111,7 +138,9 @@ async function matchOnce(ctx: Ctx, bankId: string): Promise<number> {
     }
     if (found?.owes) { await suggest(ctx, tx, { kind: 'customer', id: found.customerId, text: found.why }); continue; }
     const rule = rules.find((r) => bare(tx.description).includes(bare(r.contains)));
-    if (rule) {
+    // A rule from before payroll was run here would post any amount at all, and the people or months it paid would still look unpaid.
+    if (rule && pay && tx.amount < 0 && tx.date >= pay.since && OWED_ON.includes(rule.control)) await suggest(ctx, tx, { kind: 'pay', id: '', text: `This goes to ${rule.code} ${rule.name}, but nothing payroll is waiting to pay is for this amount.` });
+    else if (rule) {
       const j = await post(sys, { date: await postingDate(ctx, tx.date), description: tx.description, source: 'bank', sourceId: tx.id, lines: [tx.amount > 0 ? { accountId: b.account_id, debit: tx.amount } : { accountId: b.account_id, credit: -tx.amount }, { accountId: rule.account_id, departmentId: rule.department_id, fundId: rule.fund_id, ...(tx.amount > 0 ? { credit: tx.amount } : { debit: -tx.amount }) }] });
       await matched(tx, j.id, `posted to ${rule.code} ${rule.name} by the rule "${rule.contains}"`);
     } else if (cs.length) await suggest(ctx, tx, { kind: 'journal', id: cs[0].id, text: `${cs[0].number}, ${cs[0].description}, is for this amount, but the bank names someone else.` });
@@ -169,6 +198,7 @@ export async function codeLine(ctx: Ctx, txId: string, o: { accountId: string; d
   await inTx(ctx, async (c) => {
     const t = await getTx(c, txId), b = await getBank(c, t.bank_account_id);
     const a = await one(c, 'select * from accounts where org_id = $1 and id = $2', [c.org.id, o.accountId], 'Choose an account.');
+    if (a.control === 'wages' && t.amount < 0 && t.date >= ((await expected(c))?.since ?? '9999')) throw new UserError('Record this on the pay run it paid, under Payroll, so that everybody it went to is shown as paid.');
     if (['ap', 'ar', 'grni'].includes(a.control)) throw new UserError(`Record this through ${a.control === 'ar' ? 'receivables' : 'payables'}, so that the customer and supplier balances stay right.`);
     if (a.id === b.account_id) throw new UserError('Choose a different account from the bank account itself.');
     const code = o.taxCode ?? 'O';
@@ -219,9 +249,11 @@ export async function unmatch(ctx: Ctx, txId: string, reason: string): Promise<v
     const made = t.source === 'receipt' && String(t.match_note).startsWith('received as') ? await maybe<{ id: string }>(c, 'select id from receipts where org_id = $1 and journal_id = $2 and cancelled_on is null', [c.org.id, t.journal_id]) : null;
     if (t.source === 'bank') await reverse(c, t.journal_id, await postingDate(c, t.posted), reason.trim());
     if (made) await undoReceipt(c, made.id, { reason });
+    const pay = t.source === 'pay_payment' && String(t.match_note).startsWith('paid as') ? await maybe<{ id: string; kind: string; run_id: string | null }>(c, 'select id, kind, run_id from pay_payments where org_id = $1 and journal_id = $2 and cancelled_on is null order by id limit 1', [c.org.id, t.journal_id]) : null, able: Ctx = { ...c, role: 'finance_manager' };
+    if (pay?.run_id) await undoPaid(able, pay.run_id, reason, t.journal_id); else if (pay) await undoOwed(able, pay.id, reason);
     // A transfer between two of our accounts has a line on each statement, so both are freed.
     await c.db.q("update bank_transactions set journal_id = null, match_note = null, matched_at = null, by_hand = true where org_id = $1 and (id = $2 or (journal_id = $3 and $4 = 'bank'))", [c.org.id, txId, t.journal_id, t.source]);
-    await audit(c, 'bank_transaction', txId, 'unmatched', `${showDate(t.date)} ${t.description} ${money(t.amount)} is no longer matched to ${t.number}${t.source === 'bank' || made ? ', which was reversed' : ''}. ${reason.trim()}`);
+    await audit(c, 'bank_transaction', txId, 'unmatched', `${showDate(t.date)} ${t.description} ${money(t.amount)} is no longer matched to ${t.number}${t.source === 'bank' || made || pay ? ', which was reversed' : ''}. ${reason.trim()}`);
   });
 }
 export async function forgetRule(ctx: Ctx, id: string): Promise<void> {
@@ -290,7 +322,10 @@ export async function cashForecast(ctx: Ctx, from: Day, weeks = 13): Promise<For
   // So do rates, loans and other direct debits, once the same account has been paid from the bank two months running.
   const lastMonth = addMonths(startOfMonth(from), -1);
   const pay = await ctx.db.q<{ date: Day; code: string; name: string; amount: number }>("select l.date, l.account_code as code, l.account_name as name, sum(l.amount) as amount from ledger_lines l where l.org_id = $1 and l.debit > 0 and l.date between $2 and $3 and (l.account_code in ('2210','2220','2230') or (l.source = 'bank' and l.account_code not in ('2202','2240') and l.control is distinct from 'bank' and exists (select 1 from ledger_lines e where e.org_id = l.org_id and e.account_id = l.account_id and e.source = 'bank' and e.debit > 0 and e.date between $4 and $2::date - 1))) and exists (select 1 from ledger_lines b where b.org_id = $1 and b.date between $2 and $3 and b.journal_id = l.journal_id and b.control = 'bank' and b.credit > 0) group by l.date, l.account_code, l.account_name", [ctx.org.id, lastMonth, endOfMonth(lastMonth), addMonths(lastMonth, -1)]);
-  for (const p of pay) for (let m = 1; m <= 5; m++) { const d = addMonths(p.date, m); if (d > from && d <= end) items.push({ date: d, what: p.name, amount: -p.amount, kind: ['2210', '2220', '2230'].includes(p.code) ? 'Payroll and PAYE' : 'Regular payments' }); }
+  // Where pay is run here, what has been worked out says more than last month's payments do.
+  const worked = await payCash(ctx, from, end), view = allowed(ctx, 'payroll.view');
+  for (const p of worked ?? []) items.push({ ...p, href: view ? p.href : undefined, kind: 'Payroll and PAYE' });
+  for (const p of pay) if (!worked || !['2210', '2220', '2230'].includes(p.code)) for (let m = 1; m <= 5; m++) { const d = addMonths(p.date, m); if (d > from && d <= end) items.push({ date: d, what: p.name, amount: -p.amount, kind: ['2210', '2220', '2230'].includes(p.code) ? 'Payroll and PAYE' : 'Regular payments' }); }
   // Grants and other income that arrive the same way every month, once they have come two months running.
   const come = await ctx.db.q<{ date: Day; code: string; name: string; amount: number }>("select l.date, l.account_code as code, l.account_name as name, sum(l.credit) as amount from ledger_lines l where l.org_id = $1 and l.credit > 0 and l.source = 'bank' and l.account_type = 'income' and l.date between $2 and $3 and exists (select 1 from ledger_lines e where e.org_id = l.org_id and e.account_id = l.account_id and e.source = 'bank' and e.credit > 0 and e.date between $4 and $2::date - 1) group by l.date, l.account_code, l.account_name", [ctx.org.id, lastMonth, endOfMonth(lastMonth), addMonths(lastMonth, -1)]);
   for (const p of come) for (let m = 1; m <= 5; m++) { const d = addMonths(p.date, m); if (d > from && d <= end) items.push({ date: d, what: p.name, amount: p.amount, kind: 'Regular receipts' }); }
@@ -336,7 +371,7 @@ export async function cashForecast(ctx: Ctx, from: Day, weeks = 13): Promise<For
   const low = out.reduce((a, b) => (b.close < a.close ? b : a)), lowPlan = out.reduce((a, b) => (b.planned < a.planned ? b : a));
   return {
     opening, weeks: out, lowest: { amount: low.close, week: low.start }, lowestPlanned: { amount: lowPlan.planned, week: lowPlan.start },
-    assumptions: ['Customers pay as late as they usually do. Disputed invoices are left out.', 'Suppliers are paid on their due dates. Anything already due is paid within a week.', 'Open orders are invoiced on delivery and paid on the supplier\'s terms.', 'Net pay, PAYE, pensions, loan repayments and regular direct debits repeat last month\'s payments.', 'Corporation tax already set aside for finished years is paid on its due date. Tax on this year\'s profit falls after this forecast.', `Contract charges continue at their latest invoiced amount until the contract ends. A renewal is expected at its new amount.${unbilled.length ? ` Nothing is included for ${listed(unbilled.length > 4 ? [...unbilled.slice(0, 3), `${unbilled.length - 3} other contracts`] : unbilled)}, because no bill shows when ${unbilled.length === 1 ? 'it is' : 'they are'} paid.` : ''}`, 'Grants and other income that come every month continue at last month\'s amount.', 'The known line stops there. The second line adds sales and costs still in the budget: both are spread evenly over the rest of their month, sales are paid as slowly as usual, and costs are paid after 30 days.'],
+    assumptions: ['Customers pay as late as they usually do. Disputed invoices are left out.', 'Suppliers are paid on their due dates. Anything already due is paid within a week.', 'Open orders are invoiced on delivery and paid on the supplier\'s terms.', worked ? 'Net pay, PAYE and pensions follow the pay that has been worked out, and later pay days repeat the latest one.' : 'Net pay, PAYE and pensions repeat last month\'s payments.', 'Loan repayments and regular direct debits repeat last month\'s payments.', 'Corporation tax already set aside for finished years is paid on its due date. Tax on this year\'s profit falls after this forecast.', `Contract charges continue at their latest invoiced amount until the contract ends. A renewal is expected at its new amount.${unbilled.length ? ` Nothing is included for ${listed(unbilled.length > 4 ? [...unbilled.slice(0, 3), `${unbilled.length - 3} other contracts`] : unbilled)}, because no bill shows when ${unbilled.length === 1 ? 'it is' : 'they are'} paid.` : ''}`, 'Grants and other income that come every month continue at last month\'s amount.', 'The known line stops there. The second line adds sales and costs still in the budget: both are spread evenly over the rest of their month, sales are paid as slowly as usual, and costs are paid after 30 days.'],
   };
 }
 /**

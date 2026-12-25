@@ -9,6 +9,7 @@ import { usedBy } from './cover';
 import { kindOf, plain } from './coding';
 import { costOf, reclaims } from './tax-codes';
 import { openPurchases, openSales } from './receivables';
+import { payChecks } from './pay-owed';
 import { addDays, addMonths, Day, showDate } from '@/lib/dates';
 import { lineTotal, money, sum } from '@/lib/money';
 import { listed } from '@/lib/words';
@@ -85,9 +86,13 @@ export async function closeChecks(ctx: Ctx, p: Period): Promise<Check[]> {
   const jn = await ctx.db.q<{ number: string }>("select number from journals where org_id = $1 and period_id = $2 and status in ('draft','pending') order by number", [ctx.org.id, p.id]);
   out.push({ key: 'journals', title: 'Journals approved', state: jn.length ? 'todo' : 'done', detail: jn.length ? `${jn.map((j) => j.number).join(', ')} ${jn.length === 1 ? 'is' : 'are'} waiting for approval.` : 'No journals are waiting.', href: '/ledger/journals' });
   // Nobody notices a journal that isn't there, so the ones that come every month are looked for.
-  const usual = await everyMonth(ctx, p), missing = usual.filter((r) => !r.here);
+  const pay = await payChecks(ctx, p), all = await everyMonth(ctx, p);
+  // Once pay is run here, nobody will enter the payroll journal that used to come every month.
+  const old = pay.length ? new Set((await ctx.db.q<{ id: string }>("select distinct l.journal_id as id from journal_lines l join accounts a on a.id = l.account_id where l.org_id = $1 and l.journal_id = any($2::uuid[]) and a.control = 'wages'", [ctx.org.id, all.map((r) => r.last.id)])).map((x) => x.id)) : new Set<string>();
+  const usual = all.filter((r) => r.here || !old.has(r.last.id)), missing = usual.filter((r) => !r.here);
   for (const r of missing) out.push({ key: `usual:${r.last.id}`, title: `${r.what}: no journal yet`, state: 'note', detail: `One was entered in each of the last three months, most recently ${r.last.number}.`, ...(allowed(ctx, 'journal.draft') ? { href: `/ledger/journals/new?from=${r.last.id}&month=${p.start_date}`, go: 'Enter it' } : { href: `/ledger/journals/${r.last.id}` }) });
   if (usual.length && !missing.length) out.push({ key: 'usual', title: 'Regular journals entered', state: 'done', detail: `${usual.length === 1 ? 'This comes every month and is in' : 'These come every month and are in'}: ${listed(usual.map((r) => r.what))}.`, href: '/ledger/journals' });
+  out.push(...pay);
   for (const b of await bankAccounts(ctx)) {
     const r = await reconcile(ctx, b.id, at);
     const lines = r.notInLedger.length;

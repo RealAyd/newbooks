@@ -49,7 +49,7 @@ async function enter(w: World, date: Day, description: string, amount = 100_000,
   const j = await submitJournal(w.as(who), { date, description, lines: lines ?? [L(w, '6000', amount), L(w, '1200', 0, amount)], ...more });
   return { ...j, end: approve ? await decideJournal(w.as('manager'), j.id, true) : null };
 }
-const can = async (w: World) => ({ accounts: (await accounts(w.as('accountant'), 'and active')).filter((a) => !a.control || a.control === 'bank'), departments: await departments(w.as('accountant')), funds: [] as { id: string }[] });
+const can = async (w: World) => ({ accounts: (await accounts(w.as('accountant'), 'and active')).filter((a) => !['ap', 'ar', 'grni'].includes(a.control ?? '')), departments: await departments(w.as('accountant')), funds: [] as { id: string }[] });
 const start = async (w: World, id: string, how: Parameters<typeof again>[3] = {}, who = 'accountant') => again(w.as(who), id, await can(w), how);
 const tasks = (w: World, id: string) => w.db.q('select kind, status, title, detail, assignee_id from tasks where entity_id = $1 order by kind', [id]);
 const status = async (w: World, id: string) => (await w.db.q('select status from journals where id = $1', [id]))[0].status;

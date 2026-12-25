@@ -85,7 +85,7 @@ create table employee_items (
 
 create table employee_orders (
   id uuid primary key default gen_random_uuid(), org_id uuid not null, employee_id uuid not null,
-  kind text not null check (kind in ('child','fine','council','council_wales','benefit','benefit_higher','benefit_fixed','debt')), payee text not null, reference text,
+  kind text not null check (kind in ('child','court','fine','council','council_wales','benefit','benefit_higher','benefit_fixed','debt')), payee text not null, reference text,
   received_on date not null, amount bigint not null default 0 check (amount >= 0), protect bigint not null default 0 check (protect >= 0), owed bigint check (owed > 0), fee boolean not null default false,
   starts_on date not null, ends_on date, created_by uuid references users(id), created_at timestamptz not null default nb_now(),
   unique (org_id, id), foreign key (org_id, employee_id) references employees(org_id, id), check (ends_on >= starts_on)
@@ -156,22 +156,27 @@ create index payslip_lines_absence on payslip_lines (absence_id) where absence_i
 create index payslip_lines_item on payslip_lines (item_id) where item_id is not null;
 
 create table payslip_orders (
-  org_id uuid not null, payslip_id uuid not null, order_id uuid not null, amount bigint not null check (amount > 0), fee bigint not null default 0,
+  org_id uuid not null, payslip_id uuid not null, order_id uuid not null, amount bigint not null check (amount >= 0), fee bigint not null default 0,
+  asked bigint not null, protect bigint not null default 0,   -- what was due for the whole week or month, and what they had to be left with
+  behind bigint not null default 0, guard bigint not null default 0,              -- carried to the next pay day when there wasn't enough
   primary key (payslip_id, order_id), foreign key (org_id, payslip_id) references payslips(org_id, id), foreign key (org_id, order_id) references employee_orders(org_id, id)
 );
 
--- Pay sent to people, and what was taken from it sent on to HMRC, the pension provider and whoever an order says.
+-- Pay sent to people, one row each even when the bank shows one total, and what was taken from it sent on to HMRC, the pension provider and others.
 create table pay_payments (
   id uuid primary key default gen_random_uuid(), org_id uuid not null references organisations(id),
-  kind text not null check (kind in ('wages','paye','pensions','pay_other')), run_id uuid, employee_id uuid, order_id uuid, year int, month int,
-  date date not null, amount bigint not null check (amount <> 0), bank_account_id uuid not null, journal_id uuid not null unique, cancelled_on date, cancel_journal_id uuid, cancel_reason text,
+  kind text not null check (kind in ('wages','paye','pensions','pay_other')), run_id uuid, employee_id uuid,
+  whose text not null default '',                             -- for other deductions: the order, or the name of the deduction, it settles
+  date date not null, amount bigint not null check (amount <> 0),       -- less than nothing when the bank sent it back
+  reference text, bank_account_id uuid not null, journal_id uuid not null, cancelled_on date, cancel_journal_id uuid, cancel_reason text,
   created_by uuid references users(id), created_at timestamptz not null default nb_now(),
   unique (org_id, id),
-  foreign key (org_id, run_id) references pay_runs(org_id, id), foreign key (org_id, employee_id) references employees(org_id, id), foreign key (org_id, order_id) references employee_orders(org_id, id),
+  foreign key (org_id, run_id) references pay_runs(org_id, id), foreign key (org_id, employee_id) references employees(org_id, id),
   foreign key (org_id, bank_account_id) references bank_accounts(org_id, id), foreign key (org_id, journal_id) references journals(org_id, id), foreign key (org_id, cancel_journal_id) references journals(org_id, id),
-  check ((kind = 'wages') = (run_id is not null)), check (kind = 'wages' or (year is not null and month between 1 and 12)), check ((kind = 'pay_other') = (order_id is not null))
+  check ((kind = 'wages') = (run_id is not null and employee_id is not null)), check ((kind = 'pay_other') = (whose <> ''))
 );
 create index pay_payments_run on pay_payments (run_id) where run_id is not null;
+create index pay_payments_journal on pay_payments (journal_id);
 
 -- Once a run is approved its payslips are what people were told and HMRC will be told, so nothing in them can change.
 create function nb_pay_run_guard() returns trigger language plpgsql as $$
