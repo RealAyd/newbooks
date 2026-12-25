@@ -6,6 +6,7 @@ These are the tax and funding rules NewBooks works from, where each one comes fr
 
 - [VAT](#vat)
 - [Corporation tax estimate](#corporation-tax-estimate)
+- [Payroll](#payroll)
 - [Academies and colleges in England](#academies-and-colleges-in-england)
 - [Not handled](#not-handled)
 - [Changing a rule](#changing-a-rule)
@@ -47,6 +48,68 @@ For companies only. It starts from the profit in the ledger, plus the budget for
 
 **Not settled:** whether spending on leasehold improvements qualifies for the annual investment allowance. Some of it may, so NewBooks leaves it out and says so on the estimate.
 
+## Payroll
+
+NewBooks holds HMRC's figures for whole tax years. It has the one from 6 April 2026 to 5 April 2027, and won't work out pay for a day after that until the next year's have been added.
+
+### Tax and National Insurance
+
+| Rule | What NewBooks does | Source |
+| --- | --- | --- |
+| Income Tax depends on the tax code and on pay so far in the year, or on this week or month alone. | Follows HMRC's own method for software step by step, with its rounding, for UK, Scottish and Welsh codes. The tests compare it with HMRC's published tables and worked examples. | [Tax table routines](https://www.gov.uk/government/publications/payroll-technical-specifications-income-tax), [Tables A](https://www.gov.uk/government/publications/tables-a-pay-adjustment-tables), [rates and thresholds](https://www.gov.uk/guidance/rates-and-thresholds-for-employers-2026-to-2027) |
+| No more than half of what somebody is paid can go in tax. | The same. | [Employer further guide, CWG2](https://www.gov.uk/government/publications/cwg2-further-guide-to-paye-and-national-insurance-contributions) |
+| National Insurance is worked out on each pay period by itself, by category letter. | Chooses the letter from why they aren't on the usual rate and their age, and changes it when they reach 21, 25 or State Pension age. Half a penny or less is dropped. | [National Insurance specification](https://www.gov.uk/government/publications/payroll-technical-specifications-national-insurance), [State Pension age](https://www.gov.uk/government/publications/state-pension-age-timetable/state-pension-age-timetable) |
+| A director's National Insurance is worked out on the year so far. It can be worked out like other people's until the last payment of the year, if they agree. | Both ways. For a director appointed with one week of the year left, HMRC's leaflet CA44 and its software specification differ by £1 on one threshold. NewBooks follows the specification. | [CA44](https://www.gov.uk/government/publications/ca44-national-insurance-for-company-directors) |
+| Pay that falls due on a day the banks are closed counts as paid on the usual day. | Sends the money on the last working day before, and works out the tax for the usual day. One-off bank holidays aren't known. | [CWG2](https://www.gov.uk/government/publications/cwg2-further-guide-to-paye-and-national-insurance-contributions) |
+| Employment Allowance takes up to £10,500 a year off the employer's National Insurance. Some employers can't have it. | Uses it as the year goes on, once you say that you qualify. | [Employment Allowance](https://www.gov.uk/claim-employment-allowance) |
+| The Apprenticeship Levy is 0.5% of pay above £15,000 a month. | The same, once you say that you pay it. | [Rates and thresholds](https://www.gov.uk/guidance/rates-and-thresholds-for-employers-2026-to-2027) |
+| PAYE has to reach HMRC by the 22nd after each tax month, or each quarter if HMRC agrees. | Says how much, when and which reference to use. | [Paying HMRC](https://www.gov.uk/running-payroll/paying-hmrc), [pay employers' PAYE](https://www.gov.uk/pay-paye-tax) |
+| There is a minimum wage for each age. | Points out anybody whose pay for the hours they work comes to less. It can't know about unpaid time. | [Rates and thresholds](https://www.gov.uk/guidance/rates-and-thresholds-for-employers-2026-to-2027) |
+
+### Starting, leaving and the year end
+
+| Rule | What NewBooks does | Source |
+| --- | --- | --- |
+| Somebody new is taxed from their P45, or from the statement they choose on HMRC's starter checklist. | Asks for one or the other, and sets the code HMRC says to use. | [New employees](https://www.gov.uk/new-employee/employee-information), [starter checklist](https://www.gov.uk/guidance/starter-checklist-for-paye) |
+| Everybody who leaves is given a P45, once. Pay after that is taxed on code 0T. | Makes the P45 in HMRC's layout, on three pages, and won't make a second one. HMRC's logo has to be on it. You ask HMRC for the picture, and name the file in `NEWBOOKS_HMRC_LOGO`. | [Leaving](https://www.gov.uk/employee-leaving), [P45 specification](https://www.gov.uk/government/publications/paye-draft-forms-p45), [CWG2](https://www.gov.uk/government/publications/cwg2-further-guide-to-paye-and-national-insurance-contributions) |
+| Somebody who died has no P45, and no National Insurance is due on what is paid afterwards. | The same, once you say what happened. | [CWG2](https://www.gov.uk/government/publications/cwg2-further-guide-to-paye-and-national-insurance-contributions) |
+| Everybody working for you on 5 April is given a P60 by 31 May. A corrected one is marked "Replacement". | Makes them from 6 April, sends them to people it can reach and lists the rest to print. | [Payslips and P60s](https://www.gov.uk/payroll-annual-reporting), [P60 specification](https://www.gov.uk/government/publications/paye-draft-forms-specifications-for-substitute-forms-p60) |
+| A payslip shows pay before and after deductions, each deduction, and the hours when pay depends on them. It is given on or before pay day. | The same. Each figure also shows how it was worked out. | [Payslips](https://www.gov.uk/payslips) |
+
+The words on the P45 and P60 are Crown copyright.
+
+### Student loans and pensions
+
+| Rule | What NewBooks does | Source |
+| --- | --- | --- |
+| Student loans take 9% of pay above a threshold for each plan, and postgraduate loans 6%. | Takes whole pounds, and nothing after you record HMRC's notice to stop. | [Collection of student loans](https://www.gov.uk/government/publications/payroll-technical-specifications-student-loans) |
+| Anybody from 22 to State Pension age who earns more than £10,000 a year has to be put into a workplace pension. Others can ask to join. | Checks everybody each time they are paid, and enrols them. The least is 8% of pay between £6,240 and £50,270, of which 3% is yours. If your scheme goes by other pay, its percentages aren't checked. | [Workplace pensions](https://www.gov.uk/workplace-pensions-employers), [earnings thresholds](https://www.thepensionsregulator.gov.uk/employers/new-employers/im-an-employer-who-has-to-provide-a-pension/declare-your-compliance/ongoing-duties-for-employers/earnings-thresholds) |
+| They have to be told in writing within six weeks. An email with the letter attached counts. A link doesn't. | Writes the letter with what the regulations ask for, and emails it or gives it to you to post. | [SI 2010/772, schedule 2](https://www.legislation.gov.uk/uksi/2010/772/schedule/2), [detailed guidance 10](https://www.thepensionsregulator.gov.uk/en/document-library/automatic-enrolment-detailed-guidance/10-information-to-workers-the-workplace-pension-duties) |
+| Somebody who opts out within a month gets their contributions back. Those who left are enrolled again every three years. | The same. You make the declaration to the Pensions Regulator, and NewBooks reminds you. | [Workplace pensions](https://www.gov.uk/workplace-pensions-employers) |
+
+### Time away
+
+| Rule | What NewBooks does | Source |
+| --- | --- | --- |
+| Sick pay is £123.25 a week, or 80% of average earnings if that is less, for up to 28 weeks. Spells no more than eight weeks apart are linked. | The same. Average earnings are never rounded, so an answer can differ by a penny from an example that rounds a day's pay first. | [Sick pay](https://www.gov.uk/employers-sick-pay), [working it out by hand](https://www.gov.uk/guidance/statutory-sick-pay-manually-calculate-your-employees-payments) |
+| Somebody already off sick and paid by the old rules on 6 April 2026 can keep the flat rate until they are back. | The same. | [Sickness that began before 6 April 2026](https://www.gov.uk/guidance/sickness-absences-that-start-before-and-end-on-or-after-6-april-2026) |
+| Somebody who can't have sick pay is given form SSP1 within seven days. | Says when it is due and why, in the form's own words. You fill it in. | [Sick pay](https://www.gov.uk/employers-sick-pay) |
+| Maternity and adoption pay last 39 weeks: 90% of average earnings for six weeks, then £194.32 or 90% if that is less. Paternity, shared parental, bereavement and neonatal care pay have limits of their own. | The same, for whole weeks. A week in which they work is lost. | [Maternity](https://www.gov.uk/employers-maternity-pay-leave), [adoption](https://www.gov.uk/employers-adoption-pay-leave), [paternity](https://www.gov.uk/employers-paternity-pay-leave), [shared parental](https://www.gov.uk/shared-parental-leave-and-pay-employer-guide), [bereavement](https://www.gov.uk/employers-parental-bereavement-pay-leave), [neonatal care](https://www.gov.uk/employers-neonatal-care-pay-leave), [HMRC's manual](https://www.gov.uk/hmrc-internal-manuals/statutory-payments-manual) |
+| Employers reclaim 92% of family pay, or 109% if their National Insurance was £45,000 or less last year. | The same. Sick pay can't be reclaimed. | [Statutory payments](https://www.gov.uk/recover-statutory-payments) |
+
+### Orders to take money from pay
+
+These are for England and Wales. Scotland and Northern Ireland have their own.
+
+| Rule | What NewBooks does | Source |
+| --- | --- | --- |
+| Child maintenance is a fixed amount that leaves at least 60% of take-home pay. | The same, and what couldn't be taken is carried forward. | [Child maintenance](https://www.gov.uk/child-maintenance-for-employers) |
+| Benefit debts go by a table, or by a fixed amount, and leave at least 60%. | The same. | [Direct earnings attachments](https://www.gov.uk/government/publications/direct-earnings-attachment-an-employers-guide) |
+| Council tax and unpaid fines go by tables of percentages. A payment outside the usual pay days has 20% taken. | The same. The rules don't say how to round, so NewBooks rounds to the nearest penny as it does for benefit debts. | [SI 1992/613](https://www.legislation.gov.uk/uksi/1992/613/regulation/38), [SI 2006/501](https://www.legislation.gov.uk/uksi/2006/501/part/3) |
+| A court sets how much to take and what somebody has to be left with. | The same. Shortfalls carry forward for maintenance and fines, but not for other debts. | [Attachment of Earnings Act 1971](https://www.legislation.gov.uk/ukpga/1971/32/schedule/3) |
+| Some orders come before others, and the oldest first. | The same. | [Deductions from pay](https://www.gov.uk/debt-deductions-from-employee-pay) |
+| Child maintenance and benefit debts have to arrive by the 19th of the next month. | Reminds you. No law gives a day for council tax and court orders, so the 19th there is only a reminder. | [Child maintenance](https://www.gov.uk/child-maintenance-for-employers), [benefit debts](https://www.gov.uk/make-benefit-debt-deductions) |
+
 ## Academies and colleges in England
 
 | Rule | What NewBooks does | Source |
@@ -77,9 +140,17 @@ NewBooks doesn't work these out. Where it can tell that one might apply, it says
 - Research and development, group relief, capital gains, and the limits on using losses.
 - Periods that aren't 12 months long.
 
+**Payroll**
+
+- Telling HMRC. A [Full Payment Submission](https://www.gov.uk/running-payroll/reporting-to-hmrc) has to reach HMRC on or before every pay day, and NewBooks doesn't send it yet. Until it does, you need other software for that.
+- Tax on benefits such as cars and medical cover, unless you enter a value to be taxed through pay. Forms P11D and P11D(b), and the employer's National Insurance on benefits, aren't worked out. From 6 April 2027 most benefits [have to be taxed through pay](https://www.gov.uk/guidance/payrolling-tax-employees-benefits-and-expenses-through-your-payroll).
+- Teachers' Pensions and the Local Government Pension Scheme, whose contributions go by bands of salary.
+- Orders made in Scotland or Northern Ireland, and Northern Ireland's own parental bereavement pay.
+- Holiday that has built up. Enter what somebody is owed when they leave.
+- People who work abroad, share schemes, and several jobs with one employer that have to be added together.
+
 **Everything else**
 
-- Payroll, PAYE and pensions. Payroll journals can be posted, but nothing is worked out.
 - The Construction Industry Scheme.
 - Statutory accounts in the format Companies House takes. The balance sheet and the profit and loss account are for managers.
 - The Academies Accounts Return and other returns to the Department for Education.
@@ -95,6 +166,9 @@ Each figure is kept in one place, and the tests that use it are named beside it.
 | Corporation tax rates and limits | `CT_RATES` in the same file. Add a row with the date the new rates start, and leave the earlier rows for the years they cover. | `tests/close-tax.test.ts` |
 | The last day those rates were checked for | `CT_CHECKED_TO` in the same file. The estimate warns about any year that runs past it. | |
 | Writing-down allowance | `wdaRate` in the same file | `tests/close-tax.test.ts` |
+| Payroll figures for a tax year | `YEARS` in [`src/server/payroll/years.ts`](../src/server/payroll/years.ts). Copy the last year, change what HMRC has changed, and give the new minimum wage the date it starts. Check the P45 and P60 against HMRC's new editions. | `tests/payroll-rules.test.ts` |
+| Tables for council tax, fines and benefit debts | `WEEK`, `MONTH` and the tables beside them in [`src/server/payroll/deductions.ts`](../src/server/payroll/deductions.ts) | `tests/payroll-rules.test.ts` |
+| What the pension letters say | [`src/server/payroll/letters.ts`](../src/server/payroll/letters.ts) | `tests/pay-papers.test.ts` |
 | The bursary limit | `VULNERABLE_CAP` in [`src/server/domain/education.ts`](../src/server/domain/education.ts) | `tests/access.test.ts` |
 
 VAT rates apply to every date, so a change of rate needs more than a new number: invoices dated before the change must keep the old one.

@@ -56,6 +56,7 @@ Open <http://localhost:3000>. The first start takes about half a minute, because
 | Aisha Rahman, staff | The two missing monitors. Confirm them, and the invoice releases itself. |
 | Leah Marsh, staff | A large request that needs one more quote before it goes for approval |
 | Marcus Lee, budget holder | What is left to spend, and who has asked for what |
+| Tom Ashworth, management accountant | December's pay, worked out and waiting for one person's hours |
 | Helen Calder, chief executive | How the month went, and why |
 | Sam Whitlock, auditor | Any transaction, with its evidence |
 | Jo Lindqvist, supplier | Why an invoice hasn't been paid yet |
@@ -76,6 +77,7 @@ To see it with records of your own, choose **Set up a new organisation** on the 
 | Purchasing | Requisitions, suppliers' quotes side by side, approval limits, orders, deliveries and commitments |
 | Paying suppliers | Invoices read and matched line by line, payment runs, remittances and answers to suppliers' questions |
 | Getting paid | Invoices, reminders, disputes, credit notes and matching what customers pay |
+| Payroll | Pay, PAYE, National Insurance, workplace pensions, sick and family pay, student loans and court orders. Payslips, P45s and P60s go to people by themselves, and every figure shows how it was worked out. |
 | Bank | Statement import, matching, and a cash forecast from what is already known |
 | Planning | Budgets, transfers, commitments, forecasts and what-if scenarios |
 | Contracts | Notice dates, renewal decisions and licences nobody uses |
@@ -85,7 +87,7 @@ To see it with records of your own, choose **Set up a new organisation** on the 
 | Audit | Evidence for any transaction, samples and requests |
 | Moving in | Opening balances and unfinished business from another system, rehearsed until they agree, with a trial copy to use first |
 
-There are 59 reports. All of them download as Excel or CSV. The monthly pack also comes as a PowerPoint presentation.
+There are 69 reports. All of them download as Excel or CSV. The monthly pack also comes as a PowerPoint presentation.
 
 ![The management accounts for November, with the main figures and a written summary that links to the detail.](docs/images/pack.webp)
 
@@ -103,8 +105,8 @@ NewBooks answers common questions with its own rules. With Claude connected, peo
 
 ## What it doesn't do
 
-- **Payroll.** Payroll journals can be posted, but pay, PAYE and pensions aren't worked out.
-- **Filing.** Nothing is sent to HMRC, Companies House or the Department for Education. VAT returns have to go through software that works with Making Tax Digital.
+- **Filing.** Nothing is sent to HMRC, Companies House or the Department for Education. VAT returns have to go through software that works with Making Tax Digital, and every pay day has to be reported to HMRC from payroll software that can.
+- **Pensions for teachers and council staff.** Teachers' Pensions and the Local Government Pension Scheme go by bands of salary, which NewBooks doesn't hold. Schools can turn payroll off and keep posting a journal.
 - **Moving money.** You pay an approved run at your bank, using the list NewBooks gives you, then record it as paid.
 - **Live bank feeds.** Statements are imported as CSV files.
 - **Direct links to other systems**, such as HR, payment providers or other accounting software. Records come in as CSV files.
@@ -113,7 +115,7 @@ NewBooks answers common questions with its own rules. With Claude connected, peo
 
 [UK rules in NewBooks](docs/uk-rules.md) lists every tax and funding rule it uses, with the source, and the ones it leaves out.
 
-**Before you rely on it:** NewBooks is new. No finance team has run on it yet, no accountant has reviewed it, and nobody outside the project has tested its security. Run it beside your present system for at least one month end first.
+**Before you rely on it:** NewBooks is new. No finance team has run on it yet, no accountant or payroll specialist has reviewed it, and nobody outside the project has tested its security. Run it beside your present system for at least one month end first.
 
 ## Running it for real
 
@@ -165,6 +167,10 @@ NewBooks understands two formats at `/api/inbound`:
 
 Each working day NewBooks reminds people, chases customers, watches contract notice dates and has another go at matching the bank. This runs by itself from Monday to Friday, soon after 7am in London, if the server is awake. If yours sleeps between visits, set `NEWBOOKS_DAILY=off` and `CRON_SECRET`, and have a timer call `/api/cron` each morning with the header `Authorization: Bearer SECRET`. Calling it twice does no harm.
 
+### P45s
+
+HMRC wants its logo on a P45, and sends the picture to software makers who ask for it at sdsteam@hmrc.gov.uk. Save it as a JPEG and set `NEWBOOKS_HMRC_LOGO` to where it is. Without it the forms have everything else on them.
+
 ### Claude
 
 Set `ANTHROPIC_API_KEY`. Each organisation then decides in Settings whether to use it, because questions, the records that answer them and invoices are sent to Anthropic, which keeps them for 30 days. To use another model than the one in [`src/server/ai.ts`](src/server/ai.ts), set `NEWBOOKS_MODEL`.
@@ -182,6 +188,7 @@ It is a [Next.js](https://nextjs.org) application in TypeScript. On your own com
 | Folder | What is in it |
 | --- | --- |
 | `src/server/domain` | The rules: buying, paying, getting paid, bank, budgets, tax, month end and the rest |
+| `src/server/payroll` | Pay, tax and National Insurance worked out from HMRC's figures, with nothing to do with the database |
 | `src/server/db/migrations` | The tables, and what the database itself refuses |
 | `src/server/reports` | Reports, the monthly pack, and explanations of differences |
 | `src/server/assistant` | Questions and answers, with and without Claude |
