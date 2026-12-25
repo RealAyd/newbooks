@@ -69,12 +69,12 @@ test('people can be paid a few at a time, and pay that comes back is paid again'
 
 test('HMRC is told about December\'s pay, and what it was told can be read back', async () => {
   await tom.goto('/work'); await tom.getByRole('link', { name: 'Tell HMRC about pay on 31 Dec 2026' }).click(); await expect(tom.getByRole('heading', { level: 1 })).toHaveText('Reports to HMRC');
-  await tom.getByRole('link', { name: 'Report of pay on 31 Dec 2026' }).click(); await expect(tom.locator('main .lead')).toContainText('This is what it says if it goes now.'); await expect(tom.locator('.told > li')).toHaveCount(22);
+  await tom.getByRole('link', { name: 'Report of pay on 31 Dec 2026' }).click(); await expect(tom.locator('main .lead')).toContainText('This is what it says if it goes now.'); await expect(tom.locator('.told > details')).toHaveCount(22);
   await sam.goto('/payroll/hmrc'); await expect(sam.getByRole('link', { name: 'Report of pay on 31 Dec 2026' })).toBeVisible(); await expect(sam.getByRole('button', { name: 'Send it' })).toHaveCount(0);
-  await tom.getByRole('link', { name: 'Send it' }).click(); await open(tom, 'Send it'); await said(tom, 'HMRC has accepted the report of pay on 31 Dec 2026.'); await expect(tom.locator('main .lead')).toHaveText('HMRC has everything it needs so far.');
-  await tom.getByRole('link', { name: 'Report of pay on 31 Dec 2026' }).click(); await tom.waitForURL(/hmrc\/[0-9a-f-]{36}$/); await expect(tom.locator('main')).toContainText('HMRC\'s receipt has the same mark'); const owen = tom.locator('.told > li', { hasText: 'Owen Pryce' }); await owen.locator('summary').click(); await expect(owen).toContainText('National Insurance number'); await expect(owen).toContainText('3,600.00');
+  await tom.getByRole('link', { name: 'Send it' }).click(); await expect(tom.getByRole('row', { name: /^Summary for 6 Dec 2026/ })).toContainText('reclaimed of statutory pay'); await open(tom, 'Send 2 reports'); await said(tom, 'HMRC has accepted 2 reports.'); await expect(tom.locator('main .lead')).toHaveText('HMRC has everything it needs so far.');
+  await tom.getByRole('link', { name: 'Report of pay on 31 Dec 2026' }).click(); await tom.waitForURL(/hmrc\/[0-9a-f-]{36}$/); await expect(tom.locator('main')).toContainText('HMRC\'s receipt has the same mark'); const owen = tom.locator('.told > details', { hasText: 'Owen Pryce' }); await owen.locator('summary').click(); await expect(owen).toContainText('National Insurance number'); await expect(owen).toContainText('3,600.00');
   const [got] = await Promise.all([tom.waitForEvent('download'), tom.getByRole('link', { name: 'Download it' }).click()]), rows = (await (await got.createReadStream()).toArray()).join('').trim().split(/\r?\n/); expect(rows).toHaveLength(23);
-  await tom.goto(run); await expect(tom.locator('main')).toContainText('HMRC has accepted'); await tom.goto('/work'); await expect(tom.getByRole('link', { name: /^Tell HMRC/ })).toHaveCount(0);
+  await tom.goto(run); await expect(tom.locator('main')).toContainText('HMRC has been told. The report was accepted'); await tom.goto('/work'); await expect(tom.getByRole('link', { name: /^Tell HMRC/ })).toHaveCount(0);
 });
 
 test('what December owes to HMRC and the pension is paid on, and can be taken back', async () => {
@@ -177,7 +177,7 @@ test('a run that HMRC knows about is taken back with it when it is cancelled', a
   await tom.goto(extra); await tom.getByRole('button', { name: /for approval$/ }).click(); await expect(tom.locator('.doc-head')).toContainText('Waiting for approval'); await grace.goto(extra); await grace.getByRole('button', { name: /^Approve £/ }).click(); await expect(grace.locator('.doc-head')).toContainText('Approved, not paid yet');
   await tom.goto('/payroll/hmrc'); await open(tom, 'Send it'); await said(tom, 'HMRC has accepted the report of pay on 31 Dec 2026.');
   await grace.goto(extra); await open(grace, 'Cancel this run'); await grace.getByLabel(/^Why/).last().fill('The bonus belongs to January'); await grace.getByRole('button', { name: 'Cancel it' }).click(); await expect(grace.locator('.doc-head')).toContainText('Cancelled');
-  await tom.goto('/work'); await tom.getByRole('link', { name: /^Tell HMRC that nobody was paid from PYR-/ }).click(); await tom.getByRole('link', { name: 'Report taking back pay on 31 Dec 2026' }).click(); await expect(tom.locator('.told > li')).toHaveCount(1); await expect(tom.locator('main')).toContainText('which was cancelled since. The figures here are the difference');
+  await tom.goto('/work'); await tom.getByRole('link', { name: /^Tell HMRC that nobody was paid from PYR-/ }).click(); await tom.getByRole('link', { name: 'Report taking back pay on 31 Dec 2026' }).click(); await expect(tom.locator('.told > details')).toHaveCount(1); await expect(tom.locator('main')).toContainText('which was cancelled since. The figures here are the difference');
   await tom.getByRole('link', { name: 'Send it' }).click(); await open(tom, 'Send it'); await said(tom, 'HMRC has accepted the report taking back pay on 31 Dec 2026.'); await expect(tom.locator('main .lead')).toHaveText('HMRC has everything it needs so far.');
 });
 
