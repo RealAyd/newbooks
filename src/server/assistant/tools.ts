@@ -96,7 +96,7 @@ export async function trace(ctx: Ctx, a: { reference: string }): Promise<Found> 
 }
 export async function follow(ctx: Ctx, hit: Hit): Promise<Found> {
   need(ctx, 'purchasing.view'); need(ctx, 'documents.view');
-  if (hit.type === 'journal') { const j = await ctx.db.q<{ source: string }>('select source from journals where org_id = $1 and id = $2', [ctx.org.id, hit.id]); if (['manual', 'accrual', 'prepayment', 'bank', 'depreciation', 'vat_return', 'opening', 'reversal'].includes(j[0].source)) return { title: hit.label, covers: '', said: `${hit.label} is a journal that stands on its own. It didn't come from a purchase or a sale.`, links: [{ label: 'Open the journal', href: `/ledger/journals/${hit.id}` }], basis: [] }; }
+  if (hit.type === 'journal') { const j = await ctx.db.q<{ source: string }>('select source from journals where org_id = $1 and id = $2', [ctx.org.id, hit.id]); if (['payroll', 'pay_payment'].includes(j[0].source)) return { title: hit.label, covers: '', said: `${hit.label} came from payroll. The assistant doesn't read anybody's pay, so open the journal to follow it.`, links: [{ label: 'Open the journal', href: `/ledger/journals/${hit.id}` }], basis: [] }; if (['manual', 'accrual', 'prepayment', 'bank', 'depreciation', 'vat_return', 'opening', 'reversal'].includes(j[0].source)) return { title: hit.label, covers: '', said: `${hit.label} is a journal that stands on its own. It didn't come from a purchase or a sale.`, links: [{ label: 'Open the journal', href: `/ledger/journals/${hit.id}` }], basis: [] }; }
   const t = await trail(ctx, hit.type, hit.id), now = hit.type === 'ap_invoice' ? await explain(ctx, hit.id) : null, gaps = t.evidence.filter((e) => !e.ok), docs = new Set(t.slips.flatMap((s) => s.docs.map((d) => d.id))).size;
   const links: Link[] = [{ label: 'See the whole trail', href: `/trail/${hit.type}/${hit.id}` }, ...(allowed(ctx, 'audit.view') ? [{ label: 'Download the evidence pack', href: `/api/evidence/${hit.type}/${hit.id}` }] : [])];
   return {
@@ -148,7 +148,8 @@ export async function auditEvidence(ctx: Ctx): Promise<Found> {
   const all = await auditRequests(ctx), open = all.filter((r) => r.status === 'open'), rows: Row[] = [], said: string[] = [], links: Link[] = [];
   for (const r of open.length ? open : all.slice(0, 5)) {
     let state = 'It doesn\'t name a record, so someone has to look into it';
-    if (r.entity_type && r.entity_id) {
+    if (r.entity_type === 'pay_run' || r.entity_type === 'payslip') { state = 'It is about somebody\'s pay, which the assistant doesn\'t read. The evidence is with the request'; links.push({ label: `Open ${r.number}`, href: `/audit/${r.id}` }); }
+    else if (r.entity_type && r.entity_id) {
       const t = await trail(ctx, r.entity_type, r.entity_id), docs = new Set(t.slips.flatMap((s) => s.docs.map((d) => d.id))).size, gaps = t.evidence.filter((e) => !e.ok);
       state = `${docs} document${docs === 1 ? '' : 's'} found${gaps.length ? `. ${gaps.length === 1 ? 'One check doesn\'t' : `${gaps.length} checks don't`} pass yet: ${gaps.map((g) => `${lower(g.what)} (${lower(g.detail)})`).join('; ')}` : ', and every check passes'}`;
       links.push({ label: `Download the evidence for ${r.number}`, href: `/api/evidence/${r.entity_type}/${r.entity_id}` });

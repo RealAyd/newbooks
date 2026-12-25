@@ -1,6 +1,6 @@
 import { dropRate, item, order, rate } from '../../do';
 import { Choose, When } from '@/components/choose';
-import { Field, Form, Open, Send } from '@/components/form';
+import { Field, Form, Open, Over, Send } from '@/components/form';
 import { type Pick, Options } from '@/components/lines';
 import { More } from '@/components/list';
 import { RateFields, daysText, payText } from '@/components/pay';
@@ -18,7 +18,7 @@ import { money, qtyText, sum } from '@/lib/money';
 /** The dates something counts between, in words. */
 const span = (x: { from: Day; to: Day | null }, now: Day): string => (!x.to ? `From ${showDate(x.from)}` : x.to < now ? `Ended on ${showDate(x.to)}` : `${showDate(x.from)} to ${showDate(x.to)}`);
 function Stop({ act, name, id, now, what }: { act: typeof item; name: 'item' | 'order'; id: string; now: Day; what: string }) {
-  return <Open label="Stop" kind="link"><Form act={act} label={`Stop ${what}`}><input type="hidden" name="do" value="stop" /><input type="hidden" name={name} value={id} /><Field label="Last day it counts" hint="Pay days after this leave it out"><input type="date" name="on" defaultValue={now} required /></Field><div className="buttons"><Send small>Stop it</Send></div></Form></Open>;
+  return <Over label="Stop" title={`Stop ${what}`}><Form act={act}><input type="hidden" name="do" value="stop" /><input type="hidden" name={name} value={id} /><Field label="Last day it counts" hint="Pay days after this leave it out"><input type="date" name="on" defaultValue={now} required /></Field><div className="buttons"><Send>Stop it</Send></div></Form></Over>;
 }
 
 function ItemForm({ id, now, accounts }: { id: string; now: Day; accounts: Pick[] }) {
@@ -77,7 +77,7 @@ export async function PayView({ c, p, run, n, q, path }: { c: Ctx; p: Whole; run
     </Sect>
     {(run || p.items.length > 0) && <Sect title="Added or taken each pay day" lead={p.items.length ? undefined : 'Bonuses, allowances, benefits and deductions that repeat. Anything for one pay day is added to the pay run itself.'}>
       {p.items.length > 0 && <Table caption="Added or taken each pay day" rows={last(p.items)} tone={off} cols={[
-        { key: 'name', label: 'What', cell: (i: Item) => <>{i.name}<span className="sub">{LINES[i.kind].name}</span></> }, { key: 'amount', label: 'Each time', kind: 'money' }, { key: 'when', label: 'When', cell: (i) => span(i, c.today) }, { key: 'had', label: 'So far', kind: 'money', cell: (i) => <>{money(had(i.id), { symbol: false })}{i.stopAt !== null && <span className="sub">{`of ${money(i.stopAt)}`}</span>}</> },
+        { key: 'name', label: 'What', cell: (i: Item) => <>{i.name}<span className="sub">{LINES[i.kind].name}</span></> }, { key: 'amount', label: 'Each time', kind: 'money' }, { key: 'when', label: 'When', kind: 'date', cell: (i) => span(i, c.today) }, { key: 'had', label: 'So far', kind: 'money', cell: (i) => <>{money(had(i.id), { symbol: false })}{i.stopAt !== null && <span className="sub">{`of ${money(i.stopAt)}`}</span>}</> },
         ...(run ? [{ key: 'do', label: '', cell: (i: Item) => (over(i) ? null : <Stop act={item} name="item" id={i.id} now={c.today} what={i.name} />) }] : [])]} />}
       {run && <Open label="Add something regular"><ItemForm id={p.id} now={c.today} accounts={accounts} /></Open>}
     </Sect>}
@@ -85,7 +85,7 @@ export async function PayView({ c, p, run, n, q, path }: { c: Ctx; p: Whole; run
       {p.orders.length > 0 && <Table caption="Orders to take money from their pay" rows={last(p.orders)} tone={off} cols={[
         { key: 'payee', label: 'Paid to', cell: (o: OrderRow) => <>{o.payee}<span className="sub">{[ORDERS[o.kind].name, refs.find((r) => r.id === o.id)?.reference].filter(Boolean).join(', ')}</span></> },
         { key: 'amount', label: 'Each time', cell: (o) => <>{ORDERS[o.kind].fixed ? money(o.amount) : 'From the official table'}{(o.protect > 0 || o.fee) && <span className="sub">{[o.protect > 0 && `Leaves them ${money(o.protect)}`, o.fee && '£1 more for costs'].filter(Boolean).join('. ')}</span>}</> },
-        { key: 'when', label: 'When', cell: (o) => span(o, c.today) }, { key: 'taken', label: 'So far', kind: 'money', cell: (o) => <>{money(o.taken, { symbol: false })}{o.owed !== null && <span className="sub">{o.taken >= o.owed ? 'All of it' : `of ${money(o.owed)}`}</span>}{o.behind > 0 && <span className="sub">{`${money(o.behind)} behind`}</span>}</> },
+        { key: 'when', label: 'When', kind: 'date', cell: (o) => span(o, c.today) }, { key: 'taken', label: 'So far', kind: 'money', cell: (o) => <>{money(o.taken, { symbol: false })}{o.owed !== null && <span className="sub">{o.taken >= o.owed ? 'All of it' : `of ${money(o.owed)}`}</span>}{o.behind > 0 && <span className="sub">{`${money(o.behind)} behind`}</span>}</> },
         ...(run ? [{ key: 'do', label: '', cell: (o: OrderRow) => (over(o) || (o.owed !== null && o.taken >= o.owed) ? null : <Stop act={order} name="order" id={o.id} now={c.today} what={`the order from ${o.payee}`} />) }] : [])]} />}
       {run && <Open label="Add an order"><OrderForm id={p.id} now={c.today} /></Open>}
     </Sect>}

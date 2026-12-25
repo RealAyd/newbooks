@@ -1,6 +1,6 @@
 import { away, ssp1 } from '../../do';
 import { Choose, Ticked, When } from '@/components/choose';
-import { Field, Form, Open, Send } from '@/components/form';
+import { Field, Form, Open, Over, Send } from '@/components/form';
 import { box, ninoText } from '@/components/pay';
 import { Table } from '@/components/table';
 import { Facts, Note, Sect } from '@/components/ui';
@@ -59,10 +59,9 @@ export async function AwayView({ c, p, run }: { c: Ctx; p: Whole; run: boolean }
     {recent.map((x) => <Slip key={x.id} p={p} x={x} paye={paye} us={c.org} run={run} now={c.today} />)}
     <Sect title="Time away" lead={rows.length ? undefined : 'Holiday doesn\'t need to be here, because it doesn\'t change what they are paid. Sickness, family leave, unpaid leave and strikes do.'}>
       {rows.length > 0 && <Table caption="Time away" rows={rows} cols={[
-        { key: 'kind', label: 'Why', cell: (a) => <>{LEAVE[a.kind].name}{a.about && <span className="sub">{`${ABOUT[a.kind]} ${showDate(a.about)}`}</span>}</> }, { key: 'dates', label: 'When', cell: (a) => <>{dates(a.starts_on, a.ends_on)}{!a.ends_on && <span className="sub">No last day yet</span>}</> },
-        { key: 'pay', label: 'Pay', wide: true, cell: (a) => { const k = LEAVE[a.kind]; return !k.pay ? 'None for the days away' : <>{a.entitled ? k.pay : `No ${k.pay.toLowerCase()}`}{a.full_pay && ', on full pay'}<span className="sub">{!a.entitled ? a.why_not?.replace(TOLD, '') : a.awe === null ? 'Their average earnings have to be entered, because there isn\'t enough of their pay here' : `Average earnings of ${money(Math.round(a.awe / 10_000))} a week: ${a.awe_how}`}</span></>; } },
-        { key: 'paid', label: 'Paid so far', kind: 'money', cell: (a) => (LEAVE[a.kind].pay ? money(paid(a), { symbol: false }) : null) },
-        ...(run ? [{ key: 'do', label: '', cell: (a: AbsenceRow) => <div className="row-do"><Open label="Change" kind="link"><AwayForm p={p} a={a} now={c.today} /></Open><Form act={away} className="plain-form" sure={`Take out ${LEAVE[a.kind].name.toLowerCase()} from ${showDate(a.starts_on)}? If it has been paid, their next pay takes it back.`}><input type="hidden" name="do" value="remove" /><input type="hidden" name="absence" value={a.id} /><Send kind="link">Take it out</Send></Form></div> }] : [])]} />}
+        { key: 'kind', label: 'Why', cell: (a) => <>{LEAVE[a.kind].name}{a.about && <span className="sub">{`${ABOUT[a.kind]} ${showDate(a.about)}`}</span>}</> }, { key: 'dates', label: 'When', kind: 'date', cell: (a) => <>{a.ends_on && a.ends_on !== a.starts_on ? showDate(a.starts_on) : dates(a.starts_on, a.ends_on)}{a.ends_on !== a.starts_on && <span className="sub">{a.ends_on ? `to ${showDate(a.ends_on)}` : 'No last day yet'}</span>}</> },
+        { key: 'pay', label: 'Pay', wide: true, cell: (a) => { const k = LEAVE[a.kind]; return !k.pay ? 'None for the days away' : <>{a.entitled ? k.pay : `No ${k.pay.toLowerCase()}`}{a.full_pay && ', on full pay'}{a.entitled && paid(a) > 0 && <span className="sub">{`${money(paid(a))} so far`}</span>}<span className="sub">{!a.entitled ? a.why_not?.replace(TOLD, '') : a.awe === null ? 'Their average earnings have to be entered, because there isn\'t enough of their pay here' : `Average earnings of ${money(Math.round(a.awe / 10_000))} a week: ${a.awe_how}`}</span></>; } },
+        ...(run ? [{ key: 'do', label: '', cell: (a: AbsenceRow) => <div className="row-do"><Over label="Change" title={`${LEAVE[a.kind].name}, ${dates(a.starts_on, a.ends_on).replace(/^F/, 'f')}`}><AwayForm p={p} a={a} now={c.today} /></Over><Form act={away} className="plain-form" sure={`Take out ${LEAVE[a.kind].name.toLowerCase()} from ${showDate(a.starts_on)}? If it has been paid, their next pay takes it back.`}><input type="hidden" name="do" value="remove" /><input type="hidden" name="absence" value={a.id} /><Send kind="link">Take it out</Send></Form></div> }] : [])]} />}
       {run && <Open label="Record time away" kind={rows.length ? 'plain' : 'main'}><AwayForm p={p} now={c.today} /></Open>}
     </Sect>
   </>;

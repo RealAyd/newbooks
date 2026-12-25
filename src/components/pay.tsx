@@ -19,7 +19,7 @@ export function daysText(works: number[]): string {
   for (let i = 0; i < 7; i++) { if (!at[i]) continue; let j = i; while (at[j + 1]) j++; out.push(j - i > 1 ? `${names[i]} to ${names[j]}` : names.slice(i, j + 1).join(', ')); i = j; }
   return out.join(', ');
 }
-export const payText = (p: Pick2<PayRow, 'basis' | 'amount'>): string => (p.basis === 'salary' ? `${money(p.amount)} a year` : `${money(p.amount)} an hour`);
+export const payText = (p: Pick2<PayRow, 'basis' | 'amount'>): string => (p.basis === 'salary' ? `${money(p.amount, { round: p.amount % 100 === 0 })} a year` : `${money(p.amount)} an hour`);
 type Pick2<T, K extends keyof T> = { [P in K]: T[P] };
 
 /** Who somebody is, as HMRC asks for it. */

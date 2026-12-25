@@ -6,6 +6,7 @@ import { InvoiceForm } from '@/components/invoice-form';
 import { Facts, Get, Go, Note, Page, Sect } from '@/components/ui';
 import { allowed } from '@/server/context';
 import { accountsFor, departmentList, fundList, supplierList } from '@/server/choices';
+import { mayFile } from '@/server/domain/documents';
 import { reading } from '@/server/domain/mail';
 import { reclaims } from '@/server/domain/tax-codes';
 import { recordLink } from '@/server/reports/control';
@@ -13,11 +14,11 @@ import { idOf, screen } from '@/server/session';
 import { showDate } from '@/lib/dates';
 import { money } from '@/lib/money';
 
-const WHAT: Record<string, string> = { requisition: 'Request', po: 'Order', grn: 'Delivery', ap_invoice: 'Invoice', payment: 'Payment', message: 'Email', supplier: 'Supplier', customer: 'Customer', ar_invoice: 'Sales invoice', contract: 'Contract', asset: 'Asset', journal: 'Journal', bursary: 'Bursary', audit_request: 'Audit request', receipt: 'Receipt', bank_transaction: 'Bank line', migration: 'Old records' };
+const WHAT: Record<string, string> = { requisition: 'Request', po: 'Order', grn: 'Delivery', ap_invoice: 'Invoice', payment: 'Payment', message: 'Email', supplier: 'Supplier', customer: 'Customer', ar_invoice: 'Sales invoice', contract: 'Contract', asset: 'Asset', journal: 'Journal', bursary: 'Bursary', audit_request: 'Audit request', receipt: 'Receipt', bank_transaction: 'Bank line', migration: 'Old records', employee: 'Person on the payroll', pay_run: 'Pay run' };
 const plain = (p: number | null) => (p === null ? '' : money(p, { symbol: false }));
 export default async function Paper({ params }: { params: Promise<{ id: string }> }) {
   const c = await screen('documents.view'), id = await idOf(params);
-  const [d] = await c.db.q('select d.id, d.filename, d.mime, d.size, d.on_date, u.name as by from documents d left join users u on u.id = d.uploaded_by where d.org_id = $1 and d.id = $2', [c.org.id, id]);
+  const [d] = await c.db.q(`select d.id, d.filename, d.mime, d.size, d.on_date, u.name as by from documents d left join users u on u.id = d.uploaded_by where d.org_id = $1 and d.id = $2 and ${mayFile(c)}`, [c.org.id, id]);
   if (!d) notFound();
   const [links, [task]] = await Promise.all([c.db.q('select distinct entity_type, entity_id from document_links where org_id = $1 and document_id = $2 order by entity_type, entity_id', [c.org.id, id]), c.db.q("select title, detail from tasks where org_id = $1 and entity_id = $2 and kind = 'review_document' and status = 'open'", [c.org.id, id])]);
   const check = !!task && allowed(c, 'ap.process'), r = check ? await reading(c, id) : null;

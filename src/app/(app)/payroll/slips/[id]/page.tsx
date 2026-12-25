@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { line } from '../../do';
 import { Choose, When } from '@/components/choose';
-import { Field, Form, Open, Send } from '@/components/form';
+import { Field, Form, Open, Over, Send } from '@/components/form';
 import { type Pick, Options } from '@/components/lines';
 import { box, payText, sortText } from '@/components/pay';
 import { Table } from '@/components/table';
@@ -26,15 +26,15 @@ const ADD: { id: LineKind; label: string }[] = (['bonus', 'commission', 'overtim
 
 /** One of the figures in a sum, with the smaller ones that make it. */
 function Steps({ w }: { w: Working }) {
-  return <Sect title={w.title}><ol className="steps">{w.steps.map((s, i) => <li key={i} className={s.total ? 'total' : undefined}><div><b>{s.label}</b>{s.note && <p>{s.note}</p>}{s.items && s.items.length > 0 && <ul>{s.items.map((x) => <li key={x.text}><span>{x.text}</span><span className="n">{plain(x.amount)}</span></li>)}</ul>}</div>{s.amount !== undefined && <span className="n">{money(s.amount)}</span>}</li>)}</ol></Sect>;
+  return <ol className="steps">{w.steps.map((s, i) => <li key={i} className={s.total ? 'total' : undefined}><div><b>{s.label}</b>{s.note && <p>{s.note}</p>}{s.items && s.items.length > 0 && <ul>{s.items.map((x) => <li key={x.text}><span>{x.text}</span><span className="n">{plain(x.amount)}</span></li>)}</ul>}</div>{s.amount !== undefined && <span className="n">{money(s.amount)}</span>}</li>)}</ol>;
 }
 function ChangeLine({ l, run, person }: { l: Line; run: string; person: string }) {
   const hours = l.kind === 'hours' && l.key.startsWith('pay:'), minus = l.amount < 0;
-  return <Open label="Change" kind="link"><Form act={line} label={`Change ${l.name}`}><input type="hidden" name="run" value={run} /><input type="hidden" name="person" value={person} /><input type="hidden" name="key" value={l.key} />
+  return <Over label="Change" title={l.name}><Form act={line}><input type="hidden" name="run" value={run} /><input type="hidden" name="person" value={person} /><input type="hidden" name="key" value={l.key} />
     {hours ? <><input type="hidden" name="by" value="hours" /><Field label={`Hours at ${money(l.rate ?? 0)}`}><input name="quantity" inputMode="decimal" className="n" defaultValue={l.who || l.quantity ? qtyText(l.quantity ?? 0) : ''} required /></Field></>
       : <Field label={minus ? 'Amount to take off' : 'Amount'}><input name="amount" inputMode="decimal" className="n" defaultValue={box(Math.abs(l.amount))} required /></Field>}
     <Field label="Why" hint={hours || own(l) ? 'If it needs explaining' : 'Whoever approves this sees it'}><input name="note" maxLength={200} defaultValue={l.note ?? ''} required={!hours && !own(l)} /></Field>
-    <div className="buttons"><Send small>Save</Send></div></Form></Open>;
+    <div className="buttons"><Send>Save</Send></div></Form></Over>;
 }
 function AddLine({ run, person, accounts, rate }: { run: string; person: string; accounts: Pick[]; rate: number | null }) {
   const rest = ADD.filter((k) => !TIMED.includes(k.id)).map((k) => k.id).join(' ');
@@ -89,7 +89,7 @@ export default async function Payslip({ params }: { params: Promise<{ id: string
         <Sect title="How it was worked out" lead="Every figure comes from HMRC's published rules, one step at a time."><div className="stack">{(w.steps ?? []).map((x) => <details key={x.title}><summary>{`${x.title}: ${money(sum(x.steps.filter((k) => (x.steps.some((z) => z.total) ? k.total : x.title === 'Pension' ? k.label.startsWith('Their') || k.label.startsWith('Given') : x.title === 'Orders' ? k !== x.steps[0] : true)), (k) => k.amount ?? 0))}`}</summary><div className="below"><Steps w={x} /></div></details>)}</div></Sect>
       </div>
       <div>
-        <Sect title="Details"><Facts items={[['Payroll number', <Link key="p" href={`/payroll/people/${s.employee_id}`}>{s.number}</Link>], ['Job', s.job], ['Pay day', showDate(run.pay_day)], ['Paid into', w.account ? `${sortText(w.sortCode)} ending ${w.account.slice(-4)}` : 'No bank details'], ['Cost goes to', [s.department, s.fund].filter(Boolean).join(', ') || null], ['Hours', s.hours ? qtyText(s.hours) : null]]} /></Sect>
+        <Sect title="Details"><Facts items={[['Payroll number', <Link key="p" href={`/payroll/people/${s.employee_id}`}>{s.number}</Link>], ['Job', s.job], ['Pay day', showDate(run.pay_day)], ['Paid into', w.account ? `${sortText(w.sortCode)} ending ${w.account.slice(-4)}` : 'No bank details'], ['Cost goes to', [s.department, s.fund].filter(Boolean).join(', ') || null], ['Hours', s.hours ? qtyText(s.hours) : null]]} />{['approved', 'paid'].includes(run.status) && <p className="more below"><Link href={`/trail/payslip/${id}`}>From this payslip to the bank</Link></p>}</Sect>
         <Sect title="What it costs you"><Facts items={[['Pay before deductions', money(s.gross)], ['National Insurance', money(s.ni_employer + s.class1a)], ['Pension', s.pension_employer ? money(s.pension_employer) : null], ['In all', <b key="t">{money(s.gross + s.ni_employer + s.class1a + s.pension_employer)}</b>]]} /></Sect>
         {y && <Sect title="Since 6 April"><Facts items={[['Taxable pay', money(y.taxable)], ['Income Tax', money(y.tax)], ['National Insurance', money(sum(y.ni, (k) => k.employee))], ['Student loans', y.student + y.postgrad ? money(y.student + y.postgrad) : null], ['Pension', y.pensionNet + y.pensionOther ? money(y.pensionNet + y.pensionOther) : null]]} /><p className="sub below">With this payslip counted.</p></Sect>}
         {(near[0] || near[1]) && <Sect title="In this pay run"><ul className="papers">{near[0] && <li><Link href={`/payroll/slips/${near[0].id}`}>{`Before: ${near[0].name}`}</Link></li>}{near[1] && <li><Link href={`/payroll/slips/${near[1].id}`}>{`Next: ${near[1].name}`}</Link></li>}</ul></Sect>}

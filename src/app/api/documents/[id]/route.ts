@@ -1,5 +1,6 @@
 import { allowed } from '@/server/context';
 import { mayOpenContract } from '@/server/domain/contracts';
+import { mayFile } from '@/server/domain/documents';
 import { mayOpenInvoice } from '@/server/domain/payables';
 import { mayOpen } from '@/server/domain/purchasing';
 import { file, forMe } from '@/server/serve';
@@ -10,7 +11,7 @@ export async function GET(_q: Request, { params }: { params: Promise<{ id: strin
   const { id } = await params;
   return forMe(async (c) => {
     if (!isId(id)) return null;
-    const [d] = await c.db.q<{ filename: string; mime: string; content: Buffer }>('select filename, mime, content from documents where org_id = $1 and id = $2', [c.org.id, id]);
+    const [d] = await c.db.q<{ filename: string; mime: string; content: Buffer }>(`select d.filename, d.mime, d.content from documents d where d.org_id = $1 and d.id = $2 and ${mayFile(c)}`, [c.org.id, id]);
     if (!d) return null;
     if (!allowed(c, 'documents.view')) {
       // Outside finance, a file can be opened only through a request, order, invoice or contract the person may see.

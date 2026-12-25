@@ -11,7 +11,8 @@ import { type Owed, type Owes, owedOf } from '@/server/domain/pay-owed';
 import { type ScheduleRow, employer, schedules } from '@/server/domain/pay-records';
 import { type Ahead, type Run, ahead, runName } from '@/server/domain/payroll';
 import { people } from '@/server/domain/employees';
-import type { Frequency } from '@/server/payroll/calendar';
+import { type Frequency, taxYear, taxYearEnd, taxYearName } from '@/server/payroll/calendar';
+import { YEARS } from '@/server/payroll/years';
 import { Query, query, screen } from '@/server/session';
 import { addMonths, showDate } from '@/lib/dates';
 import { money } from '@/lib/money';
@@ -61,6 +62,8 @@ export default async function Payroll({ searchParams }: { searchParams: Query })
   ]);
   const live = days.filter((d) => d.active), many = live.length > 1, open = runs.filter((r) => ['draft', 'submitted', 'approved'].includes(r.status)).reverse(), wait = staff.filter((p) => p.missing.length);
   const due = owed.flatMap((s) => s.rows.filter((x) => x.left > 0)).sort((x, y) => (x.due < y.due ? -1 : x.due > y.due ? 1 : x.to.localeCompare(y.to) || (x.upto < y.upto ? -1 : 1))), first = open[0], late = due.filter((x) => x.due < c.today);
+  // Until the P60s for a tax year have to be out, that is the year to look at.
+  const year = taxYear(c.today), last = c.today < `${year - 1}-06-01` && taxYearEnd(year - 1) >= e.starts_on ? year - 1 : year, p60 = runs.length > 0 && YEARS[last] ? last : null;
   const lead = !staff.length && !runs.length ? 'Nobody is on the payroll yet.' : first ? `${upper(runName(first, first))} ${first.status === 'draft' ? 'is being checked' : first.status === 'submitted' ? 'is waiting for approval' : 'is approved, and has to be paid'}${open.length > 1 ? `, with ${count(open.length - 1, 'other pay run', 'other pay runs')} to finish` : ''}.` : 'Everybody has been paid up to date.';
   return <Page title="Pay runs" lead={lead} actions={run && staff.length > 0 && <Go plain href="/payroll/people">People</Go>}>
     {run && !runs.length && <SetUp next="Payroll starts once these are done." done={[
@@ -74,7 +77,7 @@ export default async function Payroll({ searchParams }: { searchParams: Query })
     {due.length > 0 && <Sect title="Owed on what has been paid" lead={late.length ? `${count(late.length, 'payment')} should have been made by now.` : undefined} aside={<Link href="/payroll/owed">See how to pay them</Link>}>
       <Table caption="Owed on what has been paid" rows={due.slice(0, 8)} keyOf={(x: Owed) => `${x.kind} ${x.whose} ${x.upto}`} cols={[{ key: 'to', label: 'To' }, { key: 'label', label: 'For' }, { key: 'due', label: 'Has to arrive by', cell: (x) => <>{showDate(x.due)}{x.due < c.today && <span className="sub">Late</span>}</> }, { key: 'left', label: 'Amount', kind: 'money' }]} />
       {due.length > 8 && <p className="more"><Link href="/payroll/owed">{`${due.length - 8} more`}</Link></p>}</Sect>}
-    <Sect title="Every pay run"><Table caption="Every pay run" rows={runs.slice(0, n)} href={(r) => `/payroll/runs/${r.id}`} tone={(r) => (r.status === 'cancelled' ? 'off' : undefined)} empty="Nothing has been paid here yet." cols={[
+    <Sect title="Every pay run" aside={p60 && <Link href={`/payroll/years/${p60}`}>{`P60s for ${taxYearName(p60)}`}</Link>}><Table caption="Every pay run" rows={runs.slice(0, n)} href={(r) => `/payroll/runs/${r.id}`} tone={(r) => (r.status === 'cancelled' ? 'off' : undefined)} empty="Nothing has been paid here yet." cols={[
       { key: 'number', label: 'Pay run' }, { key: 'what', label: 'For', cell: (r) => <>{upper(runName(r, r))}{many && <span className="sub">{r.schedule}</span>}</> }, { key: 'pay_day', label: 'Pay day', kind: 'date' }, { key: 'people', label: 'People', kind: 'count' }, { key: 'gross', label: 'Before deductions', kind: 'money' }, { key: 'net', label: 'Paid to people', kind: 'money' }, { key: 'status', label: 'Status', cell: (r) => <Status of="pay_run" is={r.status} /> }]} />
       <More rows={runs} n={n} q={q} path="/payroll" /></Sect>
   </Page>;

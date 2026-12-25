@@ -64,3 +64,8 @@ export function naming(name: string): (text: string) => boolean {
   if (w.length < 6) { const re = new RegExp(`(?<![A-Z0-9])${[...w].join('[^A-Z0-9]?')}(?![A-Z0-9])`); return (text) => re.test(text.toUpperCase()); }
   const start = w.slice(0, 10); return (text) => bareText(text).includes(start);
 }
+/** Whether text names a person the way banks do: the surname, with a first name or an initial. */
+export function namingPerson(firstNames: string, surname: string): (text: string) => boolean {
+  const parts = (s: string) => plain(s).toUpperCase().split(/[^A-Z]+/).filter(Boolean), last = parts(surname), first = parts(firstNames);
+  return (text) => { const ws = parts(text); return last.length > 0 && (last.every((x) => ws.includes(x)) || ws.includes(last.join(''))) && first.some((x) => ws.includes(x) || ws.includes(x[0])); };
+}

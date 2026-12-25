@@ -1,7 +1,8 @@
-import { Ctx, UserError, asSystem, inTx, need } from '../context';
+import { Ctx, UserError, allowed, asSystem, hasModule, inTx, need } from '../context';
 import { audit, automated, finishTasks, nextNumber, one, raiseTask } from '../core';
 import { docsFor } from './documents';
 import { yearOf } from './ledger';
+import { payFiles } from './pay-trail';
 import { eventsFor, trail, Trail } from './trail';
 import { addDays, Day, isDay, showDate } from '@/lib/dates';
 import { money } from '@/lib/money';
@@ -16,8 +17,9 @@ export interface Hit { type: string; id: string; label: string; party: string | 
 /**
  * Every record that fits a reference anyone would use: PIN-00012, a supplier's invoice number, PO-00004, PAY-00001 or INV-00007.
  * Two suppliers can use the same number, and one of them can use one of ours. A name in front says whose it is, as in "Ashdown 1001".
+ * Pay runs, and payslips such as PYR-00001 104, are found only where `pay` asks for them. The assistant never does.
  */
-export async function findRecords(ctx: Ctx, ref: string): Promise<Hit[]> {
+export async function findRecords(ctx: Ctx, ref: string, pay = false): Promise<Hit[]> {
   const words = ref.trim().split(/\s+/), plain = (c: string) => `upper(regexp_replace(${c}, '[^A-Za-z0-9]', '', 'g'))`;
   // Everything typed is tried as the reference first. After that, words come off the front and are taken as the name.
   const tries = words.map((_, i) => ({ r: words.slice(i).join('').toUpperCase().replace(/[^A-Z0-9]/g, ''), who: words.slice(0, i).map((w) => w.toLowerCase()).filter((w) => /[a-z0-9]/.test(w) && w !== 'and') })).filter((t, i) => t.r.length >= 3 && (!i || /\d/.test(t.r)));
@@ -26,25 +28,27 @@ export async function findRecords(ctx: Ctx, ref: string): Promise<Hit[]> {
   const hits = await ctx.db.q<Hit & { fits: string }>(
     `select 'ap_invoice' as type, i.id, s.name || ' ' || i.supplier_ref as label, s.name as party, i.number, k.fits from ap_invoices i join suppliers s on s.id = i.supplier_id cross join lateral (values (${plain('i.supplier_ref')}), (${plain('i.number')})) k(fits) where i.org_id = $1 and i.status <> 'rejected' and k.fits = any($2::text[])
      union select 'ar_invoice', i.id, i.number, c.name, i.number, ${plain('i.number')} from ar_invoices i join customers c on c.id = i.customer_id where i.org_id = $1 and ${plain('i.number')} = any($2::text[])
-     union ${[['po', 'purchase_orders'], ['requisition', 'requisitions'], ['payment', 'payments'], ['grn', 'grns'], ['receipt', 'receipts'], ['journal', 'journals']].map(([type, table]) => ours(type, table)).join(' union ')} order by 1, 5`, [ctx.org.id, tries.map((t) => t.r)]);
+     union ${[['po', 'purchase_orders'], ['requisition', 'requisitions'], ['payment', 'payments'], ['grn', 'grns'], ['receipt', 'receipts'], ['journal', 'journals']].map(([type, table]) => ours(type, table)).join(' union ')}
+     ${pay && seesPay(ctx) ? `union ${ours('pay_run', 'pay_runs')} union select 'payslip', s.id, r.number || ' ' || e.number, e.first_names || ' ' || e.last_name, r.number || ' ' || e.number, ${plain('r.number || e.number')} from payslips s join pay_runs r on r.id = s.run_id join employees e on e.id = s.employee_id where s.org_id = $1 and ${plain('r.number || e.number')} = any($2::text[])` : ''} order by 1, 5`, [ctx.org.id, tries.map((t) => t.r)]);
   for (const { r, who } of tries) {
     const its = hits.filter((h) => h.fits === r && who.every((w) => h.party?.toLowerCase().includes(w)));
     if (its.length) return its.map(({ fits: _, ...h }) => h);
   }
   return [];
 }
+const seesPay = (ctx: Ctx): boolean => allowed(ctx, 'payroll.view') && hasModule(ctx.org, 'payroll');
 /** Enough to tell one record from another with the same reference. */
 export const nameHit = (h: Hit): string => (h.type === 'ap_invoice' ? `${h.label} (${h.number})` : h.party ? `${h.party} ${h.label}` : h.label);
 /** The one record a reference names. Picking one of several would hand an auditor the wrong papers. */
-export async function findRecord(ctx: Ctx, ref: string): Promise<Hit | null> {
-  const hits = await findRecords(ctx, ref);
+export async function findRecord(ctx: Ctx, ref: string, pay = false): Promise<Hit | null> {
+  const hits = await findRecords(ctx, ref, pay);
   if (hits.length > 1) throw new UserError(`"${ref.trim()}" could be more than one record: ${listed(hits.map(nameHit))}. Put the name in front of the number to say which.`);
   return hits[0] ?? null;
 }
 export async function createRequest(ctx: Ctx, r: { title: string; detail?: string; reference?: string }): Promise<string> {
   need(ctx, 'audit.request');
   if (!r.title.trim()) throw new UserError('Say what you need.');
-  const about = r.reference?.trim() ? await findRecord(ctx, r.reference) : null;
+  const about = r.reference?.trim() ? await findRecord(ctx, r.reference, true) : null;
   if (r.reference?.trim() && !about) throw new UserError(`Nothing has the reference ${r.reference}. Leave it empty if the request isn't about one record.`);
   return inTx(ctx, async (c) => {
     const number = await nextNumber(c, 'audit');
@@ -92,8 +96,10 @@ export async function closeRequest(ctx: Ctx, id: string, satisfied: boolean, why
 
 // Sampling ---------------------------------------------------------------------------------------
 
-export const POPULATIONS = { purchases: 'Purchase invoices', payments: 'Supplier payments', sales: 'Sales invoices', manual: 'Manual journals' } as const;
+export const POPULATIONS = { purchases: 'Purchase invoices', payments: 'Supplier payments', sales: 'Sales invoices', manual: 'Manual journals', pay: 'Payslips' } as const;
 export type Population = keyof typeof POPULATIONS;
+/** What this person can sample here. */
+export const populations = (ctx: Ctx): [Population, string][] => (Object.entries(POPULATIONS) as [Population, string][]).filter(([k]) => k !== 'pay' || seesPay(ctx));
 export interface SampleItem { id: string; type: string; number: string; party: string; date: Day; amount: number; complete: boolean | null; gaps: string[]; href: string }
 export interface Sample { population: Population; from: Day; to: Day; method: 'largest' | 'random'; seed: number; size: number; count: number; value: number; covered: number; items: SampleItem[] }
 
@@ -104,13 +110,13 @@ export interface SampleChoice { population: Population; from: Day; to: Day; meth
 export function sampleChoice(ctx: Ctx, q: Record<string, string | undefined>): SampleChoice {
   const whole = (v: string | undefined, none: number) => (v?.trim() ? Number(v) : none);
   return {
-    population: q.of && q.of in POPULATIONS ? (q.of as Population) : 'purchases', method: q.by === 'random' ? 'random' : 'largest',
+    population: populations(ctx).find(([k]) => k === q.of)?.[0] ?? 'purchases', method: q.by === 'random' ? 'random' : 'largest',
     from: q.from?.trim() || yearOf(ctx, ctx.today).start, to: q.to?.trim() || ctx.today, size: whole(q.size, 10), seed: whole(q.seed, Number(ctx.today.replaceAll('-', ''))),
   };
 }
 export async function sample(ctx: Ctx, s: SampleChoice): Promise<Sample> {
   need(ctx, 'audit.view');
-  if (!(s.population in POPULATIONS)) throw new UserError('Choose what to sample.');
+  if (!populations(ctx).some(([k]) => k === s.population)) throw new UserError('Choose what to sample.');
   if (!isDay(s.from) || !isDay(s.to) || s.to < s.from) throw new UserError('Choose a valid date range.');
   if (!Number.isInteger(s.size) || s.size < 1 || s.size > 100) throw new UserError('Choose between 1 and 100 items.');
   if (!Number.isInteger(s.seed) || s.seed < 0) throw new UserError('The starting number needs to be a whole number.');
@@ -119,6 +125,7 @@ export async function sample(ctx: Ctx, s: SampleChoice): Promise<Sample> {
     payments: "select p.id, 'payment' as type, p.number, s.name as party, p.date, p.amount, '/trail/payment/' || p.id as href from payments p join suppliers s on s.id = p.supplier_id where p.org_id = $1 and p.date between $2 and $3",
     sales: "select i.id, 'ar_invoice' as type, i.number, c.name as party, i.invoice_date as date, i.gross as amount, '/receivables/' || i.id as href from ar_invoices i join customers c on c.id = i.customer_id where i.org_id = $1 and i.status <> 'draft' and not i.opening and i.kind = 'invoice' and i.invoice_date between $2 and $3",
     manual: "select j.id, 'journal' as type, j.number, j.description as party, j.date, (select sum(debit) from journal_lines where journal_id = j.id)::bigint as amount, '/ledger/journals/' || j.id as href from journals j where j.org_id = $1 and j.source = 'manual' and j.status = 'posted' and j.date between $2 and $3",
+    pay: "select s.id, 'payslip' as type, r.number || ' ' || e.number as number, e.first_names || ' ' || e.last_name as party, r.pay_day as date, s.gross as amount, '/payroll/slips/' || s.id as href from payslips s join pay_runs r on r.id = s.run_id join employees e on e.id = s.employee_id where s.org_id = $1 and r.status in ('approved','paid') and s.gross <> 0 and r.pay_day between $2 and $3",
   }[s.population];
   // A fixed order first, so the seed alone decides what is chosen.
   const all = await ctx.db.q<SampleItem>(`select * from (${sql}) x order by number, id`, [ctx.org.id, s.from, s.to]);
@@ -139,7 +146,7 @@ export async function sample(ctx: Ctx, s: SampleChoice): Promise<Sample> {
 
 // Evidence ---------------------------------------------------------------------------------------
 
-interface Gathered { title: string; files: { name: string; data: string }[]; docs: { id: string; name: string; size: number }[] }
+interface Gathered { title: string; files: { name: string; data: string | Uint8Array }[]; docs: { id: string; name: string; size: number }[] }
 /** Everything held about one record. A journal that stands alone has no trail, so its own entries are the evidence. */
 async function gather(ctx: Ctx, type: string, id: string): Promise<Gathered> {
   const t = await trail(ctx, type, id).catch((e) => { if (e instanceof UserError && type === 'journal') return null; throw e; });
@@ -149,6 +156,7 @@ async function gather(ctx: Ctx, type: string, id: string): Promise<Gathered> {
     { name: 'Summary.txt', data: `${ctx.org.name}\nEvidence prepared by NewBooks on ${showDate(ctx.today)}\n\n${summary(t)}\n\nChecks\n${t.evidence.map((e) => `${e.ok ? 'Yes' : 'No '}  ${e.what}: ${e.detail}`).join('\n')}\n` },
     { name: 'Records.csv', data: toCsv([['Stage', 'Number', 'Date', 'Amount', 'Who', 'Ledger entry', 'Detail'], ...t.slips.filter((s) => s.entity).map((s) => [s.title, s.number, s.date, s.amount === null ? null : s.amount / 100, s.who, s.journal?.number, s.lines.join('; ')])]) },
     { name: 'History.csv', data: history(t.events) },
+    ...await payFiles(ctx, type, id, t),
   ] };
 }
 const history = (events: Trail['events']): string => toCsv([['When', 'Who', 'Action', 'What happened'], ...events.map((e) => [e.at, e.actor_name, e.action, e.summary])]);

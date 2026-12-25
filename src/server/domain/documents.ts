@@ -58,13 +58,19 @@ export async function store(ctx: Ctx, file: { name: string; bytes: Uint8Array } 
 }
 /** What was copied out of a file is kept with it, so no document is read twice. */
 export const remember = async (ctx: Ctx, documentId: string, reading: unknown): Promise<void> => { await ctx.db.q('update documents set reading = $2 where id = $1 and reading is null', [documentId, JSON.stringify(reading)]); };
-const HOLDS: Record<string, string> = { requisition: 'requisitions', po: 'purchase_orders', ap_invoice: 'ap_invoices', ar_invoice: 'ar_invoices', supplier: 'suppliers', customer: 'customers', contract: 'contracts', asset: 'assets', journal: 'journals', bursary: 'bursary_awards', audit_request: 'audit_requests', receipt: 'receipts', payment: 'payments', bank_transaction: 'bank_transactions' };
+/** Files that say what somebody is paid, or why they are away. Only people who look after payroll can open or find these. */
+const PAY_FILES = ['employee', 'pay_run'];
+const PRIVATE = `exists (select 1 from document_links x where x.org_id = d.org_id and x.document_id = d.id and x.entity_type in (${PAY_FILES.map((t) => `'${t}'`).join(',')}))`;
+/** SQL for the documents table under the name `d`. */
+export const mayFile = (ctx: Ctx, pay = true): string => (pay && allowed(ctx, 'payroll.view') ? 'true' : `not ${PRIVATE}`);
+const HOLDS: Record<string, string> = { employee: 'employees', pay_run: 'pay_runs', requisition: 'requisitions', po: 'purchase_orders', ap_invoice: 'ap_invoices', ar_invoice: 'ar_invoices', supplier: 'suppliers', customer: 'customers', contract: 'contracts', asset: 'assets', journal: 'journals', bursary: 'bursary_awards', audit_request: 'audit_requests', receipt: 'receipts', payment: 'payments', bank_transaction: 'bank_transactions' };
 /** Adds papers to a record. Someone outside finance can add a quote or a delivery note to their own request or order. */
 export async function attach(ctx: Ctx, type: string, id: string, files: { name: string; bytes: Uint8Array }[]): Promise<number> {
   if (!files.length) throw new UserError('Choose a file first.');
   if (files.length > 10) throw new UserError('Add up to ten files at a time.');
   const table = HOLDS[type];
   if (!table) throw new UserError('Files can\'t be added to that kind of record.');
+  if (PAY_FILES.includes(type)) need(ctx, 'payroll.run');
   if (!(allowed(ctx, 'documents.add') || ((type === 'requisition' || type === 'po') && await mayOpen(ctx, type, id)))) need(ctx, 'documents.add');
   await one(ctx, `select 1 from ${table} where org_id = $1 and id = $2`, [ctx.org.id, id], 'That record was not found.');
   const opened = await Promise.all(files.map(openFile));
@@ -85,13 +91,13 @@ export async function keep(ctx: Ctx, file: { name: string; bytes: Uint8Array } |
 }
 
 export interface Doc { id: string; filename: string; mime: string; size: number; on_date: string; sha256: string }
-export const docsFor = (ctx: Ctx, type: string, id: string): Promise<Doc[]> => ctx.db.q<Doc>('select d.id, d.filename, d.mime, d.size, d.on_date, d.sha256 from documents d join document_links l on l.document_id = d.id where d.org_id = $1 and l.entity_type = $2 and l.entity_id = $3 order by d.uploaded_at, d.filename, d.id', [ctx.org.id, type, id]);
+export const docsFor = (ctx: Ctx, type: string, id: string): Promise<Doc[]> => ctx.db.q<Doc>(`select d.id, d.filename, d.mime, d.size, d.on_date, d.sha256 from documents d join document_links l on l.document_id = d.id where d.org_id = $1 and l.entity_type = $2 and l.entity_id = $3 and ${mayFile(ctx)} order by d.uploaded_at, d.filename, d.id`, [ctx.org.id, type, id]);
 
 /** Suppliers and customers have no date. */
 export interface Found { type: string; id: string; title: string; detail: string; date: string | null; amount: number | null; href: string }
 export const RECORDS = ['Supplier', 'Customer', 'Purchase invoice', 'Purchase order', 'Request', 'Sales invoice', 'Payment', 'Receipt', 'Contract', 'Asset', 'Journal', 'Document'] as const;
-/** One search over records and the text inside stored files. */
-export async function search(ctx: Ctx, query: string, limit = 60, only: { from?: string; to?: string; kind?: string } = {}): Promise<Found[]> {
+/** One search over records and the text inside stored files. Files about people's pay are left out unless `pay` asks for them, which the assistant never does. */
+export async function search(ctx: Ctx, query: string, limit = 60, only: { from?: string; to?: string; kind?: string; pay?: boolean } = {}): Promise<Found[]> {
   need(ctx, 'documents.view');
   const words = query.trim().toLowerCase().split(/\s+/).filter((w) => w.length > 1).slice(0, 8);
   if (!words.length) return [];
@@ -113,6 +119,6 @@ export async function search(ctx: Ctx, query: string, limit = 60, only: { from?:
       union all select 'Asset', a.id::text, a.number || ' ' || a.name, concat_ws(', ', a.serial, a.location), a.acquired, a.cost, '/assets/' || a.id from assets a where a.org_id = $1 and ${all("a.number || ' ' || a.name || ' ' || coalesce(a.serial,'') || ' ' || coalesce(a.location,'')")}
       union all select 'Contract', k.id::text, k.title, s.name, k.end_date, k.annual_value, '/contracts/' || k.id from contracts k join suppliers s on s.id = k.supplier_id where k.org_id = $1 and ${all("k.number || ' ' || k.title || ' ' || s.name || ' ' || coalesce(k.notes,'')")}
       union all select 'Journal', j.id::text, j.number, j.description, j.date, (select sum(debit)::bigint from journal_lines where journal_id = j.id), '/ledger/journals/' || j.id from journals j where j.org_id = $1 and j.source in ('manual','accrual','opening') and ${all("j.number || ' ' || j.description")}
-      union all select 'Document', d.id::text, d.filename, left(regexp_replace(d.text_content, '\\s+', ' ', 'g'), 140), d.on_date, null, '/documents/' || d.id from documents d where d.org_id = $1 and ${all("d.filename || ' ' || d.text_content")}
+      union all select 'Document', d.id::text, d.filename, left(regexp_replace(d.text_content, '\\s+', ' ', 'g'), 140), d.on_date, null, '/documents/' || d.id from documents d where d.org_id = $1 and ${mayFile(ctx, !!only.pay)} and ${all("d.filename || ' ' || d.text_content")}
      ) x where ($3::date is null or date >= $3) and ($4::date is null or date <= $4) and ($5::text is null or type = $5) order by date desc nulls first, title, id limit ${Math.min(200, Math.max(1, Math.trunc(limit)))}`, [ctx.org.id, like, only.from ?? null, only.to ?? null, only.kind ?? null]);
 }

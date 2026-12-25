@@ -171,6 +171,8 @@ describe('what a person is asked to look at', () => {
   it('says why pay went back to normal', () => {
     const p = new Payroll(nobody); p.pay('2026-04-10'); p.pay('2026-05-10', [own('bonus', 100_000)]);
     expect(said(p.see('2026-06-10'))).toBe('look: Pay before deductions is £3,000.00, £1,000.00 less than last time: last time included £1,000.00 entered by hand.');
+    // The pay run lists what changed, so it needn't say this one twice.
+    expect(p.see('2026-06-10').flags[0].known).toBe(true);
     p.pay('2026-06-10');
     p.is({ absences: [{ id: 's', kind: 'unpaid', start: '2026-07-06', end: '2026-07-17', entitled: false, awe: null, fullPay: false, weeks: null, had: 0, linkedTo: null, settledTo: null, void: false }] });
     p.pay('2026-07-10');

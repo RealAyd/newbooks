@@ -122,7 +122,7 @@ describe('orders sent on', () => {
   it('are matched at the bank only when it says who was paid', async () => {
     const quiet = await line('2026-05-11', 'CARD PAYMENT 5512', -43_522);
     expect(quiet.journal_id).toBeNull();
-    expect(quiet.suggestion).toMatchObject({ kind: 'pay', text: 'This is the amount owed for Leeds City Council, April 2026. If that is what it paid, record it under Payroll and it will be matched.' });
+    expect(quiet.suggestion).toMatchObject({ kind: 'pay', text: 'This is the amount owed for Leeds City Council, April 2026. If that is what it paid, say so and it will be recorded.' });
     const said = await line('2026-05-11', 'BP LEEDS CITY COUNCIL CT5512', -43_522);
     expect(said.match_note).toBe('paid as Leeds City Council, April 2026');
     expect(sum((await owedOf(w.as('accountant'), 'pay_other')).rows, (x) => x.left)).toBe(0);

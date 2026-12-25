@@ -1,6 +1,7 @@
 'use server';
 import { Fields, act, inWords, send, type Said } from '@/server/act';
 import { UserError } from '@/server/context';
+import { attach, openFile } from '@/server/domain/documents';
 import * as staff from '@/server/domain/employees';
 import { type Owes, payEach, payOwed, undoOwed } from '@/server/domain/pay-owed';
 import { dropP45, gaveForms, gaveSsp1, makeP45, makeP60s, sendPension, toldPension } from '@/server/domain/pay-papers';
@@ -195,7 +196,10 @@ export async function hoursFile(f: FormData): Promise<Said> {
   return act(f, async (c, v) => {
     const [file] = await v.files('file');
     if (!file) throw new UserError('Choose a file.');
+    await openFile(file);
     const r = await bringHours(c, v.id('run'), textOf(file.bytes), Number(v.text('times')) || 1.5), names = (xs: string[]) => (xs.length > 5 ? `${xs.slice(0, 5).join(', ')} and ${xs.length - 5} more` : listed(xs));
+    // The file is what the hours came from, so it stays with the pay run.
+    await attach(c, 'pay_run', v.id('run'), [file]);
     return [`Hours read for ${count(r.people, 'person', 'people')}, and their pay worked out again.`, r.missing.length && `${names(r.missing)} ${r.missing.length === 1 ? 'isn\'t' : 'aren\'t'} in the file, so their hours still have to be entered.`, r.split.length && `${names(r.split)} had more than one rate in this time, so enter those hours on the payslip.`, r.salaried.length && `${names(r.salaried)} ${r.salaried.length === 1 ? 'is' : 'are'} paid a salary, so those hours weren't used.`].filter(Boolean).join(' ');
   });
 }

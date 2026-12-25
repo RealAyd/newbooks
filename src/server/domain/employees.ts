@@ -171,7 +171,7 @@ function taxFields(t: TaxIn, startedOn: Day, today: Day): Record<string, unknown
   if (p45 && week1 && ((t.earlierPay ?? 0) || (t.earlierTax ?? 0))) throw new UserError('A P45 with a week 1 or month 1 code has no pay or tax to carry on from. Leave those empty.');
   if (t.directorTo && (!t.directorFrom || t.directorTo < t.directorFrom)) throw new UserError('Check the days they were a director.');
   return {
-    tax_code: code, tax_week1: week1, tax_from: t.on ?? (startedOn > today ? startedOn : today), statement: t.statement ?? (p45 ? 'B' : null), earlier_year: p45 && !week1 ? year : null, earlier_pay: p45 && !week1 ? t.earlierPay ?? 0 : 0, earlier_tax: p45 && !week1 ? t.earlierTax ?? 0 : 0,
+    tax_code: code, tax_week1: week1, tax_from: t.on ?? (startedOn > today ? startedOn : today), statement: t.statement ?? (p45 ? 'B' : null), p45, earlier_year: p45 && !week1 ? year : null, earlier_pay: p45 && !week1 ? t.earlierPay ?? 0 : 0, earlier_tax: p45 && !week1 ? t.earlierTax ?? 0 : 0,
     ni_basis: t.niBasis ?? 'standard', ni_until: t.niUntil ?? null, workplace_postcode: work, apprentice_from: t.niBasis === 'apprentice' ? t.apprenticeFrom ?? startedOn : null, director_from: t.directorFrom ?? null, director_to: t.directorTo ?? null, director_way: t.directorWay ?? 'yearly', loan_plan: t.plan ?? null, postgrad: !!t.postgrad,
   };
 }
@@ -212,7 +212,7 @@ async function freeNumber(c: Ctx): Promise<string> { for (;;) { const n = await 
 const getPerson = (c: Ctx, id: string): Promise<EmployeeRow> => one<EmployeeRow>(c, 'select * from employees where org_id = $1 and id = $2 for update', [c.org.id, id], 'That person was not found.');
 /** What a change was, in names of fields and never amounts, because the audit trail is read by more people than payroll is. */
 const LABEL: Record<string, string> = { schedule_id: 'pay day', title: 'title', first_names: 'first names', last_name: 'last name', nino: 'National Insurance number', born: 'date of birth', gender: 'sex', address: 'address', postcode: 'postcode', country: 'country', email: 'email', job: 'job', workplace_postcode: 'workplace', started_on: 'start date', user_id: 'sign-in', irregular: 'irregular work',
-  tax_code: 'tax code', tax_week1: 'tax code basis', statement: 'starter statement', earlier_pay: 'earlier pay', earlier_tax: 'earlier tax', ni_basis: 'National Insurance', ni_until: 'National Insurance', apprentice_from: 'apprenticeship', director_from: 'directorship', director_to: 'directorship', director_way: 'directorship', loan_plan: 'student loan', postgrad: 'postgraduate loan' };
+  tax_code: 'tax code', tax_week1: 'tax code basis', statement: 'starter statement', p45: 'starter statement', earlier_pay: 'earlier pay', earlier_tax: 'earlier tax', ni_basis: 'National Insurance', ni_until: 'National Insurance', apprentice_from: 'apprenticeship', director_from: 'directorship', director_to: 'directorship', director_way: 'directorship', loan_plan: 'student loan', postgrad: 'postgraduate loan' };
 async function change(c: Ctx, id: string, f: Record<string, unknown>, what?: string): Promise<void> {
   const old = await getPerson(c, id), changed = Object.keys(f).filter((k) => String((old as any)[k] ?? '') !== String(f[k] ?? ''));
   if (!changed.length) return;
@@ -239,7 +239,7 @@ export async function saveDetails(ctx: Ctx, id: string, d: DetailsIn): Promise<v
 }
 export async function saveTax(ctx: Ctx, id: string, t: TaxIn): Promise<void> {
   need(ctx, 'payroll.run');
-  await inTx(ctx, async (c) => { const p = await getPerson(c, id); await change(c, id, { ...taxFields(t, p.started_on, c.today), ...(t.from === 'code' ? { statement: p.statement, earlier_year: p.earlier_year, earlier_pay: p.earlier_pay, earlier_tax: p.earlier_tax } : {}) }); });
+  await inTx(ctx, async (c) => { const p = await getPerson(c, id); await change(c, id, { ...taxFields(t, p.started_on, c.today), ...(t.from === 'code' ? { statement: p.statement, p45: p.p45, earlier_year: p.earlier_year, earlier_pay: p.earlier_pay, earlier_tax: p.earlier_tax } : {}) }); });
 }
 export async function savePayee(ctx: Ctx, id: string, b: BankIn | null): Promise<void> {
   need(ctx, 'payroll.run');

@@ -38,6 +38,21 @@ export function Open({ label, children, kind = 'plain', open = false, small }: {
   useEffect(() => { if (on && !open) box.current?.querySelector<HTMLElement>('input:not([type=hidden]),select,textarea')?.focus(); }, [on, open]);
   return <div className={on ? 'open on' : 'open'}><button type="button" className={`btn ${kind}${small ? ' small' : ''}`} aria-expanded={on} aria-controls={id} onClick={() => set(!on)}>{on ? 'Close' : label}</button>{on && <div id={id} ref={box} className="open-box">{children}</div>}</div>;
 }
+/** The same, shown over the page. It is for a form that starts from a row of a table, where there is no room to open one. */
+export function Over({ label, title, children, lead }: { label: string; /** What the form is about, because the row can't be seen behind it. */ title: string; children: ReactNode; lead?: ReactNode }) {
+  const [on, set] = useState(false), box = useRef<HTMLDialogElement>(null), id = useId();
+  useEffect(() => {
+    const d = box.current;
+    if (!on || !d) return;
+    const shut = () => d.close(), gone = () => set(false);
+    d.addEventListener('sent', shut); d.addEventListener('close', gone);
+    if (!d.open) d.showModal();
+    d.querySelector<HTMLElement>('form input:not([type=hidden]), form select, form textarea')?.focus();
+    return () => { d.removeEventListener('sent', shut); d.removeEventListener('close', gone); };
+  }, [on]);
+  return <><button type="button" className="btn link" aria-haspopup="dialog" onClick={() => set(true)}>{label}</button>
+    {on && <dialog ref={box} className="over" aria-labelledby={id}><div className="over-top"><h2 id={id}>{title}</h2><button type="button" className="btn link" onClick={() => box.current?.close()}>Close</button></div>{lead && <p className="sect-lead">{lead}</p>}{children}</dialog>}</>;
+}
 export function Field({ label, hint, children, wide }: { label: string; hint?: ReactNode; children: ReactNode; wide?: boolean }) {
   return <label className={wide ? 'field wide' : 'field'}><span>{label}</span>{children}{hint && <small>{hint}</small>}</label>;
 }

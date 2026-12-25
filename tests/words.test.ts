@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { distinctive, naming, quoting } from '@/lib/words';
+import { distinctive, naming, namingPerson, quoting } from '@/lib/words';
 
 describe('document numbers in other people\'s words', () => {
   const find = (text: string, ...numbers: string[]) => quoting(numbers, (n) => n)(text);
@@ -27,5 +27,14 @@ describe('names in bank text', () => {
   it('needs a short name to be a word of its own', () => {
     expect(naming('Arts Ltd')('PARTSCENTRE 22')).toBe(false); expect(naming('Arts Ltd')('BGC ARTS 22')).toBe(true); expect(naming('B and Q plc')('B AND Q LEEDS')).toBe(true);
     expect(naming('A1 Ltd')('A1 MOTORWAY')).toBe(false);
+  });
+});
+
+describe('people in bank text', () => {
+  it('needs the surname, with a first name or an initial', () => {
+    const anna = namingPerson('Anna Maria', 'O\'Neill');
+    for (const t of ['FP ANNA O\'NEILL', 'ONEILL A SALARY', 'MS A ONEILL', 'O NEILL M']) expect(anna(t), t).toBe(true);
+    for (const t of ['FP ONEILL', 'FP B ONEILL', 'FP ANNA NEIL', 'ANNA', 'SALARIES BACS']) expect(anna(t), t).toBe(false);
+    expect(namingPerson('Łukasz', 'Nowak')('FASTER PAYMENT LUKASZ NOWAK')).toBe(true); expect(namingPerson('Kim', 'Lee')('KIM SLEEPS')).toBe(false); expect(namingPerson('Kim', '')('KIM')).toBe(false);
   });
 });

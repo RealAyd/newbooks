@@ -22,17 +22,17 @@ export async function people(c: Ctx, roles?: Role[]): Promise<Pick[]> {
 }
 /** What each role is for, in the words shown to whoever gives it to someone. It has to say the same as the permissions in context.ts. */
 export const rolePicks = (c: Ctx): { id: Role; label: string; what: string; limit?: string; holds?: boolean; supplier?: boolean }[] => {
-  const runs = 'The largest payment run they can approve.', pay = hasModule(c.org, 'payables') ? runs : undefined;
+  const runsPay = hasModule(c.org, 'payroll'), buys = hasModule(c.org, 'payables'), pay = runsPay || buys ? `The largest ${[buys && 'payment run', runsPay && 'pay run'].filter(Boolean).join(' or ')} they can approve.` : undefined;
   return ([
     { id: 'finance_assistant', what: 'Enters invoices, receipts and bank statements, prepares payment runs and answers suppliers. Can\'t approve payments or journals.' },
-    { id: 'management_accountant', what: 'Does what a finance assistant does, and works on budgets, contracts, assets, tax, management accounts and moving records in.' },
-    { id: 'finance_manager', what: 'Does what a management accountant does, approves requests, payments, journals and budgets, closes months and manages settings.', limit: pay },
+    { id: 'management_accountant', what: `Does what a finance assistant does, and works on ${runsPay ? 'payroll, ' : ''}budgets, contracts, assets, tax, management accounts and moving records in.` },
+    { id: 'finance_manager', what: `Does what a management accountant does, approves requests, payments, ${runsPay ? 'pay, ' : ''}journals and budgets, closes months and manages settings.`, limit: pay },
     { id: 'finance_director', what: 'Does what a finance manager does, approves the largest requests, and is the only one who can change the access of senior people.', limit: pay },
-    { id: 'ceo', what: 'Reads all the finance records, and approves requests, payments and budgets. Can\'t enter transactions.', limit: pay },
-    { id: 'practice_accountant', what: 'For an accountant outside the organisation. Reads all the finance records, drafts journals, and works on tax, assets, management accounts, moving records in and answers for auditors.' },
+    { id: 'ceo', what: `Reads all the finance records, and approves requests, payments${runsPay ? ', pay' : ''} and budgets. Can't enter transactions.`, limit: pay },
+    { id: 'practice_accountant', what: `For an accountant outside the organisation. Reads all the finance records, drafts journals, and works on ${runsPay ? 'payroll, ' : ''}tax, assets, management accounts, moving records in and answers for auditors.` },
     { id: 'budget_holder', what: 'Asks for things, confirms deliveries, approves their department\'s requests and sees what is left to spend.', limit: 'Requests above this also go to the finance manager.', holds: true },
     { id: 'staff', what: 'Asks for things and confirms deliveries. Sees only their own requests and what their department buys.' },
-    { id: 'auditor', what: 'Reads all the finance records, picks samples and asks for evidence. Can\'t change anything.' },
+    { id: 'auditor', what: `Reads all the finance records${runsPay ? ', and everybody\'s pay' : ''}, picks samples and asks for evidence. Can't change anything.` },
     { id: 'supplier', what: 'For someone at a supplier. Sees that supplier\'s own invoices, orders and payments, and nothing else.', supplier: true },
   ] as { id: Role; what: string; limit?: string; holds?: boolean; supplier?: boolean }[]).map((r) => ({ ...r, label: ROLES[r.id] }));
 };

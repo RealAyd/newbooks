@@ -44,7 +44,7 @@ create table employees (
   ni_basis text not null default 'standard', ni_until date, apprentice_from date,
   director_from date, director_to date, director_way text not null default 'yearly' check (director_way in ('yearly','usual')),
   loan_plan text check (loan_plan in ('1','2','4','5')), postgrad boolean not null default false,
-  statement text check (statement in ('A','B','C')), earlier_year int, earlier_pay bigint not null default 0, earlier_tax bigint not null default 0,
+  statement text check (statement in ('A','B','C')), p45 boolean not null default false, earlier_year int, earlier_pay bigint not null default 0, earlier_tax bigint not null default 0,
   irregular boolean not null default false,
   pension text not null default 'assess' check (pension in ('assess','in','out','none')), pension_from date, pension_left date, pension_refund boolean not null default false, pension_why text,
   pension_told date,                                          -- when they were sent the letter that starts their month to opt out

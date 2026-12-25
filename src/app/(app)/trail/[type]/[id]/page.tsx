@@ -7,7 +7,7 @@ import { trail } from '@/server/domain/trail';
 import { found, isId, screen } from '@/server/session';
 import { notFound } from 'next/navigation';
 
-const TYPES = ['requisition', 'po', 'grn', 'ap_invoice', 'payment', 'journal', 'bank_transaction', 'ar_invoice', 'receipt'];
+const TYPES = ['requisition', 'po', 'grn', 'ap_invoice', 'payment', 'journal', 'bank_transaction', 'ar_invoice', 'receipt', 'pay_run', 'payslip'];
 /** Everything connected to one record, whichever document it was opened from. */
 export default async function TrailPage({ params }: { params: Promise<{ type: string; id: string }> }) {
   const c = await screen('documents.view'), { type, id } = await params;

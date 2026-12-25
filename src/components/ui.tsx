@@ -65,8 +65,10 @@ export function Head({ part, kind, number, title, lead, actions, back, status }:
 export function Sect({ title, aside, children, id, lead }: { title?: string; aside?: ReactNode; children: ReactNode; id?: string; lead?: ReactNode }) {
   return <section className="sect" id={id}>{(title || aside) && <div className="sect-top">{title && <h2>{title}</h2>}{aside && <div className="aside">{aside}</div>}</div>}{lead && <p className="sect-lead">{lead}</p>}{children}</section>;
 }
+/** An address too long for its space is broken after the @, not in the middle of a word. */
+const inPlace = (v: ReactNode): ReactNode => { const at = typeof v === 'string' && !v.includes(' ') ? v.indexOf('@') : -1; return at > 0 ? <>{(v as string).slice(0, at + 1)}<wbr />{(v as string).slice(at + 1)}</> : v; };
 export function Facts({ items }: { items: ([string, ReactNode] | null | false | undefined)[] }) {
-  return <dl className="facts">{items.filter((x): x is [string, ReactNode] => !!x && x[1] !== null && x[1] !== undefined && x[1] !== '' && x[1] !== false).map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>;
+  return <dl className="facts">{items.filter((x): x is [string, ReactNode] => !!x && x[1] !== null && x[1] !== undefined && x[1] !== '' && x[1] !== false).map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{inPlace(v)}</dd></div>)}</dl>;
 }
 export const Go = ({ href, children, plain }: { href: string; children: ReactNode; plain?: boolean }) => <Link className={plain ? 'btn' : 'btn main'} href={href}>{children}</Link>;
 /** A plain download. It must not be fetched ahead of time, so it isn't a Link. */

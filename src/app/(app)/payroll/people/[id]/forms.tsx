@@ -1,5 +1,6 @@
 import { gave, p45, pensionLetter } from '../../do';
 import { Field, Form, Open, Send } from '@/components/form';
+import { Papers } from '@/components/papers';
 import { Table } from '@/components/table';
 import { Get, Note, Sect } from '@/components/ui';
 import type { Ctx } from '@/server/context';
@@ -35,5 +36,6 @@ export async function FormsView({ c, p, us, run }: { c: Ctx; p: Whole; us: Emplo
       {forms.length > 0 && <Table caption="Forms and letters" rows={forms} cols={[{ key: 'kind', label: 'What', cell: what }, { key: 'made_on', label: 'Made', kind: 'date' }, { key: 'given', label: 'Given to them', cell: (f) => (f.given_on ? <>{showDate(f.given_on)}<span className="sub">{HOW[f.given_how!]}</span></> : 'Not yet') }, { key: 'do', label: '', cell: (f) => <Get plain href={`/api/papers/pay-form/${f.id}`}>Download</Get> }]} />}
       {run && forms.some((f) => f.kind === 'p60' && !f.given_on) && <Given id={forms.filter((f) => f.kind === 'p60' && !f.given_on).map((f) => f.id).join(',')} now={c.today} />}
     </Sect>
+    <Sect title="Files about them"><Papers c={c} type="employee" id={p.id} add={run} none="Keep their contract, starter checklist, old P45 and any court orders here. Only people who look after payroll can open these. HMRC says to keep what a new starter gave you for the rest of the tax year and three more." /></Sect>
   </>;
 }

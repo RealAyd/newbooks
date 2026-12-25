@@ -95,7 +95,7 @@ export function staff(s: Story, o: { acc: Record<string, string>; dept: Record<s
   s.on(month(2, 3), '11:10', () => addItem(tom(), id('Theo'), { kind: 'sacrifice', name: 'Bicycle', amount: 41_50, from: addMonths(S0, 2), stopAt: 498_00 }));
   s.on(month(2, 24), '14:05', async () => { await setLeaving(tom(), id('Harvey'), endOfMonth(addMonths(S0, 3))); });
   s.on(month(3, 23), '10:50', async () => {
-    who.set('Zofia', (await addPerson(tom(), {
+    who.set('Zofia', (await addPerson(tom(), { number: '122',
       details: { firstNames: 'Zofia', lastName: 'Marek', nino: 'PZ000022A', born: '1997-05-15', gender: 'F', address: '11 Castle Mews\nEastmere', postcode: 'EM6 3ZM', job: 'Van driver and fitter\'s mate', scheduleId: schedule, startedOn: month(4, 1) },
       pay: { from: month(4, 1), basis: 'salary', amount: 25_200_00, hours: 37.5, departmentId: o.dept.PRJ }, tax: { from: 'checklist', statement: 'B' }, bank: { sortCode: '00-00-15', accountNumber: '00315518' },
     })).id);
@@ -104,7 +104,7 @@ export function staff(s: Story, o: { acc: Record<string, string>; dept: Record<s
   s.on(month(4, 27), '11:40', async () => {
     // A P45 from the job before, for the part of the tax year that had gone by.
     const last = endOfMonth(addMonths(S0, 4)), n = Array.from({ length: 12 }, (_, i) => endOfMonth(addMonths(last, -i))).filter((d) => d >= taxYearStart(taxYear(last))).length, had = n * 2_700_00;
-    who.set('Rosalind', (await addPerson(tom(), {
+    who.set('Rosalind', (await addPerson(tom(), { number: '123',
       details: { firstNames: 'Rosalind', lastName: 'Achebe', nino: 'PZ000023A', born: '1988-10-04', gender: 'F', address: '4 Lighthouse Row\nEastmere', postcode: 'EM3 9RA', job: 'Senior designer', email: 'rosalind.achebe@postbox.example', scheduleId: schedule, startedOn: month(5, 1) },
       pay: { from: month(5, 1), basis: 'salary', amount: 34_800_00, hours: 37.5, departmentId: o.dept.DES }, bank: { sortCode: '00-00-15', accountNumber: '00315737' },
       tax: { from: 'p45', code: '1257L', plan: '2', earlierPay: had, earlierTax: taxFor(YEARS[taxYear(last)], { code: readCode('1257L')!, week1: false, pay: had, number: n, of: 12, extra: false, covers: 1, payBefore: 0, taxBefore: 0 }).due },

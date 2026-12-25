@@ -1,6 +1,7 @@
 import { Ctx, UserError } from '../context';
 import { maybe, one } from '../core';
 import { docsFor, Doc } from './documents';
+import { payTrail } from './pay-trail';
 import { Explanation, explain } from './payables';
 import { Quotes, quotesFor } from './quotes';
 import { Day, dayOf, showDate } from '@/lib/dates';
@@ -18,14 +19,16 @@ export interface Event { id: number; at: string; actor: string; user_id: string 
 export const eventsFor = (ctx: Ctx, ids: string[]): Promise<Event[]> => ctx.db.q<Event>('select id, at, actor, user_id, actor_name, action, summary, entity_type, entity_id from audit_log where org_id = $1 and entity_id = any($2::uuid[]) order by id', [ctx.org.id, ids]);
 export interface Trail { title: string; party: string; slips: Slip[]; evidence: Evidence[]; events: Event[]; messages: { id: string; direction: string; kind: string; subject: string; status: string; on_date: Day }[]; related: { type: string; id: string }[] }
 
-const journalOf = async (ctx: Ctx, id: string | null) => (id ? maybe<{ id: string; number: string }>(ctx, 'select id, number from journals where org_id = $1 and id = $2', [ctx.org.id, id]) : null);
+export const journalOf = async (ctx: Ctx, id: string | null) => (id ? maybe<{ id: string; number: string }>(ctx, 'select id, number from journals where org_id = $1 and id = $2', [ctx.org.id, id]) : null);
 const person = async (ctx: Ctx, id: string | null) => (id ? (await maybe<{ name: string }>(ctx, 'select name from users where id = $1', [id]))?.name ?? null : null);
 
-/** The whole story of a purchase or sale, found from any document in it. */
+/** The whole story of a purchase, a sale or a pay run, found from any document in it. */
 export async function trail(ctx: Ctx, type: string, id: string): Promise<Trail> {
   const get = (sql: string) => maybe<{ v: string | null }>(ctx, sql, [ctx.org.id, id]);
   if (type === 'ar_invoice') return saleTrail(ctx, id);
   if (type === 'receipt') { const r = await get('select invoice_id::text as v from ar_allocations where org_id = $1 and receipt_id = $2 order by amount desc, invoice_id limit 1'); if (r?.v) return saleTrail(ctx, r.v); throw new UserError('This receipt is not allocated to an invoice yet, so there is no trail to follow.'); }
+  if (type === 'pay_run') return payTrail(ctx, id);
+  if (type === 'payslip') return payTrail(ctx, (await one<{ run_id: string }>(ctx, 'select run_id from payslips where org_id = $1 and id = $2', [ctx.org.id, id], 'That payslip was not found.')).run_id, id);
   let po: string | null = null, inv: string | null = null, req: string | null = null;
   if (type === 'requisition') { req = id; po = (await get('select id::text as v from purchase_orders where org_id = $1 and requisition_id = $2'))?.v ?? null; }
   else if (type === 'po') po = id;
@@ -36,6 +39,9 @@ export async function trail(ctx: Ctx, type: string, id: string): Promise<Trail> 
     const j = await maybe(ctx, type === 'journal' ? 'select source, source_id, id from journals where org_id = $1 and id = $2' : 'select j.source, j.source_id, j.id from bank_transactions t join journals j on j.id = t.journal_id where t.org_id = $1 and t.id = $2', [ctx.org.id, id]);
     const to = j && ({ grn: 'grn', ap_invoice: 'ap_invoice', ap_credit: 'ap_invoice', payment: 'payment', ar_invoice: 'ar_invoice', ar_credit: 'ar_invoice', write_off: 'ar_invoice', receipt: 'receipt' } as Record<string, string>)[j.source];
     if (to && j.source_id) return trail(ctx, to, j.source_id);
+    // Money sent on to HMRC, a pension or a court covers a month of pay, and not one run.
+    const run = j && ['payroll', 'pay_payment'].includes(j.source) && j.source_id ? await maybe<{ id: string }>(ctx, 'select id from pay_runs where org_id = $1 and id = $2', [ctx.org.id, j.source_id]) : null;
+    if (run) return payTrail(ctx, run.id);
     throw new UserError('This entry stands alone. It didn\'t come from a purchase or a sale.');
   }
   if (inv) po = (await one(ctx, 'select po_id from ap_invoices where org_id = $1 and id = $2', [ctx.org.id, inv], 'That record was not found.')).po_id;
@@ -141,7 +147,7 @@ async function purchaseTrail(ctx: Ctx, reqId: string | null, poId: string | null
 
 /** A payment often covers several invoices, so the slip says how much of it belongs to this one. */
 const share = (part: number, whole: number, invoices: number): string[] => (part === whole ? [] : [`${money(part)} of it was for ${invoices > 1 ? 'these invoices' : 'this invoice'}`]);
-async function bankSlip(ctx: Ctx, journalId: string | null, slips: Slip[], evidence: Evidence[], what: string): Promise<void> {
+export async function bankSlip(ctx: Ctx, journalId: string | null, slips: Slip[], evidence: Evidence[], what: string): Promise<void> {
   const t = journalId ? await maybe(ctx, 'select t.*, b.name as bank from bank_transactions t join bank_accounts b on b.id = t.bank_account_id where t.org_id = $1 and t.journal_id = $2 order by t.date, t.amount, t.id', [ctx.org.id, journalId]) : null;
   slips.push(t ? { stage: 'bank', state: 'done', title: 'Bank', number: null, date: t.date, amount: Math.abs(t.amount), who: t.bank, href: `/banking?account=${t.bank_account_id}`, entity: { type: 'bank_transaction', id: t.id }, docs: [], journal: null, lines: [t.description] }
     : { stage: 'bank', state: 'waiting', title: 'Bank', number: null, date: null, amount: null, who: null, href: '/banking', entity: null, docs: [], journal: null, lines: ['Not on a bank statement yet'] });
@@ -173,7 +179,7 @@ async function saleTrail(ctx: Ctx, id: string): Promise<Trail> {
   return finish(ctx, `Invoice ${i.number}`, i.customer, slips, evidence, related);
 }
 
-async function finish(ctx: Ctx, title: string, party: string, slips: Slip[], evidence: Evidence[], related: { type: string; id: string }[]): Promise<Trail> {
+export async function finish(ctx: Ctx, title: string, party: string, slips: Slip[], evidence: Evidence[], related: { type: string; id: string }[]): Promise<Trail> {
   const ids = related.map((r) => r.id);
   // What is posted each month for a cost paid in advance is on its own page, and would bury the rest.
   const events = (await eventsFor(ctx, ids)).filter((e) => e.entity_type !== 'deferral' || e.action !== 'posted');

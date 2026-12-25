@@ -4,7 +4,7 @@ import { audit, automated, finishTasks, insertAll, maybe, nextNumber, one, raise
 import { NewJournal, post, postingDate, reverse } from './ledger';
 import { onPaper, paperwork, sendSlips, takeBack } from './pay-papers';
 import { EmployeeRow, EmployerRow, STANDS, ScheduleRow, asEmployer, cameWithPay, decideAll, employer, fullName, load, payAccounts, schedules, theEmployer, yearFor } from './pay-records';
-import { Built, Flag, Person, Typed, build, firstPeriod, periodName } from '../payroll/build';
+import { Built, Flag, NO_HOURS, Person, Typed, build, firstPeriod, periodName } from '../payroll/build';
 import { Period, Schedule, nextPeriod, periodOn, taxMonth, taxPeriod, taxYear, taxYearName, workingDay } from '../payroll/calendar';
 import { STANDING } from '../payroll/deductions';
 import { Working, explain } from '../payroll/explain';
@@ -15,7 +15,7 @@ import type { Scheme } from '../payroll/deductions';
 import { Day, addDays, addMonths, isDay, showDate } from '@/lib/dates';
 import { parseCsv } from '@/lib/csv';
 import { bp, lineTotal, money, mulDiv, parseHours, sum } from '@/lib/money';
-import { linesOf, listed, plain } from '@/lib/words';
+import { linesOf, listed, plain, upper } from '@/lib/words';
 
 export interface Run {
   id: string; number: string; schedule_id: string; kind: 'regular' | 'extra'; starts_on: Day; ends_on: Day; pay_day: Day; bank_day: Day; tax_year: number; tax_month: number;
@@ -267,17 +267,20 @@ export async function compared(ctx: Ctx, runId: string): Promise<Compared[]> {
   need(ctx, 'payroll.view');
   const r = await getRun(ctx, runId, false), last = r.kind === 'regular' ? await maybe<{ id: string }>(ctx, `select id from pay_runs where org_id = $1 and schedule_id = $2 and kind = 'regular' and status in ${STANDS} and starts_on < $3 order by starts_on desc limit 1`, [ctx.org.id, r.schedule_id, r.starts_on]) : null;
   if (!last) return [];
-  const ids = [last.id, r.id], slips = await ctx.db.q<any>('select s.id, s.run_id, s.employee_id, s.gross, s.net, s.tax_code, s.tax_week1, s.pension_employee + s.pension_employer as pension, s.student + s.postgrad as loan, e.number, e.first_names, e.last_name, e.started_on, e.left_on from payslips s join employees e on e.id = s.employee_id where s.org_id = $1 and s.run_id = any($2::uuid[]) order by lower(e.last_name), lower(e.first_names), e.number', [ctx.org.id, ids]);
-  const lines = Map.groupBy(await ctx.db.q<{ slip: string; name: string; amount: number }>('select l.payslip_id as slip, l.name, sum(l.amount) as amount from payslip_lines l join payslips s on s.id = l.payslip_id where l.org_id = $1 and s.run_id = any($2::uuid[]) group by 1, 2 order by 1, 2', [ctx.org.id, ids]), (l) => l.slip);
+  const ids = [last.id, r.id], slips = await ctx.db.q<any>('select s.id, s.run_id, s.employee_id, s.gross, s.net, s.tax_code, s.tax_week1, s.pension_employee + s.pension_employer as pension, s.student + s.postgrad as loan, s.flags, e.number, e.first_names, e.last_name, e.started_on, e.left_on from payslips s join employees e on e.id = s.employee_id where s.org_id = $1 and s.run_id = any($2::uuid[]) order by lower(e.last_name), lower(e.first_names), e.number', [ctx.org.id, ids]);
+  // Pay taken off for time away and the statutory pay for it are one thing to whoever reads this.
+  const lines = Map.groupBy(await ctx.db.q<{ slip: string; name: string; leave: Leave | null; amount: number }>("select l.payslip_id as slip, case when a.id is null then l.name else a.kind end as name, a.kind as leave, sum(l.amount) as amount from payslip_lines l join payslips s on s.id = l.payslip_id left join absences a on a.id = l.absence_id where l.org_id = $1 and s.run_id = any($2::uuid[]) group by 1, 2, 3 order by 1, 2", [ctx.org.id, ids]), (l) => l.slip);
+  const away = (k: Leave): string => (k === 'strike' ? 'a strike' : k === 'unpaid' ? 'unpaid leave' : `${LEAVE[k].name.toLowerCase()} leave`), took = (n: number): string => (n < 0 ? `took off ${money(-n)}` : `added ${money(n)}`);
   const out: Compared[] = [];
   for (const xs of Map.groupBy(slips, (s) => s.employee_id as string).values()) {
     const a = xs.find((x) => x.run_id === last.id), b = xs.find((x) => x.run_id === r.id), e = xs[0], why: string[] = [];
     if (!a) why.push(e.started_on >= r.starts_on ? `Started on ${showDate(e.started_on)}` : 'Not paid last time');
     else if (!b) why.push(e.left_on && e.left_on < r.starts_on ? `Left on ${showDate(e.left_on)}` : 'Not in this run');
     else {
-      const of = (s: { id: string }, name: string) => sum((lines.get(s.id) ?? []).filter((l) => l.name === name), (l) => l.amount), names = [...new Set([...(lines.get(a.id) ?? []), ...(lines.get(b.id) ?? [])].map((l) => l.name))];
-      const moved = names.map((name) => ({ name, was: of(a, name), now: of(b, name) })).filter((x) => x.was !== x.now).sort((x, y) => Math.abs(y.now - y.was) - Math.abs(x.now - x.was) || x.name.localeCompare(y.name));
-      for (const x of moved) why.push(!x.was ? `${x.name} ${money(x.now)}` : !x.now ? `No ${x.name === x.name.toUpperCase() ? x.name : x.name[0].toLowerCase() + x.name.slice(1)}` : `${x.name} ${money(Math.abs(x.now - x.was))} ${x.now > x.was ? 'more' : 'less'}`);
+      const of = (s: { id: string }, name: string) => sum((lines.get(s.id) ?? []).filter((l) => l.name === name), (l) => l.amount), names = [...new Map([...(lines.get(a.id) ?? []), ...(lines.get(b.id) ?? [])].map((l) => [l.name, l.leave]))], unsaid = (b.flags as Flag[]).some((f) => f.text === NO_HOURS);
+      const moved = names.map(([name, leave]) => ({ name, leave, was: of(a, name), now: of(b, name) })).filter((x) => x.was !== x.now).sort((x, y) => Math.abs(y.now - y.was) - Math.abs(x.now - x.was) || x.name.localeCompare(y.name));
+      if (unsaid) why.push('Their hours haven\'t been entered yet');
+      for (const x of moved) if (x.leave) why.push(x.now ? `${upper(away(x.leave))} ${took(x.now)}${x.was ? `, and ${took(x.was)} last time` : ''}` : `Last time ${away(x.leave)} ${took(x.was)}`); else if (!unsaid || x.now) why.push(!x.was ? `${x.name} ${money(x.now)}` : !x.now ? `No ${x.name === x.name.toUpperCase() ? x.name : x.name[0].toLowerCase() + x.name.slice(1)}` : `${x.name} ${money(Math.abs(x.now - x.was))} ${x.now > x.was ? 'more' : 'less'}`);
       if (a.tax_code !== b.tax_code || a.tax_week1 !== b.tax_week1) why.push(`Tax code ${b.tax_code}${b.tax_week1 ? ' without earlier months' : ''}, was ${a.tax_code}${a.tax_week1 ? ' without earlier months' : ''}`);
       if (!a.pension !== !b.pension) why.push(b.pension ? 'Pension contributions started' : 'Pension contributions stopped');
       if (!a.loan !== !b.loan) why.push(b.loan ? 'Student loan deductions started' : 'Student loan deductions stopped');
@@ -340,6 +343,13 @@ async function employerSide(c: Ctx, e: EmployerRow, r: Run): Promise<Pick<Run, '
   };
 }
 
+/** Whether the entry in the ledger still says exactly what the payslips add up to. */
+export async function sameAsPayslips(c: Ctx, r: Run & { schedule: ScheduleRow }): Promise<boolean> {
+  const sums = new Map<string, number>(), add = (key: unknown[], amount: number) => { const k = key.join(' '); sums.set(k, (sums.get(k) ?? 0) + amount); };
+  for (const l of (await entries(c, r, r)).lines) add([l.accountId, l.departmentId ?? '', l.fundId ?? ''], (l.debit ?? 0) - (l.credit ?? 0));
+  for (const l of await c.db.q<{ account_id: string; department_id: string | null; fund_id: string | null; n: number }>('select account_id, department_id, fund_id, sum(credit - debit) as n from journal_lines where org_id = $1 and journal_id = $2 group by 1, 2, 3', [c.org.id, r.journal_id])) add([l.account_id, l.department_id ?? '', l.fund_id ?? ''], l.n);
+  return !!r.journal_id && [...sums.values()].every((n) => n === 0);
+}
 /** The entry an approved run makes: what it cost each department, and what is now owed to people, HMRC, the pension provider and others. */
 async function entries(c: Ctx, r: Run & { schedule: ScheduleRow }, side: Awaited<ReturnType<typeof employerSide>>): Promise<NewJournal> {
   const a = await payAccounts(c), slips = await c.db.q<any>('select * from payslips where org_id = $1 and run_id = $2', [c.org.id, r.id]), lines = Map.groupBy(await c.db.q<any>('select l.* from payslip_lines l join payslips s on s.id = l.payslip_id where l.org_id = $1 and s.run_id = $2', [c.org.id, r.id]), (l) => l.payslip_id as string);

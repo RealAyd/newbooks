@@ -102,7 +102,9 @@ async function matchOnce(ctx: Ctx, bankId: string): Promise<number> {
   // Where the bank shows a line for each person, a pay run has been paid once every one of them is there.
   for (const g of pay?.each ?? []) {
     const near = lines.filter((t) => t.amount < 0 && t.date >= g.from && t.date <= g.to), used = new Set<Tx>();
-    const found = g.people.map((p) => { const tx = near.find((t) => t.amount === -p.amount && !used.has(t)); if (tx) used.add(tx); return { p, tx }; });
+    // People can be paid the same amount, so whoever a line names comes first.
+    const take = (p: (typeof g.people)[number], sure: boolean) => { const tx = near.find((t) => t.amount === -p.amount && !used.has(t) && (!sure || p.named(t.description))); if (tx) used.add(tx); return tx; };
+    const said = g.people.map((p) => take(p, true)), found = g.people.map((p, i) => ({ p, tx: said[i] ?? take(p, false) }));
     if (found.some((x) => !x.tx)) continue;
     for (const [date, xs] of Map.groupBy(found, (x) => x.tx!.date)) for (const j of (await recordPaid(payer, g.runId, { date, bankAccountId: bankId, employeeIds: xs.map((x) => x.p.id) })).journals) {
       const { tx } = xs.find((x) => x.p.id === j.employeeId)!;
@@ -110,9 +112,9 @@ async function matchOnce(ctx: Ctx, bankId: string): Promise<number> {
     }
     return found.length;
   }
-  // The bank has to say who a deduction went to, because small round amounts turn up for other reasons. Net pay is a single figure to the penny.
+  // The bank has to say who a deduction went to, because small round amounts turn up for other reasons. Net pay for everybody is a single figure to the penny.
   const says = (x: Expected, tx: Tx) => (x.kind === 'paye' ? /hmrc|hm revenue|\bpaye\b/i.test(tx.description) : x.kind !== 'wages' && ((x.kind === 'pensions' && /pension/i.test(tx.description)) || naming(x.payee)(tx.description) || (!!x.quote && bare(x.quote).length > 4 && bare(tx.description).includes(bare(x.quote)))));
-  const owing = (tx: Tx) => { const near = (pay?.whole ?? []).filter((x) => x.amount === -tx.amount && tx.date >= x.from && tx.date <= x.to), sure = near.filter((x) => says(x, tx)); return sure.length ? { sure, may: [] } : everyone.some((is) => is(tx.description)) ? { sure: [], may: [] } : { sure: near.filter((x) => x.kind === 'wages'), may: near }; };
+  const owing = (tx: Tx) => { const near = waysTo(pay, tx), sure = near.filter((x) => says(x, tx)); return sure.length ? { sure, may: [] } : everyone.some((is) => is(tx.description)) ? { sure: [], may: [] } : { sure: near.filter((x) => x.kind === 'wages' && !x.whose), may: near }; };
   // Everything the lines could belong to is read once and kept up to date here, because a statement can have hundreds of lines.
   const waiting = Map.groupBy(await unreached(ctx, b, addDays(lines[0].date, -10), addDays(lines.at(-1)!.date, 10), [...new Set(lines.map((t) => t.amount))]), (e) => e.amount);
   const rules = await ctx.db.q('select r.*, a.code, a.name, a.control from bank_rules r join accounts a on a.id = r.account_id where r.org_id = $1 order by length(r.contains) desc, r.contains, r.id', [ctx.org.id]);
@@ -126,10 +128,9 @@ async function matchOnce(ctx: Ctx, bankId: string): Promise<number> {
 
     const { sure, may } = cs.length ? { sure: [], may: [] } : owing(tx);
     if (sure.length === 1 && may.length < 2) {
-      const [x] = sure, paid = x.kind === 'wages' ? (await recordPaid(payer, x.runId!, { date: tx.date, bankAccountId: bankId })).journals[0].id : (await payOwed(payer, { kind: x.kind, whose: x.whose, amount: x.amount, date: tx.date, bankAccountId: bankId })).journalId;
-      await matched(tx, paid, `paid as ${x.text}`); pay = await expected(ctx); continue;
+      await matched(tx, await settle(payer, sure[0], tx), `paid as ${sure[0].text}`); pay = await expected(ctx); continue;
     }
-    if (sure.length || may.length) { await suggest(ctx, tx, { kind: 'pay', id: '', text: `This is the amount owed for ${listed((sure.length ? sure : may).map((x) => x.text), 'or')}. If that is what it paid, record it under Payroll and it will be matched.` }); continue; }
+    if (sure.length || may.length) { await suggest(ctx, tx, { kind: 'pay', id: '', text: `This is the amount owed for ${listed((sure.length ? sure : may).map((x) => x.text), 'or')}. If that is what it paid, say so and it will be recorded.` }); continue; }
 
     const found = tx.amount > 0 ? who.paid(tx) : null;
     if (found?.certain) {
@@ -147,6 +148,33 @@ async function matchOnce(ctx: Ctx, bankId: string): Promise<number> {
     else if (found) await suggest(ctx, tx, { kind: 'customer', id: found.customerId, text: found.why });
   }
   return n;
+}
+/** What payroll is waiting to pay that is for this amount, at about this time. One person's pay is only ever suggested. */
+const waysTo = (pay: Awaited<ReturnType<typeof expected>>, tx: Pick<Tx, 'amount' | 'date' | 'description'>): Expected[] => {
+  const near = (x: { from: Day; to: Day }) => tx.date >= x.from && tx.date <= x.to;
+  return [...(pay?.whole ?? []).filter((x) => x.amount === -tx.amount && near(x)), ...(pay?.each ?? []).filter(near).flatMap((g): Expected[] => { const same = g.people.filter((y) => y.amount === -tx.amount), p = same.find((y) => y.named(tx.description)) ?? same[0]; return p ? [{ amount: p.amount, from: g.from, to: g.to, kind: 'wages', payee: '', quote: null, runId: g.runId, whose: p.id, text: `${g.text}, to one person` }] : []; })];
+};
+/** Records the payment a bank line made, and gives the entry it belongs to. */
+async function settle(c: Ctx, x: Expected, tx: Pick<Tx, 'date' | 'bank_account_id'>): Promise<string> {
+  if (x.kind === 'wages') return (await recordPaid(c, x.runId!, { date: tx.date, bankAccountId: tx.bank_account_id, ...(x.whose ? { employeeIds: [x.whose] } : {}) })).journals[0].id;
+  return (await payOwed(c, { kind: x.kind, whose: x.whose, amount: x.amount, date: tx.date, bankAccountId: tx.bank_account_id })).journalId;
+}
+const wayKey = (x: Expected): string => [x.kind, x.runId ?? '', x.whose ?? ''].join(' ');
+/** The payments from payroll that each line could be, for somebody to choose from. */
+export async function payWays(ctx: Ctx, txs: Pick<Tx, 'id' | 'amount' | 'date' | 'description'>[]): Promise<Record<string, { key: string; text: string }[]>> {
+  const out = txs.some((t) => t.amount < 0) ? await expected(ctx) : null;
+  return Object.fromEntries(txs.map((t) => [t.id, t.amount < 0 ? waysTo(out, t).map((x) => ({ key: wayKey(x), text: x.text })) : []]));
+}
+/** Somebody says that a line paid something payroll was waiting to pay. It is recorded as paid, and matched. */
+export async function payLine(ctx: Ctx, txId: string, key: string): Promise<string> {
+  need(ctx, 'bank.process');
+  return inTx(ctx, async (c) => {
+    const t = await getTx(c, txId), x = t.amount < 0 ? waysTo(await expected(c), t).find((y) => wayKey(y) === key) : undefined;
+    if (!x) throw new UserError('Nothing payroll is waiting to pay is for this amount any more.');
+    // Whoever keeps the bank account in order may not see payroll, but they can say what a line on the statement was.
+    await link(c, t, await settle({ ...c, role: 'finance_manager' }, x, t), `paid as ${x.text}`);
+    return x.text;
+  });
 }
 const suggest = async (ctx: Ctx, tx: Tx, s: NonNullable<Tx['suggestion']>) => { if (tx.suggestion?.id !== s.id || tx.suggestion.text !== s.text) await ctx.db.q('update bank_transactions set suggestion = $2 where id = $1', [tx.id, JSON.stringify(s)]); };
 

@@ -1,10 +1,10 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { World, codes, world } from './world';
 import { Different, addStaff, openTasks, passPay, soundBooks, startPayroll } from './payroll-world';
-import { NewPerson, addItem, addOrder, addPerson, choosePension, dropAbsence, people, person, recordAbsence, saveBefore, saveDetails, saveEmployer, savePayee, savePension, saveSchedule, setLeaving, setPay, useSchedule } from '@/server/domain/employees';
+import { NewPerson, addItem, addOrder, addPerson, choosePension, dropAbsence, people, person, recordAbsence, saveBefore, saveDetails, saveEmployer, savePayee, savePension, saveSchedule, saveTax, setLeaving, setPay, useSchedule } from '@/server/domain/employees';
 import { schedules } from '@/server/domain/pay-records';
 import { sweep } from '@/server/domain/automation';
-import { ahead, approvePay, bringHours, cancelPay, clearLine, hourly, prepareExtra, prepareRun, recordPaid, sendBack, submitPay, totals, typeHours, typeLine, undoPaid, wageList } from '@/server/domain/payroll';
+import { ahead, approvePay, bringHours, cancelPay, clearLine, compared, hourly, prepareExtra, prepareRun, recordPaid, sendBack, submitPay, totals, typeHours, typeLine, undoPaid, wageList } from '@/server/domain/payroll';
 import type { Flag } from '@/server/payroll/build';
 import type { Day } from '@/lib/dates';
 
@@ -538,5 +538,38 @@ describe('leaving', () => {
     await expect(recordAbsence(w.as('accountant'), una, { kind: 'sick', from: '2026-11-02', to: null })).rejects.toThrow('They are on maternity leave from 5 Oct 2026, and have maternity pay rather than sick pay while it lasts.');
     await recordAbsence(w.as('accountant'), una, { kind: 'sick', from: '2027-01-11', to: '2027-01-15' });
     expect((await person(w.as('accountant'), una)).absenceRows[1]).toMatchObject({ entitled: false, why_not: 'There is no sick pay in the 39 weeks that maternity pay runs for, which end on 4 Jul 2027. Record this as maternity leave with the same date for the baby, and their maternity pay goes on.' });
+  });
+});
+
+describe('what is different from last time', () => {
+  it('is said once for each person, in words, and only when something changed', async () => {
+    w = await world({ today: '2026-04-20' });
+    await setUp('2026-04-28', { allowance: false });
+    const anna = await add('Anna'), ben = await add('Ben', { pay: { basis: 'hourly', amount: 1_350, hours: null } }), cara = await add('Cara'), dev = await add('Dev'), finn = await add('Finn'), gina = await add('Gina'), hugo = await add('Hugo'); await add('Idris');
+    const april = await month('2026-04-20'), why = async (id: string) => Object.fromEntries((await compared(w.as('accountant'), id)).map((x) => [x.name.split(' ')[0], x.why]));
+    expect(await compared(w.as('accountant'), april)).toEqual([]);
+    await typeHours(w.as('accountant'), april, [{ employeeId: ben, hours: 120 }]); await typeLine(w.as('accountant'), { runId: april, employeeId: anna, kind: 'bonus', name: 'Spring bonus', amount: 100_000 });
+    await setLeaving(w.as('accountant'), finn, '2026-04-30'); await pass(april);
+
+    w.at('2026-05-18'); await add('Ella', { details: { startedOn: '2026-05-04' }, tax: { from: 'checklist', statement: 'A' } });
+    await recordAbsence(w.as('accountant'), cara, { kind: 'sick', from: '2026-05-04', to: '2026-05-08', average: 69_231 }); await recordAbsence(w.as('accountant'), dev, { kind: 'sick', from: '2026-05-04', to: '2026-05-08', average: 69_231, fullPay: true });
+    await setPay(w.as('accountant'), gina, { from: '2026-05-01', basis: 'salary', amount: 37_200 * P, hours: 37.5 }); await saveTax(w.as('accountant'), hugo, { from: 'code', code: '1100L', week1: true });
+    const may = await month('2026-05-18'), lost = 300_000 - (await slip(may, cara)).gross;
+    // Dev is on full pay, so what they get hasn't changed, and Idris has nothing to say either.
+    expect(await why(may)).toEqual({
+      Anna: ['No spring bonus'], Ben: ['Their hours haven\'t been entered yet'], Cara: [`Sick leave took off £${(lost / 100).toFixed(2)}`], Ella: ['Started on 4 May 2026'], Finn: ['Left on 30 Apr 2026'], Gina: ['Salary £100.00 more'], Hugo: ['Tax code 1100L without earlier months, was 1257L'],
+    });
+    await typeHours(w.as('accountant'), may, [{ employeeId: ben, hours: 100 }]); expect((await why(may)).Ben).toEqual(['Hours worked £270.00 less']);
+    await pass(may);
+
+    const june = await month('2026-06-18'), now = await why(june);
+    expect(now.Cara).toEqual([`Last time sick leave took off £${(lost / 100).toFixed(2)}`]); expect(now.Dev).toBeUndefined();
+    await expect(compared(w.as('assistant'), june)).rejects.toThrow(); await sound();
+  });
+  it('remembers that somebody brought a P45, whatever HMRC says later', async () => {
+    const p45 = async (id: string) => (await person(w.as('accountant'), id)).row.p45, kim = await add('Kim', { details: { startedOn: '2026-06-15' }, tax: { from: 'p45', code: '1257L', earlierPay: 500_000, earlierTax: 60_000 } });
+    expect(await p45(kim)).toBe(true); await saveTax(w.as('accountant'), kim, { from: 'code', code: '1100L' }); expect(await p45(kim)).toBe(true);
+    expect((await person(w.as('accountant'), kim)).row).toMatchObject({ statement: 'B', earlier_pay: 500_000, earlier_tax: 60_000 });
+    await saveTax(w.as('accountant'), kim, { from: 'checklist', statement: 'B' }); expect(await p45(kim)).toBe(false);
   });
 });

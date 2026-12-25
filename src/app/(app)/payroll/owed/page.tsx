@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { notSent, sentAll, sentOn } from '../do';
-import { Field, Form, Open, Send } from '@/components/form';
+import { Field, Form, Open, Over, Send } from '@/components/form';
 import { type Pick, Options } from '@/components/lines';
 import { More, limitOf } from '@/components/list';
 import { ninoText } from '@/components/pay';
@@ -78,8 +78,8 @@ export default async function OwedPage({ searchParams }: { searchParams: Query }
   return <Page title="HMRC and pensions" lead={left > 0 ? `${money(left)} is owed on pay that has been approved. NewBooks doesn't move money, so pay it at your bank. It is recorded here when it shows on your bank statement, or when you say so.` : 'Everything taken from pay has been sent on.'}>
     <Hmrc s={paye} {...base} /><Pension s={pensions} {...base} /><Others s={other} orders={by} {...base} />
     <Sect title="Paid before"><Table caption="Payments to HMRC, pensions and others" rows={sent.slice(0, n)} tone={(x) => (x.cancelled_on ? 'off' : undefined)} empty="Nothing has been recorded yet." cols={[
-      { key: 'date', label: 'Paid', kind: 'date' }, { key: 'to', label: 'To', cell: (x) => <>{to(x)}{x.kind === 'pay_other' && by.get(x.whose) && <span className="sub">{`From the pay of ${by.get(x.whose)!.name}`}</span>}{x.cancelled_on && <span className="sub">{`Taken back on ${showDate(x.cancelled_on)}: ${x.cancel_reason}`}</span>}</> }, { key: 'reference', label: 'Reference' }, { key: 'bank', label: 'From' }, { key: 'amount', label: 'Amount', kind: 'money' },
-      ...(run && sent.some((x) => !x.cancelled_on) ? [{ key: 'do', label: '', cell: (x: Sent) => (x.cancelled_on ? null : <div className="row-do"><Open label="Undo" kind="link" small><Form act={notSent}><input type="hidden" name="id" value={x.id} /><Field label="What happened"><input name="why" required maxLength={200} placeholder="The bank sent it back, for example" /></Field><div className="buttons"><Send small>Take it back</Send></div></Form></Open></div>) }] : [])]} />
+      { key: 'date', label: 'Paid', kind: 'date' }, { key: 'to', label: 'To', cell: (x) => <>{to(x)}{x.kind === 'pay_other' && by.get(x.whose) && <span className="sub">{`From the pay of ${by.get(x.whose)!.name}`}</span>}{x.cancelled_on && <span className="sub">{`Taken back on ${showDate(x.cancelled_on)}: ${x.cancel_reason}`}</span>}</> }, ...(sent.some((x) => x.reference) ? [{ key: 'reference', label: 'Reference' }] : []), { key: 'bank', label: 'From' }, { key: 'amount', label: 'Amount', kind: 'money' },
+      ...(run && sent.some((x) => !x.cancelled_on) ? [{ key: 'do', label: '', cell: (x: Sent) => (x.cancelled_on ? null : <div className="row-do"><Over label="Undo" title={`${money(x.amount)} to ${to(x)} on ${showDate(x.date)}`} lead="Take it back if it was never paid, or if the bank sent it back. It is then owed again."><Form act={notSent}><input type="hidden" name="id" value={x.id} /><Field label="What happened"><input name="why" required maxLength={200} placeholder="The bank sent it back, for example" /></Field><div className="buttons"><Send>Take it back</Send></div></Form></Over></div>) }] : [])]} />
       <More rows={sent} n={n} q={q} path="/payroll/owed" /></Sect>
   </Page>;
 }

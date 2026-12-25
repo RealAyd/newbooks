@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { dropRule, toCustomer, toJournal, undoMatch } from './do';
+import { dropRule, toCustomer, toJournal, toPay, undoMatch } from './do';
 import { Answer } from '@/components/bank-line';
 import { Field, Form, Open, Send } from '@/components/form';
 import { More, limitOf } from '@/components/list';
@@ -7,7 +7,7 @@ import { Table } from '@/components/table';
 import { Empty, Go, Page, Sect, Tabs } from '@/components/ui';
 import { allowed } from '@/server/context';
 import { accountsFor, customerList, departmentList, fundList } from '@/server/choices';
-import { bankAccounts, possible, reconcile, type Tx } from '@/server/domain/banking';
+import { bankAccounts, payWays, possible, reconcile, type Tx } from '@/server/domain/banking';
 import { reclaims } from '@/server/domain/tax-codes';
 import { Query, isId, query, screen } from '@/server/session';
 import { isDay, showDate, showDay } from '@/lib/dates';
@@ -21,22 +21,23 @@ export default async function Bank({ searchParams }: { searchParams: Query }) {
   const [counts, r, open, done, rules] = await Promise.all([
     c.db.q<{ id: string; n: number }>('select bank_account_id as id, count(*) as n from bank_transactions where org_id = $1 and journal_id is null group by 1', [c.org.id]), reconcile(c, bank.id, at),
     c.db.q<Tx>(`select * from bank_transactions where org_id = $1 and bank_account_id = $2 and journal_id is null order by date, description, amount, id limit 40`, [c.org.id, bank.id]),
-    c.db.q(`select t.id, t.date, t.description, t.amount, t.match_note, t.journal_id, j.source, j.source_id from bank_transactions t join journals j on j.id = t.journal_id where t.org_id = $1 and t.bank_account_id = $2 order by t.date desc, t.description, t.amount, t.id limit ${shown + 1}`, [c.org.id, bank.id]),
+    c.db.q(`select t.id, t.date, t.description, t.amount, t.match_note, t.journal_id, j.source, j.source_id, r.id as run_id from bank_transactions t join journals j on j.id = t.journal_id left join pay_runs r on r.org_id = j.org_id and r.id = j.source_id and j.source = 'pay_payment' where t.org_id = $1 and t.bank_account_id = $2 order by t.date desc, t.description, t.amount, t.id limit ${shown + 1}`, [c.org.id, bank.id]),
     c.db.q('select r.id, r.contains, a.code, a.name, d.name as department, f.name as fund from bank_rules r join accounts a on a.id = r.account_id left join departments d on d.id = r.department_id left join funds f on f.id = r.fund_id where r.org_id = $1 order by r.contains, r.id', [c.org.id])]);
-  const pick = process && open.length ? await Promise.all([customerList(c), accountsFor(c, 'coding'), departmentList(c), fundList(c), possible(c, bank.id, open.map((t) => t.id))]) : null;
+  const pick = process && open.length ? await Promise.all([customerList(c), accountsFor(c, 'coding'), departmentList(c), fundList(c), possible(c, bank.id, open.map((t) => t.id)), payWays(c, open)]) : null;
   const waiting = counts.find((x) => x.id === bank.id)?.n ?? 0, names = new Map((pick?.[0] ?? []).map((x) => [x.id, x.label])), few = (r.notAtBank.length + r.notInLedger.length) > 0;
-  const trail = (t: any): string => (t.source === 'payment' ? `/trail/payment/${t.source_id}` : t.source === 'receipt' ? `/receivables/receipts/${t.source_id}` : `/ledger/journals/${t.journal_id}`);
+  const trail = (t: any): string => (t.source === 'payment' ? `/trail/payment/${t.source_id}` : t.source === 'receipt' ? `/receivables/receipts/${t.source_id}` : t.run_id && allowed(c, 'payroll.view') ? `/payroll/runs/${t.run_id}` : `/ledger/journals/${t.journal_id}`);
   return <Page title={banks.length > 1 ? 'Bank accounts' : bank.name} actions={process && <Go href={`/banking/import?account=${bank.id}`}>Import a statement</Go>}
     lead={waiting ? `${waiting} line${waiting === 1 ? '' : 's'} on the statement ${waiting === 1 ? 'needs' : 'need'} explaining. NewBooks matched the rest.` : r.lastLine ? `Every line on the statement is matched, up to ${showDay(r.lastLine)}.` : 'Import a statement and NewBooks will match it to payments, receipts and regular costs.'}>
     {banks.length > 1 && <Tabs label="Bank accounts" on={bank.id} items={banks.map((b) => ({ key: b.id, label: b.name, href: `${PATH}?account=${b.id}`, count: counts.find((x) => x.id === b.id)?.n ?? 0 }))} />}
     {open.length > 0 && <Sect title="Lines to explain"><ul className="bank-lines">{open.map((t) => {
-      const s = t.suggestion, found = pick?.[4][t.id] ?? [], name = s?.kind === 'customer' ? names.get(s.id) : found.find((x) => x.id === s?.id)?.number;
+      const s = t.suggestion, found = pick?.[4][t.id] ?? [], ways = pick?.[5][t.id] ?? [], name = s?.kind === 'customer' ? names.get(s.id) : found.find((x) => x.id === s?.id)?.number;
       return <li key={t.id}>
         <div className="bank-line"><span className="when">{showDate(t.date)}</span><b>{t.description}</b><span className="n">{money(Math.abs(t.amount))}<small>{t.amount > 0 ? 'paid in' : 'paid out'}</small></span></div>
         <p>{s?.text ?? (t.by_hand ? 'Someone undid the match NewBooks made, so it is waiting for a person.' : found.length ? `${found.length === 1 ? 'One entry' : `${found.length} entries`} in the ledger for this amount, but the dates are far apart.` : 'Nothing in the ledger is for this amount, and no rule covers it.')}</p>
         {pick && <div className="buttons">
           {s && name && <Form act={s.kind === 'customer' ? toCustomer : toJournal} className="plain-form"><input type="hidden" name="id" value={t.id} /><input type="hidden" name={s.kind === 'customer' ? 'customer' : 'journal'} value={s.id} /><Send>{s.kind === 'customer' ? `Yes, it is from ${name}` : `Match it to ${name}`}</Send></Form>}
-          <Open label={s && name ? 'It was something else' : 'Say what it was'}><Answer id={t.id} into={t.amount > 0} text={t.description} vat={reclaims(c.org, t.date)} customers={pick[0]} accounts={pick[1].filter((a) => a.id !== bank.account_id)} departments={pick[2]} funds={pick[3]} found={found.map((x) => ({ id: x.id, label: `${showDate(x.date)}, ${x.number}, ${x.description}` }))} /></Open>
+          {ways.map((w) => <Form key={w.key} act={toPay} className="plain-form"><input type="hidden" name="id" value={t.id} /><input type="hidden" name="way" value={w.key} /><Send>{ways.length > 1 ? `It paid ${w.text}` : 'Yes, that is what it paid'}</Send></Form>)}
+          <Open label={(s && name) || ways.length ? 'It was something else' : 'Say what it was'}><Answer id={t.id} into={t.amount > 0} text={t.description} vat={reclaims(c.org, t.date)} customers={pick[0]} accounts={pick[1].filter((a) => a.id !== bank.account_id)} departments={pick[2]} funds={pick[3]} found={found.map((x) => ({ id: x.id, label: `${showDate(x.date)}, ${x.number}, ${x.description}` }))} /></Open>
         </div>}
       </li>; })}</ul>{waiting > open.length && <p className="more">{`Showing the oldest ${open.length} of ${waiting}.`}</p>}</Sect>}
     <Sect id="agreed" title="Does the bank agree with the ledger?" lead={r.difference ? `There is ${money(Math.abs(r.difference))} that the items below don't explain.` : `Yes, at ${showDate(at)}. ${few ? 'The items below account for the whole difference.' : 'The two balances are the same.'}`}>

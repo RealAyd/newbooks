@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { employerForm, scheduleForm, schemeForm, useDay } from '../do';
 import { Choose, When } from '@/components/choose';
-import { Field, Form, Open, Send } from '@/components/form';
+import { Field, Form, Open, Over, Send } from '@/components/form';
 import { Options } from '@/components/lines';
 import { box } from '@/components/pay';
 import { Table } from '@/components/table';
@@ -54,7 +54,7 @@ export default async function PayrollSettings() {
     <Sect title="When people are paid" lead="If a pay day isn't a working day, the money goes on the last working day before it.">
       {!live.length && <Note tone="hold">Add the first pay day. People can be added after that.</Note>}
       {live.length > 0 && <Table caption="Pay days in use" rows={live} cols={[{ key: 'name', label: 'Pay day', cell: (s) => <>{s.name}<span className="sub">{when(s)}</span></> }, { key: 'next', label: 'This period', cell: (s) => { const p = periodOn(s, c.today); return `${showDate(p.start)} to ${showDate(p.end)}, paid on ${showDate(p.bank)}`; } },
-        { key: 'do', label: '', cell: (s) => <div className="row-do"><Open label="Change" kind="link"><DayForm s={s} /></Open><Form act={useDay} className="plain-form" sure={`Stop using ${s.name}? What was paid on it stays on record.`}><input type="hidden" name="id" value={s.id} /><Send kind="link">Stop using it</Send></Form></div> }]} />}
+        { key: 'do', label: '', cell: (s) => <div className="row-do"><Over label="Change" title={s.name}><DayForm s={s} /></Over><Form act={useDay} className="plain-form" sure={`Stop using ${s.name}? What was paid on it stays on record.`}><input type="hidden" name="id" value={s.id} /><Send kind="link">Stop using it</Send></Form></div> }]} />}
       <Open label={live.length ? 'Add another pay day' : 'Add a pay day'} kind={live.length ? 'plain' : 'main'}><DayForm /></Open>
       {past.length > 0 && <Table caption="Pay days no longer used" rows={past} cols={[{ key: 'name', label: 'No longer used' }, { key: 'when', label: 'When it was', cell: when }, { key: 'do', label: '', cell: (s) => <Form act={useDay} className="plain-form"><input type="hidden" name="id" value={s.id} /><input type="hidden" name="on" value="yes" /><Send kind="link">Use it again</Send></Form> }]} />}
     </Sect>
@@ -70,7 +70,7 @@ export default async function PayrollSettings() {
         <label className="tick"><input type="checkbox" name="occupational" value="yes" defaultChecked={e.pension_occupational} /><span>It is an occupational scheme, run by trustees<small>Nest is one. What people pay into it then comes off before a court order is worked out.</small></span></label>
         <div className="buttons"><Send>{e.pension_name ? 'Save the pension' : 'Set up the pension'}</Send></div>
       </Form>
-      {e.pension_name && <Form act={schemeForm} className="plain-form" sure={`Take ${e.pension_name} out? Nobody will be enrolled until another pension is set up.`}><Send kind="link" name="do" value="remove">We no longer have a pension</Send></Form>}
+      {e.pension_name && <Form act={schemeForm} className="below" sure={`Take ${e.pension_name} out? Nobody will be enrolled until another pension is set up.`}><Send kind="link" name="do" value="remove">We no longer have a pension</Send></Form>}
     </Sect>
     <Sect title="You as an employer" aside={e.paye_office ? undefined : <Tell tone="hold">HMRC&apos;s references are missing</Tell>}><Form act={employerForm} keep label="You as an employer"><EmployerFields e={e} banks={banks} y={y} /><div className="buttons"><Send>Save</Send></div></Form></Sect>
     <p className="more">{`NewBooks has HMRC's rates for ${taxYearName(y.year)}, checked on GOV.UK. `}<Link href="/reports?q=payroll">See the payroll reports</Link></p>
