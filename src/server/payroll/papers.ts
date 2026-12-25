@@ -71,7 +71,7 @@ export function payslip(p: Payslip): Mark[][] {
 export interface P60 {
   year: number; surname: string; forenames: string; nino: string | null; number: string; before: { pay: number; tax: number } | null; here: { pay: number; tax: number }; code: string; week1: 'W1' | 'M1' | null;
   ni: { letter: string; atLel: number; toPt: number; toUel: number; employee: number }[]; statutory: Record<'smp' | 'spp' | 'shpp' | 'sap' | 'spbp' | 'sncp', number>; student: number; postgrad: number;
-  employer: string[]; office: string; reference: string; notes: string[]; /** Marked when the figures changed after one had been given. */ replacement: boolean;
+  employer: string[]; office: string; reference: string; notes: string[]; /** Marked when the figures changed after one had been given. */ replacement: boolean; /** Their name and address, for one that is posted. HMRC allows it. */ to?: string[];
 }
 /**
  * The end of year certificate, on one sheet. HMRC lets software lay it out in its own way as long as the title, wording and figures in its
@@ -133,7 +133,9 @@ export function p60(p: P60): Mark[] {
   const loan = (t: number, name: string, n: number) => { say(l, t, name, { bold: true }); say(l, t + 10, 'in this employment (whole £s only)'); say(half - 6, t - 5, '£', { size: 7.5, right: true }); box(half - 84, t - 3, 84, n ? String(Math.floor(n / 100)) : '', { right: true }); };
   loan(at + 32, 'Student Loan deductions', p.student); loan(at + 60, 'Postgraduate Loan deductions', p.postgrad);
   say(l, at + 90, 'To employee', { bold: true });
-  let note = at + 104;
+  const to = (p.to ?? []).slice(0, 7);
+  to.forEach((t, i) => say(l, at + 104 + i * 11, t, { size: 9 }));
+  let note = at + 104 + (to.length ? to.length * 11 + 6 : 0);
   for (const t of p.notes) note = para(l, note, half - l, t, { size: 8 }) + 3;
   put({ x: k, y: at, rule: r - k, pen: 1.2, ink: 0.1 });
   say(k, at + 12, 'Your employer\'s full name and address', { bold: true }); say(k + width('Your employer\'s full name and address ', 8.5, true), at + 12, '(including postcode)', { size: 7.5 });
@@ -149,8 +151,10 @@ export function p60(p: P60): Mark[] {
 // Letters ----------------------------------------------------------------------------------------
 
 export interface Letter { from: { name: string; lines: string[] }; to: { name: string; lines: string[] }; date: string; subject: string; /** `#` starts a heading, and `-` a point in a list. */ body: string[]; sign: string[] }
-export function letter(p: Letter): Mark[][] {
-  const pages: Mark[][] = [[]], put = (m: Mark) => pages.at(-1)!.push(m), W = R - L;
+/** On one page where a slightly smaller type makes it fit. Otherwise the last paragraph goes over with the signature, so that never sits on a page alone. */
+export const letter = (p: Letter): Mark[][] => { const one = [1, 0.97, 0.94].map((k) => typed(p, k)).find((x) => x.length === 1); return one ?? typed(p, 1); };
+function typed(p: Letter, k: number): Mark[][] {
+  const pages: Mark[][] = [[]], put = (m: Mark) => pages.at(-1)!.push(m), W = R - L, foot = PAGE.h - (k < 1 ? 46 : 56);
   let y = 64;
   put({ x: R, y, text: p.from.name, size: 11, bold: true, right: true });
   p.from.lines.forEach((t, i) => put({ x: R, y: y + 14 + i * 12.5, text: t, size: 9.5, grey: true, right: true }));
@@ -159,13 +163,13 @@ export function letter(p: Letter): Mark[][] {
   y += (1 + p.to.lines.length) * 13.5 + 18;
   put({ x: L, y, text: p.date, size: 10.5 }); y += 26;
   const block = (text: string, o: { bold?: boolean; size?: number; indent?: number; after?: number; keep?: number } = {}) => {
-    const size = o.size ?? 10.5, ls = wrap(text, size, W - (o.indent ?? 0), o.bold), step = size * 1.38;
-    if (y + Math.min(ls.length, 3) * step + (o.keep ?? 0) > PAGE.h - 56) { pages.push([]); y = 64; }
-    ls.forEach((t, i) => { if (y > PAGE.h - 56) { pages.push([]); y = 64; } if (o.indent && !i) put({ x: L + 4, y, text: '•', size }); put({ x: L + (o.indent ?? 0), y, text: t, size, bold: o.bold }); y += step; });
-    y += o.after ?? 7;
+    const size = (o.size ?? 10.5) * k, ls = wrap(text, size, W - (o.indent ?? 0), o.bold), step = size * 1.38;
+    if (y + Math.min(ls.length, 3) * step + (o.keep ?? 0) * k > foot) { pages.push([]); y = 64; }
+    ls.forEach((t, i) => { if (y > foot) { pages.push([]); y = 64; } if (o.indent && !i) put({ x: L + 4, y, text: '•', size }); put({ x: L + (o.indent ?? 0), y, text: t, size, bold: o.bold }); y += step; });
+    y += (o.after ?? 7) * k;
   };
   block(`Dear ${p.to.name}`); block(p.subject, { bold: true, size: 12, after: 9 });
-  p.body.forEach((t, i) => { if (p.body[i - 1]?.startsWith('- ') && !t.startsWith('- ')) y += 4; return t.startsWith('# ') ? ((y += 4), block(t.slice(2), { bold: true, after: 3, keep: 30 })) : t.startsWith('- ') ? block(t.slice(2), { indent: 16, after: 3 }) : block(t); });
+  p.body.forEach((t, i) => { if (p.body[i - 1]?.startsWith('- ') && !t.startsWith('- ')) y += 4; return t.startsWith('# ') ? ((y += 4), block(t.slice(2), { bold: true, after: 3, keep: 30 })) : t.startsWith('- ') ? block(t.slice(2), { indent: 16, after: 3 }) : block(t, { keep: i === p.body.length - 1 ? 6 + p.sign.length * 15 : 0 }); });
   y += 6; for (const t of p.sign) block(t, { after: 0 });
   return pages;
 }

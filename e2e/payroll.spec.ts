@@ -81,7 +81,9 @@ test('a bank line that paid child maintenance is settled with one press, by some
   await priya.goto('/banking/import'); await priya.locator('input[type=file]').first().setInputFiles(file('statement.csv', 'Date,Description,Amount\n24/12/2026,FASTER PAYMENT 5512,-164.00\n')); await priya.getByRole('button', { name: 'Import and match' }).click(); await priya.waitForURL(/\/banking\?/);
   const line = priya.locator('.bank-lines > li', { hasText: 'FASTER PAYMENT 5512' }); await expect(line).toContainText('This is the amount owed for Child Maintenance Service, December 2026.');
   await line.getByRole('button', { name: 'Yes, that is what it paid' }).click(); await said(priya, 'Recorded as paid: Child Maintenance Service, December 2026.');
-  await tom.goto('/payroll/owed'); await expect(tom.locator('main')).not.toContainText('Child Maintenance Service, December');
+  await tom.goto('/payroll/owed'); await expect(tom.getByRole('button', { name: 'Record the ticked ones as paid' })).toHaveCount(0);
+  await priya.goto('/banking'); await open(priya.getByRole('row', { name: /FASTER PAYMENT 5512/ }), 'Undo'); await expect(box(priya)).toContainText('The payment will be reversed, and what it paid will be owed again.'); await box(priya).getByLabel('Why it is wrong').fill('Not ours'); await box(priya).getByRole('button', { name: 'Undo the match' }).click(); await said(priya, 'Undone. The line is back with the ones to explain.');
+  await tom.reload(); await expect(tom.getByRole('button', { name: 'Record the ticked ones as paid' })).toBeVisible();
 });
 
 test('the auditor can follow one payslip from the hours to the bank, and take the evidence away', async () => {
