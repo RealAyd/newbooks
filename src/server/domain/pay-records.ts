@@ -2,7 +2,7 @@ import { Ctx, UserError, asSystem } from '../context';
 import { audit, maybe } from '../core';
 import { Account, PAY_ACCOUNTS, PayAccount } from './ledger';
 import { Employer, Past, Person } from '../payroll/build';
-import { Frequency, Schedule, taxYear } from '../payroll/calendar';
+import { Frequency, Schedule, taxYear, taxYearStart } from '../payroll/calendar';
 import { LEAVE, Leave, average, isFamily, longEnough, statutory, testDay } from '../payroll/leave';
 import type { Scheme } from '../payroll/deductions';
 import { LAST, YEARS } from '../payroll/years';
@@ -23,6 +23,8 @@ export const schedules = (ctx: Ctx): Promise<ScheduleRow[]> => ctx.db.q<Schedule
 export const theEmployer = async (ctx: Ctx): Promise<EmployerRow> => { const e = await employer(ctx); if (!e) throw new UserError('Payroll hasn\'t been set up yet.'); return e; };
 export const schemeOf = (e: EmployerRow): Scheme | null => (e.pension_name ? { relief: e.pension_relief!, on: e.pension_on!, employer: e.pension_employer!, employee: e.pension_employee! } : null);
 export const asEmployer = (e: EmployerRow): Employer => ({ scheme: schemeOf(e), occupational: e.pension_occupational, wait: e.pension_wait, reenrol: e.reenrol_on });
+/** Somebody who was paid somewhere else earlier in the tax year payroll moved here. Their tax and National Insurance carry on from there. */
+export const cameWithPay = (e: Pick<EmployerRow, 'starts_on'>, p: { started_on: Day; paid_from: Day }): boolean => p.started_on < p.paid_from && p.paid_from > taxYearStart(taxYear(e.starts_on)) && taxYear(p.paid_from) === taxYear(e.starts_on);
 export const yearFor = (d: Day): (typeof YEARS)[number] => {
   const y = YEARS[taxYear(d)];
   if (!y) throw new UserError(`NewBooks has HMRC's rates up to 5 April ${LAST}, so it can't work out pay for ${showDate(d)}. ${taxYear(d) > LAST ? 'Install the version of NewBooks that has the new rates.' : 'Earlier pay stays in the system it was paid from.'}`);

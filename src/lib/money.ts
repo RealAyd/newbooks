@@ -76,4 +76,6 @@ export function spread(total: Pence, n: number): Pence[] {
 export const sum = <T>(xs: readonly T[], f: (x: T) => number): number => xs.reduce((a, x) => a + f(x), 0);
 export const pct = (part: number, of: number): number | null => (of === 0 ? null : (part / of) * 100);
 export const pctText = (p: number | null, dp = 0): string => (p === null ? 'n/a' : `${p.toFixed(dp)}%`);
+/** Hours as people write them, 37.5 or 37:30. Null when it is neither. */
+export function parseHours(v: string): number | null { const t = v.trim(), clock = /^(\d{1,3}):([0-5]\d)$/.exec(t); return clock ? +clock[1] + +clock[2] / 60 : /^(\d{1,3}(\.\d*)?|\.\d+)$/.test(t) ? Number(t) : null; }
 export const qtyText = (q: number): string => String(Number(q.toFixed(3)));

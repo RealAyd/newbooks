@@ -259,10 +259,11 @@ export async function makeP60s(ctx: Ctx, year: number): Promise<{ made: number; 
     const by = new Map<string, { how: How; name: string; email: string | null }>(), list = (await p60List(c, year)).filter((x) => !x.form || x.changed), out = { made: 0, replaced: 0, paper: 0 };
     for (const [id, p] of await reach(c, await theEmployer(c), list.map((x) => x.employeeId))) by.set(id, p);
     for (const x of list) {
-      const again = !!x.form?.given_on;
+      // One that takes the place of a form somebody already has says so, however many times it is made again before they get it.
+      const old = x.form?.given_on ? x.form.id : x.form?.replaces ?? null, again = !!old;
       // One that nobody has had yet is simply made again.
-      if (x.form && !again) await c.db.q('update pay_forms set void = true where id = $1', [x.form.id]);
-      const id = await keep(c, { employeeId: x.employeeId, kind: 'p60', year, figures: { ...x.facts, replacement: again }, replaces: again ? x.form!.id : x.form?.replaces ?? null }), how = await pass(c, { id, kind: 'p60', year, again }, by.get(x.employeeId)!);
+      if (x.form && !x.form.given_on) await c.db.q('update pay_forms set void = true where id = $1', [x.form.id]);
+      const id = await keep(c, { employeeId: x.employeeId, kind: 'p60', year, figures: { ...x.facts, replacement: again }, replaces: old }), how = await pass(c, { id, kind: 'p60', year, again }, by.get(x.employeeId)!);
       out[again ? 'replaced' : 'made']++; if (how === 'paper') out.paper++;
       if (again) await audit(c, 'employee', x.employeeId, 'p60', `P60 for ${taxYearName(year)} replaced, because the figures changed`);
     }

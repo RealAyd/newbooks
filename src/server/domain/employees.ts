@@ -1,9 +1,9 @@
 import { Ctx, UserError, asSystem, inTx, need } from '../context';
 import { audit, finishTasks, maybe, nextNumber, one, raiseTask } from '../core';
-import { AbsenceRow, EmployeeRow, STANDS, TOLD, absencesOf, decideAll, employer, fullName, load, payAccounts, schedules } from './pay-records';
+import { AbsenceRow, EmployeeRow, STANDS, ScheduleRow, TOLD, absencesOf, cameWithPay, decideAll, employer, fullName, load, payAccounts, schedules } from './pay-records';
 import { redraft } from './payroll';
 import { paperwork } from './pay-papers';
-import { FREQUENCIES, Frequency, periodOn, taxYear, taxYearName, taxYearStart } from '../payroll/calendar';
+import { FREQUENCIES, Frequency, Period, periodOn, taxYear, taxYearName, taxYearStart } from '../payroll/calendar';
 import { LEAVE, Leave } from '../payroll/leave';
 import { LETTERS, Letter, NI_BASIS, NiBasis, ageOn, letterFor } from '../payroll/ni';
 import { ORDERS, OrderKind, PENSION_ON, PensionOn, RELIEF, Relief } from '../payroll/deductions';
@@ -97,13 +97,31 @@ export async function saveSchedule(ctx: Ctx, s: ScheduleIn, id?: string | null):
   });
 }
 
+/** Stops using a pay day once nobody is paid on it, or starts using it again. What was paid on it stays on record. */
+export async function useSchedule(ctx: Ctx, id: string, on: boolean): Promise<void> {
+  need(ctx, 'payroll.run');
+  await inTx(ctx, async (c) => {
+    const s = await one<ScheduleRow>(c, 'select * from pay_schedules where org_id = $1 and id = $2 for update', [c.org.id, id], 'That pay day was not found.');
+    if (s.active === on) return;
+    if (!on) {
+      const who = await c.db.q<EmployeeRow>('select * from employees where org_id = $1 and schedule_id = $2 and (left_on is null or left_on >= $3) order by last_name, first_names, number', [c.org.id, id, c.today]);
+      if (who.length) throw new UserError(`${listed([...who.slice(0, 3).map(fullName), ...(who.length > 3 ? [`${who.length - 3} more`] : [])])} ${who.length === 1 ? 'is' : 'are'} still paid on it.`);
+      const open = await maybe<{ number: string }>(c, "select number from pay_runs where org_id = $1 and schedule_id = $2 and status in ('draft','submitted','approved') order by pay_day, number limit 1", [c.org.id, id]);
+      if (open) throw new UserError(`${open.number} isn't finished yet.`);
+    }
+    await c.db.q('update pay_schedules set active = $2 where id = $1', [id, on]);
+    await audit(c, 'payroll', c.org.id, 'updated', `${s.name} ${on ? 'is used as a pay day again' : 'is no longer used as a pay day'}`);
+  });
+}
+
 // People ------------------------------------------------------------------------------------------
 
-export interface DetailsIn { title?: string | null; firstNames: string; lastName: string; nino?: string | null; born: Day; gender: 'F' | 'M' | null; address?: string | null; postcode?: string | null; country?: string | null; email?: string | null; job?: string | null; workplacePostcode?: string | null; scheduleId: string; startedOn: Day; userId?: string | null; irregular?: boolean }
+export interface DetailsIn { title?: string | null; firstNames: string; lastName: string; nino?: string | null; born: Day; gender: 'F' | 'M' | null; address?: string | null; postcode?: string | null; country?: string | null; email?: string | null; job?: string | null; scheduleId: string; startedOn: Day; userId?: string | null; irregular?: boolean }
 export interface PayIn { from: Day; basis: 'salary' | 'hourly'; amount: number; hours: number | null; works?: number[]; departmentId?: string | null; fundId?: string | null }
 export interface TaxIn {
   /** A P45 from this tax year, a starter checklist, or a code HMRC has sent. */ from: 'p45' | 'checklist' | 'code'; code?: string | null; week1?: boolean; statement?: 'A' | 'B' | 'C' | null; earlierPay?: number; earlierTax?: number; /** The day a new code counts from. */ on?: Day | null;
   niBasis?: NiBasis; niUntil?: Day | null; apprenticeFrom?: Day | null; directorFrom?: Day | null; directorTo?: Day | null; directorWay?: 'yearly' | 'usual'; plan?: Plan | null; postgrad?: boolean;
+  /** Where they work, for a freeport or an investment zone. */ workplace?: string | null;
 }
 export interface BankIn { sortCode: string; accountNumber: string; accountName?: string | null }
 
@@ -111,7 +129,7 @@ const NINO = /^[A-CEGHJ-PR-TW-Z][A-CEGHJ-NPR-TW-Z]\d{6}[A-D]$/, NEVER = /^(BG|GB
 const POSTCODE = /^(GIR 0AA|[A-Z]{1,2}\d[A-Z\d]? \d[A-Z]{2})$/;
 export const postcode = (v?: string | null): string | null => { const s = (v ?? '').toUpperCase().replace(/[^A-Z0-9]/g, ''); return s ? `${s.slice(0, -3)} ${s.slice(-3)}` : null; };
 async function details(c: Ctx, d: DetailsIn, id?: string): Promise<unknown[]> {
-  const first = clean(d.firstNames), last = clean(d.lastName), nino = (d.nino ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '') || null, code = postcode(d.postcode), work = postcode(d.workplacePostcode), country = clean(d.country);
+  const first = clean(d.firstNames), last = clean(d.lastName), nino = (d.nino ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '') || null, code = postcode(d.postcode), country = clean(d.country);
   if (!first || !last) throw new UserError('Enter their first name and last name, as they are on their passport or birth certificate.');
   for (const n of [first, last]) if (n.length > 70 || !/^\p{L}[\p{L}\p{M}' .-]*$/u.test(n)) throw new UserError(`"${n}" has something in it that HMRC won't accept in a name. Use letters, spaces, hyphens and apostrophes.`);
   day(d.born, 'Date of birth'); day(d.startedOn, 'Start date');
@@ -119,11 +137,10 @@ async function details(c: Ctx, d: DetailsIn, id?: string): Promise<unknown[]> {
   if (ageOn(d.born, d.startedOn) < 13 || ageOn(d.born, d.startedOn) > 100) throw new UserError('Check their date of birth. It makes them too young, or too old, to have started then.');
   if (d.gender !== 'F' && d.gender !== 'M') throw new UserError('HMRC asks for F or M, as it is on their passport or birth certificate.');
   if (code && !country && !POSTCODE.test(code)) throw new UserError(`${code} isn't a UK postcode. For an address abroad, leave it empty and enter the country.`);
-  if (work && !POSTCODE.test(work)) throw new UserError(`${work} isn't a UK postcode.`);
   const lines = (d.address ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
   if (lines.length > 4 || lines.some((l) => l.length > 35)) throw new UserError('HMRC takes up to four lines of address, each up to 35 characters.');
   if (!nino && lines.length < 2) throw new UserError('Enter at least two lines of their address. HMRC needs it to find somebody without a National Insurance number.');
-  await one(c, 'select id from pay_schedules where org_id = $1 and id = $2', [c.org.id, d.scheduleId], 'Choose when they are paid.');
+  await one(c, 'select id from pay_schedules where org_id = $1 and id = $2 and (active or id = (select schedule_id from employees where id = $3))', [c.org.id, d.scheduleId, id ?? null], 'Choose when they are paid.');
   if (d.userId) {
     await one(c, 'select user_id from memberships where org_id = $1 and user_id = $2', [c.org.id, d.userId], 'Choose somebody who can sign in here.');
     const other = await maybe<EmployeeRow>(c, 'select * from employees where org_id = $1 and user_id = $2 and id is distinct from $3', [c.org.id, d.userId, id ?? null]);
@@ -131,9 +148,9 @@ async function details(c: Ctx, d: DetailsIn, id?: string): Promise<unknown[]> {
   }
   const twin = nino ? await maybe<EmployeeRow>(c, 'select * from employees where org_id = $1 and nino = $2 and left_on is null and id is distinct from $3', [c.org.id, nino, id ?? null]) : null;
   if (twin) throw new UserError(`${fullName(twin)} already has that National Insurance number.`);
-  return [d.scheduleId, clean(d.title), first, last, nino, d.born, d.gender, lines.join('\n') || null, country ? null : code, country, clean(d.email)?.toLowerCase() ?? null, clean(d.job), work, d.startedOn, d.userId || null, !!d.irregular];
+  return [d.scheduleId, clean(d.title), first, last, nino, d.born, d.gender, lines.join('\n') || null, country ? null : code, country, clean(d.email)?.toLowerCase() ?? null, clean(d.job), d.startedOn, d.userId || null, !!d.irregular];
 }
-const DETAILS = ['schedule_id', 'title', 'first_names', 'last_name', 'nino', 'born', 'gender', 'address', 'postcode', 'country', 'email', 'job', 'workplace_postcode', 'started_on', 'user_id', 'irregular'];
+const DETAILS = ['schedule_id', 'title', 'first_names', 'last_name', 'nino', 'born', 'gender', 'address', 'postcode', 'country', 'email', 'job', 'started_on', 'user_id', 'irregular'];
 
 /** The tax code somebody starts on. With no P45 it follows from the statement they ticked on the starter checklist. */
 export function startingCode(t: Pick<TaxIn, 'from' | 'code' | 'week1' | 'statement'>, startedOn: Day): { code: string; week1: boolean } {
@@ -146,14 +163,16 @@ export function startingCode(t: Pick<TaxIn, 'from' | 'code' | 'week1' | 'stateme
   return t.statement === 'A' ? { code: y.emergency, week1: false } : t.statement === 'B' ? { code: y.emergency, week1: true } : t.statement === 'C' ? { code: 'BR', week1: false } : { code: '0T', week1: true };
 }
 function taxFields(t: TaxIn, startedOn: Day, today: Day): Record<string, unknown> {
-  const { code, week1 } = startingCode(t, startedOn), p45 = t.from === 'p45', year = taxYear(startedOn);
+  const { code, week1 } = startingCode(t, startedOn), p45 = t.from === 'p45', year = taxYear(startedOn), zone = /^(freeport|zone)/.test(t.niBasis ?? ''), work = zone ? postcode(t.workplace) : null;
   if (t.niBasis && !(t.niBasis in NI_BASIS)) throw new UserError('Choose which National Insurance they pay.');
+  if (zone && !work) throw new UserError('Enter the postcode of the freeport or investment zone site they work at. HMRC needs it to accept that National Insurance letter.');
+  if (work && !POSTCODE.test(work)) throw new UserError(`${work} isn't a UK postcode.`);
   if (p45 && ((t.earlierPay ?? 0) < 0 || (t.earlierTax ?? 0) < 0)) throw new UserError('Enter the pay and tax from their P45 as they are printed.');
   if (p45 && week1 && ((t.earlierPay ?? 0) || (t.earlierTax ?? 0))) throw new UserError('A P45 with a week 1 or month 1 code has no pay or tax to carry on from. Leave those empty.');
   if (t.directorTo && (!t.directorFrom || t.directorTo < t.directorFrom)) throw new UserError('Check the days they were a director.');
   return {
     tax_code: code, tax_week1: week1, tax_from: t.on ?? (startedOn > today ? startedOn : today), statement: t.statement ?? (p45 ? 'B' : null), earlier_year: p45 && !week1 ? year : null, earlier_pay: p45 && !week1 ? t.earlierPay ?? 0 : 0, earlier_tax: p45 && !week1 ? t.earlierTax ?? 0 : 0,
-    ni_basis: t.niBasis ?? 'standard', ni_until: t.niUntil ?? null, apprentice_from: t.niBasis === 'apprentice' ? t.apprenticeFrom ?? startedOn : null, director_from: t.directorFrom ?? null, director_to: t.directorTo ?? null, director_way: t.directorWay ?? 'yearly', loan_plan: t.plan ?? null, postgrad: !!t.postgrad,
+    ni_basis: t.niBasis ?? 'standard', ni_until: t.niUntil ?? null, workplace_postcode: work, apprentice_from: t.niBasis === 'apprentice' ? t.apprenticeFrom ?? startedOn : null, director_from: t.directorFrom ?? null, director_to: t.directorTo ?? null, director_way: t.directorWay ?? 'yearly', loan_plan: t.plan ?? null, postgrad: !!t.postgrad,
   };
 }
 const setting = (f: Record<string, unknown>, from: number): string => Object.keys(f).map((k, i) => `${k} = $${i + from}`).join(', ');
@@ -165,6 +184,12 @@ const bankFields = (c: Ctx, b: BankIn | null, name: string): Record<string, unkn
   return { sort_code: sort, account_number: number, account_name: clean(b.accountName) ?? name, bank_by: c.userId, bank_on: c.today };
 };
 
+/** The first period paid here. Whatever was paid before payroll came here isn't worked out again. */
+export function firstHere(s: ScheduleRow, startsOn: Day): Period {
+  let p = periodOn(s, addMonths(startsOn, -2));
+  while (p.pays < startsOn) p = periodOn(s, addDays(p.end, 1));
+  return p;
+}
 export interface NewPerson { details: DetailsIn; pay: PayIn; tax: TaxIn; bank?: BankIn | null; number?: string | null; /** Paid somewhere else before this day. */ paidFrom?: Day | null }
 /** Adds somebody to the payroll. */
 export async function addPerson(ctx: Ctx, p: NewPerson, quiet = false): Promise<{ id: string; number: string }> {
@@ -175,10 +200,7 @@ export async function addPerson(ctx: Ctx, p: NewPerson, quiet = false): Promise<
     const d = await details(c, p.details), number = clean(p.number) ?? (await freeNumber(c)), s = (await schedules(c)).find((x) => x.id === p.details.scheduleId)!;
     if (number.length > 35) throw new UserError('A payroll number can have up to 35 characters.');
     if (await maybe(c, 'select 1 from employees where org_id = $1 and lower(number) = lower($2)', [c.org.id, number])) throw new UserError(`${number} is already somebody's payroll number.`);
-    // Pay for any period that was paid before payroll came here isn't worked out again.
-    let first = periodOn(s, addMonths(e.starts_on, -2));
-    while (first.pays < e.starts_on) first = periodOn(s, addDays(first.end, 1));
-    const from = [p.paidFrom ?? first.start, p.details.startedOn].reduce((a, b) => (a > b ? a : b)), f = { ...taxFields(p.tax, p.details.startedOn, c.today), ...(p.bank ? bankFields(c, p.bank, `${p.details.firstNames} ${p.details.lastName}`) : {}) }, cols = [...DETAILS, ...Object.keys(f)];
+    const from = [p.paidFrom ?? firstHere(s, e.starts_on).start, p.details.startedOn].reduce((a, b) => (a > b ? a : b)), f = { ...taxFields(p.tax, p.details.startedOn, c.today), ...(p.bank ? bankFields(c, p.bank, `${p.details.firstNames} ${p.details.lastName}`) : {}) }, cols = [...DETAILS, ...Object.keys(f)];
     const [r] = await c.db.q<{ id: string }>(`insert into employees (org_id, number, paid_from, ${cols.join(', ')}) values ($1, $2, $3, ${cols.map((_, i) => `$${i + 4}`).join(', ')}) returning id`, [c.org.id, number, from, ...d, ...Object.values(f)]);
     await payRow(c, r.id, { ...p.pay, from: p.pay.from < p.details.startedOn ? p.details.startedOn : p.pay.from });
     await audit(c, 'employee', r.id, 'created', `${clean(p.details.firstNames)} ${clean(p.details.lastName)} added to payroll as ${number}, starting ${showDate(p.details.startedOn)}`);
@@ -455,12 +477,12 @@ export async function saveBefore(ctx: Ctx, id: string, b: BeforeIn, quiet = fals
 export interface PersonLine { id: string; number: string; name: string; job: string | null; department: string | null; schedule: string; started_on: Day; left_on: Day | null; tax_code: string; letter: Letter; pension: Person['pension']; basis: 'salary' | 'hourly' | null; amount: number | null; hours: number | null; missing: string[] }
 export async function people(ctx: Ctx, gone = false): Promise<PersonLine[]> {
   need(ctx, 'payroll.view');
-  const rows = await ctx.db.q<any>(`select e.*, s.name as schedule, p.basis, p.amount, p.hours, d.name as department from employees e join pay_schedules s on s.id = e.schedule_id
+  const us = await employer(ctx), rows = await ctx.db.q<any>(`select e.*, s.name as schedule, p.basis, p.amount, p.hours, d.name as department, exists (select 1 from employee_before b where b.employee_id = e.id) or exists (select 1 from payslips x join pay_runs r on r.id = x.run_id where x.employee_id = e.id and r.status in ${STANDS}) as begun from employees e join pay_schedules s on s.id = e.schedule_id
     left join lateral (select * from employee_pay x where x.employee_id = e.id order by x.from_date <= $2 desc, case when x.from_date <= $2 then x.from_date end desc nulls last, x.from_date limit 1) p on true left join departments d on d.id = p.department_id
     where e.org_id = $1 and ((e.left_on is not null and e.left_on < $2) = $3) order by lower(e.last_name), lower(e.first_names), e.number`, [ctx.org.id, ctx.today, gone]);
   return rows.map((r) => ({
     id: r.id, number: r.number, name: fullName(r), job: r.job, department: r.department, schedule: r.schedule, started_on: r.started_on, left_on: r.left_on, tax_code: `${r.tax_code}${r.tax_week1 ? ' (week 1 or month 1)' : ''}`, letter: letterFor(r.born, r.ni_basis, r.ni_until, ctx.today), pension: r.pension, basis: r.basis, amount: r.amount, hours: r.hours,
-    missing: [!r.account_number && 'bank details', !r.nino && 'National Insurance number', !r.user_id && !r.email && 'email address', r.amount === null && 'pay'].filter((x): x is string => !!x),
+    missing: [!r.account_number && 'bank details', !r.nino && 'National Insurance number', !r.user_id && !r.email && 'email address', r.amount === null && 'pay', us && !r.begun && cameWithPay(us, r) && 'pay so far this year'].filter((x): x is string => !!x),
   }));
 }
 export async function person(ctx: Ctx, id: string): Promise<Person & { row: EmployeeRow; absenceRows: AbsenceRow[] }> {

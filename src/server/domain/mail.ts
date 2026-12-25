@@ -1,5 +1,5 @@
 import { Ctx, UserError, asSystem, inTx, need } from '../context';
-import { audit, canEmail, finishTasks, keepsMail, mailReady, maybe, noEmail, one, raiseTask, sendMessage } from '../core';
+import { audit, canEmail, finishTasks, keepsMail, mailReady, mayRead, maybe, noEmail, one, raiseTask, sendMessage } from '../core';
 import { InvoiceIn, answerEnquiry, captureInvoice, recorded } from './payables';
 import { Reading, Transcript, check, isBill, transcribe } from './extract';
 import { Opened, openFile, remember, shaOf, store } from './documents';
@@ -190,7 +190,7 @@ export async function sendPapers(ctx: Ctx, ids: string[]): Promise<number> {
 export async function sentByHand(ctx: Ctx, ids: string[]): Promise<number> {
   need(ctx, 'messages.manage');
   return inTx(ctx, async (c) => {
-    const done = await c.db.q(`update messages set status = 'sent', sent_at = nb_now(), claimed_at = null, error = null where org_id = $1 and id = any($2::uuid[]) and ${STILL} returning id, subject, entity_type, entity_id`, [c.org.id, ids]);
+    const done = await c.db.q(`update messages m set status = 'sent', sent_at = nb_now(), claimed_at = null, error = null where org_id = $1 and id = any($2::uuid[]) and ${mayRead(c)} and ${STILL} returning id, subject, entity_type, entity_id`, [c.org.id, ids]);
     for (const m of done) await audit(c, m.entity_type ?? 'message', m.entity_id ?? m.id, 'sent', `"${m.subject}" sent outside NewBooks`);
     return done.length;
   });
@@ -199,7 +199,7 @@ export async function sendDraft(ctx: Ctx, id: string, body: string): Promise<boo
   need(ctx, 'messages.manage');
   if (!body.trim()) throw new UserError('The message is empty.');
   await inTx(ctx, async (c) => {
-    const m = await one(c, "select * from messages where org_id = $1 and id = $2 and direction = 'out' for update", [c.org.id, id]);
+    const m = await one(c, `select * from messages m where org_id = $1 and id = $2 and direction = 'out' and ${mayRead(c)} for update`, [c.org.id, id]);
     if (!['draft', 'failed'].includes(m.status)) throw new UserError('This message has already been approved to send.');
     const not = noEmail(c, 'This person', m.to_addr);
     if (not) throw new UserError(`${not}, so this can't be sent from here.`);
@@ -233,7 +233,7 @@ export async function dealtWith(ctx: Ctx, messageId: string): Promise<void> {
 export async function discardDraft(ctx: Ctx, id: string): Promise<void> {
   need(ctx, 'messages.manage');
   await inTx(ctx, async (c) => {
-    const m = await one(c, "select * from messages where org_id = $1 and id = $2 and direction = 'out' for update", [c.org.id, id]);
+    const m = await one(c, `select * from messages m where org_id = $1 and id = $2 and direction = 'out' and ${mayRead(c)} for update`, [c.org.id, id]);
     if (m.status === 'sent') throw new UserError('This message has already been sent.');
     await c.db.q("update messages set status = 'discarded' where id = $1", [id]);
     await audit(c, 'message', id, 'discarded', `"${m.subject}" discarded`);

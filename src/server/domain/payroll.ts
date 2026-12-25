@@ -3,7 +3,7 @@ import { Ctx, UserError, asSystem, inTx, need } from '../context';
 import { audit, automated, finishTasks, insertAll, maybe, nextNumber, one, raiseTask, signOff, turnedDown, unsend } from '../core';
 import { NewJournal, post, postingDate, reverse } from './ledger';
 import { onPaper, paperwork, sendSlips, takeBack } from './pay-papers';
-import { EmployeeRow, EmployerRow, STANDS, ScheduleRow, asEmployer, decideAll, employer, fullName, load, payAccounts, schedules, theEmployer, yearFor } from './pay-records';
+import { EmployeeRow, EmployerRow, STANDS, ScheduleRow, asEmployer, cameWithPay, decideAll, employer, fullName, load, payAccounts, schedules, theEmployer, yearFor } from './pay-records';
 import { Built, Flag, Person, Typed, build, firstPeriod, periodName } from '../payroll/build';
 import { Period, Schedule, nextPeriod, periodOn, taxMonth, taxPeriod, taxYear, taxYearName, workingDay } from '../payroll/calendar';
 import { LEAVE, Leave, isFamily } from '../payroll/leave';
@@ -36,6 +36,8 @@ async function workOut(c: Ctx, r: Run & { schedule: ScheduleRow }): Promise<Work
   for (const p of await load(c, ids.map((x) => x.id), r.id)) {
     const flag = (level: Flag['level'], text: string) => flags.push({ level, text, employeeId: p.id, name: p.name });
     if (!p.pay.length) { flag('stop', 'What they are paid hasn\'t been entered.'); continue; }
+    // Without these the code's allowance for every month since April would count against this pay alone.
+    if (!p.before && !p.past.length && r.tax_year === taxYear(e.starts_on) && cameWithPay(e, p.row)) flag('stop', `Enter what they were paid from ${showDate(`${r.tax_year - 1}-04-06`)} until ${showDate(addDays(p.paidFrom, -1))}, because tax is worked out on the year so far. Enter zeros if it was nothing.`);
     const b = build(p, { kind: r.kind, schedule: r.schedule, period: { start: r.starts_on, end: r.ends_on, pays: r.pay_day }, y }, asEmployer(e), (typed.get(p.id) ?? []).map((l): Typed => ({ key: l.key, kind: l.kind, name: l.name, amount: l.amount, quantity: l.quantity, rate: l.rate, accountId: l.account_id, note: l.note, by: l.who })));
     if (r.kind === 'regular' && b.after) {
       // Somebody who left before this period is only here when something is still due to them.
@@ -106,6 +108,7 @@ export async function prepareRun(ctx: Ctx, scheduleId: string): Promise<{ id: st
   need(ctx, 'payroll.run');
   return inTx(ctx, async (c) => {
     const e = await theEmployer(c), s = await one<ScheduleRow>(c, 'select * from pay_schedules where org_id = $1 and id = $2', [c.org.id, scheduleId], 'Choose how often they are paid.'), p = await nextUnpaid(c, s, e);
+    if (!s.active) throw new UserError(`${s.name} isn't used any more. Start using it again under Payroll settings.`);
     const before = await maybe<{ number: string }>(c, "select number from pay_runs where org_id = $1 and schedule_id = $2 and kind = 'regular' and status = 'draft' order by pay_day limit 1", [c.org.id, s.id]);
     if (before) throw new UserError(`${before.number} is still being checked. Finish that one first.`);
     if (p.start > addMonths(c.today, 2)) throw new UserError(`The next pay is for ${periodName(s, p)}, which is too far ahead.`);
@@ -192,9 +195,10 @@ export async function clearLine(ctx: Ctx, o: { runId: string; employeeId: string
     await audit(c, 'pay_run', r.id, 'changed', `${r.number}: ${l.name} ${o.key.startsWith('own:') ? 'taken away from' : 'put back as it was worked out for'} ${await nameOf(c, o.employeeId)}`);
   });
 }
-/** Hours for several people at once, from a time sheet or a rota. */
-export async function typeHours(ctx: Ctx, runId: string, rows: { employeeId: string; hours: number; overtime?: number | null }[]): Promise<number> {
+/** Hours for several people at once, from a time sheet or a rota. Overtime is paid at so many times their usual rate. */
+export async function typeHours(ctx: Ctx, runId: string, rows: { employeeId: string; hours: number; overtime?: number }[], times = 1.5): Promise<number> {
   need(ctx, 'payroll.run');
+  if (!(times >= 1 && times <= 5)) throw new UserError('Overtime is paid at between one and five times the usual rate.');
   return inTx(ctx, async (c) => {
     const r = await getRun(c, runId);
     draftOnly(r);
@@ -205,6 +209,11 @@ export async function typeHours(ctx: Ctx, runId: string, rows: { employeeId: str
       if (!ls.length) throw new UserError(`${await nameOf(c, h.employeeId)} is paid a salary, so hours aren't needed.`);
       if (ls.length > 1) throw new UserError(`${await nameOf(c, h.employeeId)}'s rate changed during this time. Enter their hours at each rate on their payslip.`);
       await c.db.q("update payslip_lines set was = case when by_hand is null then amount else was end, by_hand = $2, quantity = $3, amount = $4 where id = $1", [ls[0].id, c.userId, h.hours, lineTotal(h.hours, ls[0].rate)]);
+      if (h.overtime !== undefined) {
+        const rate = Math.round(ls[0].rate * times);
+        await c.db.q("delete from payslip_lines where payslip_id = $1 and key = 'own:overtime'", [s.id]);
+        if (h.overtime) await c.db.q("insert into payslip_lines (org_id, payslip_id, line_no, key, kind, name, amount, quantity, rate, by_hand) select $1, $2, coalesce(max(line_no), 0) + 1, 'own:overtime', 'overtime', $3, $4, $5, $6, $7 from payslip_lines where payslip_id = $2", [c.org.id, s.id, LINES.overtime.name, lineTotal(h.overtime, rate), h.overtime, rate, c.userId]);
+      }
       n++;
     }
     await refresh(c, r.id);

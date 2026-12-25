@@ -1,7 +1,9 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { World, codes, world } from './world';
 import { Different, addStaff, openTasks, passPay, soundBooks, startPayroll } from './payroll-world';
-import { NewPerson, addItem, addOrder, addPerson, choosePension, dropAbsence, people, person, recordAbsence, saveBefore, saveDetails, saveEmployer, savePayee, savePension, saveSchedule, setLeaving, setPay } from '@/server/domain/employees';
+import { NewPerson, addItem, addOrder, addPerson, choosePension, dropAbsence, people, person, recordAbsence, saveBefore, saveDetails, saveEmployer, savePayee, savePension, saveSchedule, setLeaving, setPay, useSchedule } from '@/server/domain/employees';
+import { schedules } from '@/server/domain/pay-records';
+import { sweep } from '@/server/domain/automation';
 import { approvePay, cancelPay, clearLine, prepareExtra, prepareRun, recordPaid, sendBack, submitPay, totals, typeHours, typeLine, undoPaid, wageList } from '@/server/domain/payroll';
 import type { Flag } from '@/server/payroll/build';
 import type { Day } from '@/lib/dates';
@@ -40,6 +42,21 @@ describe('a month of pay', () => {
     expect(await typeHours(w.as('accountant'), april, [{ employeeId: ben, hours: 120 }])).toBe(1);
     expect(await slip(april, ben)).toMatchObject({ gross: 162_000, tax: 11_420, ni_employee: 4_576, ni_employer: 18_045, net: 146_004, hours: 120 });
     await expect(typeHours(w.as('accountant'), april, [{ employeeId: anna, hours: 10 }])).rejects.toThrow('is paid a salary');
+  });
+  it('pays overtime at so many times the usual rate, and takes it off again', async () => {
+    const extra = async () => w.db.q("select l.name, l.quantity, l.rate, l.amount from payslip_lines l join payslips s on s.id = l.payslip_id where s.run_id = $1 and s.employee_id = $2 and l.kind = 'overtime'", [april, ben]);
+    await typeHours(w.as('accountant'), april, [{ employeeId: ben, hours: 120, overtime: 4 }]);
+    expect(await extra()).toEqual([{ name: 'Overtime', quantity: 4, rate: 2_025, amount: 8_100 }]);
+    expect(await slip(april, ben)).toMatchObject({ gross: 170_100, hours: 124 });
+    await typeHours(w.as('accountant'), april, [{ employeeId: ben, hours: 120, overtime: 2.5 }], 2);
+    expect(await extra()).toEqual([{ name: 'Overtime', quantity: 2.5, rate: 2_700, amount: 6_750 }]);
+    // Hours sent without overtime leave it alone.
+    await typeHours(w.as('accountant'), april, [{ employeeId: ben, hours: 120 }]);
+    expect((await extra()).length).toBe(1);
+    await typeHours(w.as('accountant'), april, [{ employeeId: ben, hours: 120, overtime: 0 }]);
+    expect(await extra()).toEqual([]);
+    expect(await slip(april, ben)).toMatchObject({ gross: 162_000, hours: 120 });
+    await expect(typeHours(w.as('accountant'), april, [{ employeeId: ben, hours: 120, overtime: 1 }], 0.5)).rejects.toThrow('between one and five times');
   });
   it('is kept from people who have no business with it', async () => {
     for (const who of ['assistant', 'staff', 'holder']) await expect(people(w.as(who))).rejects.toThrow();
@@ -286,10 +303,47 @@ describe('moving payroll here part way through a year', () => {
     expect((await run(r)).allowance).toBe(38_745 + 232_470);
     await expect(saveBefore(w.as('accountant'), anna, { year: 2027, taxable: 1, tax: 0, student: 0, postgrad: 0, pensionNet: 0, pensionOther: 0, ni: [] })).rejects.toThrow('was worked out from these figures');
   });
+  it('asks for them, because tax without them would be wrong', async () => {
+    w = await world({ today: '2026-10-14' }); await setUp('2026-10-28');
+    const late = await add('Lara', { unknown: true }), fresh = await add('Nell', { details: { startedOn: '2026-10-01' } });
+    const missing = async () => (await people(w.as('accountant'))).map((p) => [p.name, p.missing.includes('pay so far this year')]);
+    expect(await missing()).toEqual([['Lara Tester', true], ['Nell Tester', false]]);
+    const r = await month('2026-10-19'), stops = async () => (await run(r)).flags.filter((f: Flag & { name?: string }) => f.level === 'stop').map((f: Flag & { name?: string }) => [f.name, f.text]);
+    expect(await stops()).toEqual([['Lara Tester', 'Enter what they were paid from 6 Apr 2026 until 30 Sept 2026, because tax is worked out on the year so far. Enter zeros if it was nothing.']]);
+    await expect(submitPay(w.as('accountant'), r)).rejects.toThrow('Enter what they were paid from 6 Apr 2026');
+    await saveBefore(w.as('accountant'), late, { year: 2027, taxable: 0, tax: 0, student: 0, postgrad: 0, pensionNet: 0, pensionOther: 0, ni: [] });
+    expect([await stops(), (await missing())[0], (await slip(r, fresh)).gross]).toEqual([[], ['Lara Tester', false], 300_000]);
+    await pass(r);
+  });
   it('won\'t pay anybody after the last rates it has', async () => {
     w.at('2027-04-10');
     for (let i = 0; i < 5; i++) await pass(await month('2027-03-10'));
     await expect(month('2027-04-10')).rejects.toThrow('HMRC\'s rates up to 5 April 2027');
+  });
+});
+
+describe('pay days', () => {
+  it('can be put away once nobody is paid on them, and brought back', async () => {
+    w = await world({ today: '2026-04-20' }); await setUp('2026-04-28');
+    const old = monthly, weekly = await saveSchedule(w.as('accountant'), { name: 'Weekly shop staff', frequency: 'week', anchor: '2026-04-06', payDay: 5, inArrears: false }), anna = await add('Anna');
+    await expect(useSchedule(w.as('staff'), old, false)).rejects.toThrow('doesn\'t allow this');
+    await expect(useSchedule(w.as('accountant'), old, false)).rejects.toThrow('Anna Tester is still paid on it.');
+    await useSchedule(w.as('accountant'), weekly, false);
+    await expect(prepareRun(w.as('accountant'), weekly)).rejects.toThrow('isn\'t used any more');
+    await expect(add('Bea', { details: { scheduleId: weekly } })).rejects.toThrow('Choose when they are paid.');
+    const april = await month('2026-04-20'); await pass(april);
+    await setLeaving(w.as('accountant'), anna, '2026-04-20');
+    w.at('2026-05-01');
+    await expect(useSchedule(w.as('accountant'), old, false)).rejects.toThrow('PYR-00001 isn\'t finished yet.');
+    await recordPaid(w.as('accountant'), april, { date: '2026-04-28' });
+    await useSchedule(w.as('accountant'), old, false);
+    expect((await schedules(w.as('accountant'))).map((s) => [s.name, s.active])).toEqual([['Monthly staff', false], ['Weekly shop staff', false]]);
+    // The daily round leaves them alone, and nothing about what was paid on them changes.
+    await sweep(w.as('system'));
+    expect((await w.db.q('select count(*)::int as n from pay_runs where org_id = $1', [w.org.id]))[0].n).toBe(1);
+    await useSchedule(w.as('accountant'), weekly, true);
+    await add('Bea', { details: { scheduleId: weekly, startedOn: '2026-05-04' } });
+    await sound();
   });
 });
 
@@ -301,6 +355,8 @@ describe('records', () => {
     await expect(add('Anna', { details: { postcode: 'nonsense' } })).rejects.toThrow('isn\'t a UK postcode');
     await expect(add('Anna', { details: { address: null } })).rejects.toThrow('at least two lines');
     await expect(add('Anna', { tax: { code: '12570' } })).rejects.toThrow('isn\'t a tax code');
+    await expect(add('Anna', { tax: { niBasis: 'freeport' } })).rejects.toThrow('postcode of the freeport');
+    await expect(add('Anna', { tax: { niBasis: 'zone', workplace: 'nowhere' } })).rejects.toThrow('isn\'t a UK postcode');
     await expect(add('Anna', { bank: { sortCode: '20-00', accountNumber: '1' } })).rejects.toThrow('six figures');
     await expect(add('Anna', { details: { born: '2020-01-01', startedOn: '2026-04-01' } })).rejects.toThrow('too young');
   });

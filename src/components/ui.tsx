@@ -25,6 +25,7 @@ const SAYS: Record<string, Known> = {
   audit: { open: ['Waiting for an answer', 'wait'], answered: ['Answered', 'good'], closed: ['Closed', 'quiet'] },
   bursary: { assessed: ['Waiting for approval', 'wait'], approved: ['Approved', 'good'], rejected: ['Declined', 'bad'], withdrawn: ['Withdrawn', 'quiet'] },
   contract: { undecided: ['No decision yet', 'wait'], renew: ['Renew', 'good'], renegotiate: ['Renegotiate', 'hold'], end: ['End', 'quiet'] },
+  pay_run: { draft: ['Being checked', 'wait'], submitted: ['Waiting for approval', 'wait'], approved: ['Approved, not paid yet', 'wait'], paid: ['Paid', 'good'], cancelled: ['Cancelled', 'quiet'] },
   migration: { preparing: ['Preparing', 'wait'], rehearsed: ['Rehearsed', 'good'], committed: ['Moved in', 'good'] },
 };
 export function Status({ of, is, children }: { of: keyof typeof SAYS; is: string; children?: ReactNode }) {

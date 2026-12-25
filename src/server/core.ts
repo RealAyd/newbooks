@@ -1,5 +1,5 @@
 import type { Ctx, Org, Permission, Role } from './context';
-import { ROLES, UserError, asSystem, byOnePerson, can } from './context';
+import { ROLES, UserError, allowed, asSystem, byOnePerson, can } from './context';
 import { type Day, showDate } from '@/lib/dates';
 
 /** Exactly one row, or a clear message. Always scoped by the caller's SQL to ctx.org.id. */
@@ -57,6 +57,7 @@ export const EFFORT: Record<string, { label: string; seconds: number }> = {
   pay_posted: { label: 'Payroll posted to the ledger', seconds: 1200 },
   enrolled: { label: 'Somebody assessed and enrolled in the pension', seconds: 900 },
   pay_paper: { label: 'Payslip, P45, P60 or pension letter sent to somebody', seconds: 90 },
+  person_in: { label: 'Person brought into payroll from a file', seconds: 480 },
   evidence: { label: 'Audit evidence gathered for a transaction', seconds: 1200 },
   pack: { label: 'Management pack prepared', seconds: 14400 },
 };
@@ -163,6 +164,10 @@ export async function readdress(ctx: Ctx, whose: 'supplier_id' | 'customer_id', 
   await ctx.db.q(`update messages set to_addr = $3, status = case when $3::text is null then 'draft' else status end where org_id = $1 and ${whose} = $2 and direction = 'out' and kind <> 'enquiry_reply' and status in ('draft','queued','failed') and to_addr is not distinct from $4`, [ctx.org.id, id, now, was]);
 }
 
+/** Emails about somebody's pay. Only people who may see pay can read them, or deal with one that didn't go. */
+export const PAY_MAIL = ['payslip', 'payslip_file', 'pay_form', 'pay_form_file'];
+/** The messages somebody may see, as a condition on the messages table under the name `m`. */
+export const mayRead = (ctx: Ctx): string => (allowed(ctx, 'payroll.view') ? 'true' : `m.kind not in (${PAY_MAIL.map((k) => `'${k}'`).join(', ')})`);
 /** An order or a payment that no longer stands. If the message about it hasn't gone, it never should. */
 export async function unsend(ctx: Ctx, kind: string, entityId: string): Promise<void> {
   await ctx.db.q("update messages set status = 'discarded' where org_id = $1 and direction = 'out' and kind = $2 and entity_id = $3 and status in ('draft','queued','failed')", [ctx.org.id, kind, entityId]);

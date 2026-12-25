@@ -6,7 +6,8 @@ import { cancelPay, prepareExtra, prepareRun, typeLine } from '@/server/domain/p
 import { formPaper, formsOf, gaveForms, dropP45, makeP45, makeP60s, mine, onPaper, ownForm, ownSlip, p45Facts, p60List, p60Wait, p60sPaper, payslipPaper, payslipsPaper, pensionPaper, sendPension, toldPension, paperwork } from '@/server/domain/pay-papers';
 import { payYears } from '@/server/domain/pay-year';
 import { attachmentFor } from '@/server/domain/papers';
-import { deliver } from '@/server/domain/mail';
+import { mayRead } from '@/server/core';
+import { deliver, discardDraft, sendDraft, sentByHand } from '@/server/domain/mail';
 import { sweep } from '@/server/domain/automation';
 import { pdfText } from '@/server/domain/documents';
 import { pensionLetter } from '@/server/payroll/letters';
@@ -50,6 +51,14 @@ describe('payslips', () => {
     expect(t).toContain(`Net pay paid into the account ending 2222 £${cash(s.net)}`);
     expect(t).toContain(`Total deductions ${cash(s.gross - s.net)}`);
     for (const x of [s.tax, s.ni_employee, s.student, s.pension_employee, s.ni_employer, s.pension_employer]) expect(t).toContain(cash(x));
+  });
+  it('are emailed where only people who may see pay can read or stop them', async () => {
+    const all = async (who: string) => (await w.db.q(`select m.kind from messages m where m.org_id = $1 and ${mayRead(w.as(who))} order by m.created_at, m.id`, [w.org.id])).map((m) => m.kind), [m] = await w.db.q("select id from messages where org_id = $1 and kind = 'payslip' order by created_at limit 1", [w.org.id]);
+    expect(await all('accountant')).toContain('payslip');
+    expect(await all('assistant')).toEqual([]);
+    await expect(discardDraft(w.as('assistant'), m.id)).rejects.toThrow('not found');
+    await expect(sendDraft(w.as('assistant'), m.id, 'Hello')).rejects.toThrow('not found');
+    expect(await sentByHand(w.as('assistant'), [m.id])).toBe(0);
   });
   it('counts the year up to that payslip, and no further', async () => {
     const run = (await w.db.q('select id, pay_day, number from pay_runs where org_id = $1 order by pay_day', [w.org.id])) as { id: string; pay_day: string; number: string }[];
@@ -260,6 +269,13 @@ describe('P60s', () => {
     expect(await read(formPaper(w.as('accountant'), forms[0].id))).toContain('Replacement');
     expect(await read(formPaper(w.as('accountant'), forms[1].id))).not.toContain('Replacement');
     expect((await w.db.q("select count(*) as n from pay_forms where kind = 'p60'"))[0].n).toBe(3);
+    // Changed again before Anna has the new one: that one never counted, but the next still replaces the P60 they do have.
+    await cancelPay(w.as('manager'), id, 'The bonus was too low');
+    const more = await prepareRun(w.as('accountant'), monthly);
+    await typeLine(w.as('accountant'), { runId: more.id, employeeId: anna, kind: 'bonus', name: 'Bonus', amount: 200_000 });
+    await passPay(w, more.id);
+    const now = (await formsOf(w.as('accountant'), anna)).filter((f) => f.kind === 'p60');
+    expect(now.map((f) => [f.figures.here.pay, f.figures.replacement, f.replaces, f.void])).toEqual([[3_800_000, true, forms[1].id, false], [3_600_000, false, null, false]]);
   });
   it('fit on one sheet with every box full', () => {
     const page = p60({ year: 2027, surname: 'Featherstonehaugh-Cholmondeley', forenames: 'Alexandrina Wilhelmina', nino: 'AB123456C', number: 'EMP-00001', before: { pay: 123_456_789, tax: -12_345 }, here: { pay: 98_765_432, tax: 32_109_876 }, code: 'SK1257', week1: 'M1', ni: ['A', 'B', 'C', 'J', 'F'].map((letter) => ({ letter, atLel: 670_800, toPt: 586_200, toUel: 3_770_000, employee: 301_600 })), statutory: { smp: 1, spp: 2, shpp: 3, sap: 4, spbp: 5, sncp: 6 }, student: 123_400, postgrad: 56_700,
