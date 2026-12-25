@@ -3,10 +3,10 @@ import { FREQUENCIES, Frequency, Period, Schedule, nextPeriod, periodOn, taxMont
 import { NI_BASIS, NiBasis, LETTERS, Letter, ageOn, letterFor } from './ni';
 import { LEAVE, Leave, Micro, isFamily, statutory, workDays } from './leave';
 import { Held, Order, OrderKind, ORDERS, STANDING, Scheme, Standing, Taken, standing } from './deductions';
-import { ENDING, LINES, Line, LineKind, NiToDate, Slip, SlipIn, work } from './slip';
+import { ENDING, LINES, Line, LineKind, NiToDate, STATUTORY, Slip, SlipIn, WAGES, work } from './slip';
 import { readCode } from './paye';
 import type { Plan } from './years';
-import { Day, addDays, addMonths, showDate, showMonth, showDay } from '@/lib/dates';
+import { Day, addDays, addMonths, daysBetween, showDate, showMonth, showDay } from '@/lib/dates';
 import { lineTotal, money, mulDiv, qtyText, sum } from '@/lib/money';
 
 /** Turns what is known about somebody into the lines of one payslip, and says what a person should look at. No database here. */
@@ -23,7 +23,7 @@ export interface Past {
 }
 export interface Before { year: number; taxable: number; tax: number; leaving: number; ni: NiToDate[] }
 export interface Person {
-  id: string; number: string; name: string; born: Day; started: Day; /** The first day paid here. Anything earlier was paid somewhere else. */ paidFrom: Day; left: Day | null; nino: string | null; payee: string | null; bankOn: Day | null; bankBy: string | null;
+  id: string; number: string; name: string; born: Day; started: Day; /** The first day paid here. Anything earlier was paid somewhere else. */ paidFrom: Day; left: Day | null; /** Their last day is the day they died. */ died?: boolean; nino: string | null; payee: string | null; bankOn: Day | null; bankBy: string | null;
   code: string; week1: boolean; taxFrom: Day; niBasis: NiBasis; niUntil: Day | null; apprenticeFrom: Day | null; directorFrom: Day | null; directorTo: Day | null; directorWay: 'yearly' | 'usual';
   plan: Plan | null; postgrad: boolean; earlier: { year: number; pay: number; tax: number } | null;
   pension: 'assess' | 'in' | 'out' | 'none'; pensionFrom: Day | null; pensionLeft: Day | null; /** They opted out in time to have everything back. */ refund: boolean; pensionEmployee: number | null; pensionEmployer: number | null;
@@ -81,6 +81,15 @@ function worth(p: Person, s: Schedule, per: Pick<Period, 'start' | 'end'>, from:
 const days = (n: number): string => `${qtyText(n)} day${n === 1 ? '' : 's'}`;
 const zero = (code: string): string => ({ S: 'S0T', C: 'C0T', uk: '0T' })[readCode(code)?.region ?? 'uk'];
 
+/** The last day an absence can be paid for. Family pay goes on after somebody leaves, up to the end of the week in which they die. Sick pay ends with the job. */
+const lastPaid = (p: Person, a: Absence): Day | null => (!p.left || !isFamily(a.kind) || (p.died && p.left < a.start) ? p.left : !p.died ? null : addDays(a.start, Math.floor(daysBetween(a.start, p.left) / 7) * 7 + 6));
+
+/** The last day that somebody's family pay can run to, or null when it has nothing left to run. */
+export function familyUntil(p: Person, on: Day): { pay: string; until: Day } | null {
+  const runs = p.absences.filter((a) => isFamily(a.kind) && a.entitled && !a.void).map((a) => { const from = a.settledTo ? addDays(a.settledTo, 1) : a.start; return { pay: LEAVE[a.kind].pay!.toLowerCase(), until: sooner(sooner(addDays(from, Math.min(LEAVE[a.kind].weeks, a.weeks ?? 39) * 7 - a.had - 1), a.end), lastPaid(p, a)) }; });
+  return runs.filter((x) => x.until > on).sort((a, b) => (a.until < b.until ? 1 : -1))[0] ?? null;
+}
+
 /** The lines that follow from what is on record. Anything paid late, or paid wrongly before, comes out as the difference. */
 function automatic(p: Person, r: RunIn): { lines: Made[]; flags: Flag[]; family: number; normal: number } {
   const lines: Made[] = [], flags: Flag[] = [], s = r.schedule, per = r.period, now = earned(p, s, per), normal = sum(now, (x) => x.amount), start = later(p.paidFrom, p.started);
@@ -104,7 +113,7 @@ function automatic(p: Person, r: RunIn): { lines: Made[]; flags: Flag[]; family:
     const kind = LEAVE[a.kind], from = later(a.start, a.settledTo && addDays(a.settledTo, 1), start), all = [...back, per].filter((k) => k.end >= from && !(a.end && k.start > a.end)), done = p.past.flatMap((x) => x.lines.filter((l) => l.absenceId === a.id));
     let off = 0, stat = 0, away = 0, on = 0, now = 0;
     if (!a.void) for (const k of all) {
-      const f = later(from, k.start), t = sooner(sooner(k.end, a.end), p.left);
+      const f = later(from, k.start), t = sooner(sooner(k.end, a.end), lastPaid(p, a));
       if (f > t) continue;
       const w = worth(p, s, k, f, t), rows = [...p.pay].sort((x, y) => (x.from < y.from ? -1 : 1)), works = (rows.findLast((x) => x.from <= f) ?? rows[0]).works;
       // What was paid before payroll came here is told to us as a number of days, so counting starts the day after.
@@ -145,7 +154,9 @@ export function build(p: Person, r: RunIn, e: Employer, typed: Typed[]): Built {
   for (const t of typed) if (t.key.startsWith('own:')) lines.push({ key: t.key, kind: t.kind, name: t.name, amount: t.amount, quantity: t.quantity, rate: t.rate, accountId: t.accountId, by: t.by, note: t.note });
 
   // A code from last year carries on, but always as a cumulative one.
-  const read = readCode(p.code), code = after ? zero(p.code) : p.code, week1 = after || (p.week1 && taxYear(p.taxFrom) === y.year), letter = letterFor(p.born, p.niBasis, p.niUntil, per.pays);
+  const read = readCode(p.code), code = after ? zero(p.code) : p.code, week1 = after || (p.week1 && taxYear(p.taxFrom) === y.year);
+  // Nothing is due for National Insurance or student loans on what is paid after somebody has died.
+  const dead = !!p.died && !!p.left && per.pays > p.left, letter: Letter = dead ? 'X' : letterFor(p.born, p.niBasis, p.niUntil, per.pays);
   if (!read) flag('stop', `${p.code} isn't a tax code. Correct it on their record.`);
   const mine = p.past.filter((x) => x.year === y.year), director = p.directorFrom && p.directorFrom <= per.pays && (!p.directorTo || p.directorTo >= taxYearStart(y.year)) ? { weeks: p.directorFrom < taxYearStart(y.year) ? 52 : Math.max(1, 53 - taxWeek(p.directorFrom)), way: p.directorWay, last: final || after || nextPeriod(s, periodOn(s, per.start)).pays > taxYearEnd(y.year) } : null;
   // Figures brought from another system are for one tax year. What a director earned before they were appointed has its own National Insurance.
@@ -154,6 +165,8 @@ export function build(p: Person, r: RunIn, e: Employer, typed: Typed[]): Built {
   for (const x of [...(brought && !(appointed && appointed >= p.paidFrom) ? brought.ni : []), ...counted.map((x) => ({ letter: x.letter, earned: x.niable, ...x.nic }))]) { const h = ni.get(x.letter); ni.set(x.letter, h ? { letter: x.letter, earned: h.earned + x.earned, employee: h.employee + x.employee, employer: h.employer + x.employer, atLel: h.atLel + x.atLel, toPt: h.toPt + x.toPt, toUel: h.toUel + x.toUel } : { ...x }); }
   const same = p.past.filter((x) => earningsPeriod(s.frequency, x.pays) === earningsPeriod(s.frequency, per.pays)), leaving = sum(p.past.flatMap((x) => x.lines), (l) => (ENDING.includes(l.kind) ? l.amount : 0));
 
+  // After somebody has left, wages still belong to their usual week or month. One-off pay counts as a week's, together with anything else paid that day.
+  const wages = (l: { kind: LineKind }, usual: boolean) => WAGES.includes(l.kind) || (usual && (STATUTORY as readonly LineKind[]).includes(l.kind)), together = dead ? [] : after ? same.filter((x) => x.pays === per.pays) : same, oneOff = after && !lines.some((l) => wages(l, regular)) && !together.some((x) => x.lines.some((l) => wages(l, x.regular)));
   const niable = sum(lines, (l) => (LINES[l.kind].ni ? l.amount : 0)), where = after ? 'none' : standing(y, p.born, per.pays, niable, s.frequency), waited = !e.wait || per.end >= addMonths(p.started, e.wait);
   const again = p.pension === 'out' && !!e.reenrol && e.reenrol <= per.end && (!p.pensionLeft || p.pensionLeft <= addMonths(e.reenrol, -12));
   const enrol = regular && !after && !!e.scheme && where === 'must' && waited && (p.pension === 'assess' || again), belongs = !after && (enrol || (p.pension === 'in' && (!p.pensionFrom || p.pensionFrom <= per.end)));
@@ -171,10 +184,10 @@ export function build(p: Person, r: RunIn, e: Employer, typed: Typed[]): Built {
   const worked = !pay ? null : pay.basis === 'hourly' ? sum(lines, (l) => (l.kind === 'hours' ? l.quantity ?? 0 : 0)) : week ? ((52 * week) / times) * Math.min(1, sum(lines, (l) => (l.kind === 'salary' || l.kind === 'away' ? l.amount : 0)) / Math.max(1, pay.amount / times)) : null;
   const spare = least === null || rate === null || worked === null ? null : Math.max(0, Math.floor((rate - least) * worked) + sum(lines, (l) => (['sacrifice', 'bonus', 'commission'].includes(l.kind) ? l.amount : 0)));
   const input: SlipIn = {
-    y, pays: per.pays, frequency: s.frequency, covers: 1, code: read ? code : '0T', week1, letter, director, after, plan: p.plan, postgrad: p.postgrad, scheme: scheme ?? (refund.employee || refund.employer ? e.scheme : null), refund: refund.employee || refund.employer ? refund : null,
+    y, pays: per.pays, frequency: s.frequency, covers: 1, code: read ? code : '0T', week1, letter, director, oneOff, plan: dead ? null : p.plan, postgrad: !dead && p.postgrad, scheme: scheme ?? (refund.employee || refund.employer ? e.scheme : null), refund: refund.employee || refund.employer ? refund : null,
     usual: auto.family > 0 ? auto.normal : undefined, occupational: e.occupational, lines, orders, spare, extra: !regular,
     held: shared.length ? { net: sum(shared, (x) => x.attachable), student: sum(shared, (x) => x.student), postgrad: sum(shared, (x) => x.postgrad), by, day: { net: sum(shared, (x) => (x.pays === per.pays ? x.attachable : 0)), regular: shared.some((x) => x.regular && x.pays === per.pays) } } : null,
-    with: same.length && !after ? { niable: sum(same, (x) => x.niable), nic: { employee: sum(same, (x) => x.nic.employee), employer: sum(same, (x) => x.nic.employer), atLel: sum(same, (x) => x.nic.atLel), toPt: sum(same, (x) => x.nic.toPt), toUel: sum(same, (x) => x.nic.toUel) }, student: sum(same, (x) => x.student), postgrad: sum(same, (x) => x.postgrad), pension: { employee: sum(same, (x) => x.pension.employee + x.pension.given), employer: sum(same, (x) => x.pension.employer - x.pension.given) }, all: sum(same.flatMap((x) => x.lines), (l) => (LINES[l.kind].ni && l.kind !== 'sacrifice' ? l.amount : 0)), basic: sum(same.flatMap((x) => x.lines), (l) => (LINES[l.kind].basic ? l.amount : 0)) } : null,
+    with: together.length ? { niable: sum(together, (x) => x.niable), nic: { employee: sum(together, (x) => x.nic.employee), employer: sum(together, (x) => x.nic.employer), atLel: sum(together, (x) => x.nic.atLel), toPt: sum(together, (x) => x.nic.toPt), toUel: sum(together, (x) => x.nic.toUel) }, student: sum(together, (x) => x.student), postgrad: sum(together, (x) => x.postgrad), pension: { employee: sum(together, (x) => x.pension.employee + x.pension.given), employer: sum(together, (x) => x.pension.employer - x.pension.given) }, all: sum(together.flatMap((x) => x.lines), (l) => (LINES[l.kind].ni && l.kind !== 'sacrifice' ? l.amount : 0)), basic: sum(together.flatMap((x) => x.lines), (l) => (LINES[l.kind].basic ? l.amount : 0)) } : null,
     before: { taxable: sum(mine, (x) => x.taxable) + (brought?.taxable ?? 0) + (p.earlier?.year === y.year ? p.earlier.pay : 0), tax: sum(mine, (x) => x.tax) + (brought?.tax ?? 0) + (p.earlier?.year === y.year ? p.earlier.tax : 0), ni: [...ni.values()], leaving: leaving + (p.before?.leaving ?? 0) },
   };
   const slip = work(input), given = slip.given;
@@ -187,8 +200,10 @@ export function build(p: Person, r: RunIn, e: Employer, typed: Typed[]): Built {
   else if (last && last.payee !== p.payee) flag('look', `Bank details were ${last.payee ? 'changed' : 'added'} on ${showDate(p.bankOn)}${p.bankBy ? ` by ${p.bankBy}` : ''}. Check with them in person or on a number you already hold.`);
   if (!p.nino) flag('note', 'No National Insurance number yet.');
   if (regular && !p.past.length && !p.before) flag('note', `First pay here. They started on ${showDate(p.started)}.`);
-  if (final) flag('note', `Final pay. They left on ${showDate(p.left)}.`);
-  if (after) flag('look', `They left on ${showDate(p.left)}, so this is taxed with code ${code} on its own.`);
+  if (final) flag(p.died ? 'look' : 'note', p.died ? `They died on ${showDate(p.left)}. ${dead ? 'Nothing is due for National Insurance or student loans, and there is no P45. ' : ''}This is owed to their estate, so ask whoever is dealing with it where to pay it.` : `Final pay. They left on ${showDate(p.left)}.`);
+  if (after) flag('look', `They ${p.died ? 'died' : 'left'} on ${showDate(p.left)}, so this is taxed with code ${code} on its own${oneOff && !dead && s.frequency !== 'week' ? ', and a week\'s limits are used for National Insurance' : ''}.${oneOff && !dead && s.frequency !== 'week' && lines.some((l) => l.kind === 'bonus') ? ' If they were expecting this bonus, enter it as commission instead, so that their usual limits are used.' : ''}`);
+  const going = (after || final) && regular && !p.died ? familyUntil(p, per.end) : null;
+  if (going) flag('note', `Their ${going.pay} goes on until ${showDate(going.until)}, unless they start work for somebody else first.`);
   if (last && regular) {
     const more = slip.gross - last.gross, why = [rows.some((x) => x.from > last.end && x.from <= per.end) && 'their rate of pay changed', lines.some((l) => l.key.startsWith('back:')) && 'an earlier period was put right', lines.some((l) => l.absenceId) && 'time away', lines.some((l) => l.kind === 'hours') && 'different hours', lines.some((l) => l.by && l.kind !== 'hours') && 'a line entered by hand', (final || last.start < p.started) && 'part of a period'].filter(Boolean);
     if (Math.abs(more) > 5_000 && Math.abs(more) * 10 > last.gross) flag('look', `Pay before deductions is ${money(slip.gross)}, ${money(Math.abs(more))} ${more > 0 ? 'more' : 'less'} than last time${why.length ? `: ${why.join(', ')}` : ', and nothing on their record says why'}.`);

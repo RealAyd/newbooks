@@ -10,6 +10,7 @@ import { balanceSheet, trialBalance } from '@/server/domain/ledger';
 import { setBudget } from '@/server/domain/budgets';
 import { vatReturn } from '@/server/domain/tax';
 import { owedOf, wagesOwed } from '@/server/domain/pay-owed';
+import { payLedger } from '@/server/reports/pay';
 import { sum } from '@/lib/money';
 import { type Day, addDays } from '@/lib/dates';
 
@@ -99,6 +100,7 @@ export async function invariants(w: World): Promise<{ ok: boolean; why: string[]
   for (const k of ['paye', 'pensions', 'pay_other'] as const) { const s = await owedOf(c, k); if (s.ours !== s.detail || s.left !== s.ledger) why.push(`${k}: payslips ${s.detail}, ledger ${s.ours}, listed ${s.left} of ${s.ledger}`); }
   const net = await wagesOwed(c, c.today);
   if (net.ours !== net.detail) why.push(`Net pay: payslips ${net.detail}, ledger ${net.ours}`);
+  for (const a of await payLedger(c, '2000-01-01', c.today)) if (a.off) why.push(`${a.code} ${a.name} is ${a.off} away from the payslips`);
   why.push(...(await totalsOff(c.db)), ...(await openItemsOff(c, [0, 1, 7, 20, 45].map((n) => addDays(c.today, -n)))));
   return { ok: !why.length, why };
 }

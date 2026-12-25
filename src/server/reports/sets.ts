@@ -14,6 +14,7 @@ const SETS: { id: string; title: string; what: string; reports: string[] }[] = [
   { id: 'value', title: 'Buying and value for money', what: 'Where the money goes, and where less could be spent', reports: ['spend-by-supplier', 'price-changes', 'quotes', 'spend-without-order', 'contracts-to-reconsider', 'unused-licences', 'possible-duplicates', 'open-orders'] },
   { id: 'year-end', title: 'Year-end accounts', what: 'What an accountant needs to prepare the accounts and the tax return', reports: ['trial-balance', 'profit-and-loss', 'balance-sheet', 'aged-debtors', 'aged-creditors', 'asset-register', 'asset-movements', 'paid-in-advance', 'corporation-tax', 'contract-register', 'manual-journals'] },
   { id: 'audit', title: 'Audit', what: 'Who did what, who approved it, and what was changed', reports: ['trial-balance', 'journals', 'manual-journals', 'approvals', 'access', 'bank-detail-changes', 'possible-duplicates', 'audit-requests'] },
+  { id: 'payroll', title: 'Payroll', what: 'What everybody was paid, what changed, and what has to be sent on', reports: ['pay-runs', 'pay-by-person', 'pay-changes', 'pay-cost', 'hmrc-by-month', 'pension-contributions', 'pay-deductions', 'pay-ledger'] },
   { id: 'vat', title: 'VAT return', what: 'The nine boxes, and every document behind them', reports: ['vat-return', 'vat-transactions'] },
   { id: 'funds', title: 'Funds and bursaries', what: 'What each restricted fund received, spent and still holds', reports: ['fund-statement', 'bursaries', 'budget-position'] },
 ];

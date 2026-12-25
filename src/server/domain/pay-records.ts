@@ -48,7 +48,7 @@ export async function payAccounts(c: Ctx): Promise<Record<PayAccount, Account>> 
 
 export interface EmployeeRow {
   id: string; number: string; user_id: string | null; schedule_id: string; title: string | null; first_names: string; last_name: string; nino: string | null; born: Day; gender: 'F' | 'M' | null; address: string | null; postcode: string | null; country: string | null; email: string | null; job: string | null;
-  started_on: Day; paid_from: Day; left_on: Day | null; tax_code: string; tax_week1: boolean; tax_from: Day; ni_basis: Person['niBasis']; ni_until: Day | null; apprentice_from: Day | null; workplace_postcode: string | null; director_from: Day | null; director_to: Day | null; director_way: 'yearly' | 'usual'; loan_plan: Person['plan']; postgrad: boolean;
+  started_on: Day; paid_from: Day; left_on: Day | null; died: boolean; tax_code: string; tax_week1: boolean; tax_from: Day; ni_basis: Person['niBasis']; ni_until: Day | null; apprentice_from: Day | null; workplace_postcode: string | null; director_from: Day | null; director_to: Day | null; director_way: 'yearly' | 'usual'; loan_plan: Person['plan']; postgrad: boolean;
   statement: 'A' | 'B' | 'C' | null; earlier_year: number | null; earlier_pay: number; earlier_tax: number; irregular: boolean; pension: Person['pension']; pension_from: Day | null; pension_left: Day | null; pension_refund: boolean; pension_why: string | null; pension_told: Day | null; pension_employee: number | null; pension_employer: number | null;
   sort_code: string | null; account_number: string | null; account_name: string | null; bank_by: string | null; bank_on: Day | null;
 }
@@ -72,7 +72,7 @@ export async function load(c: Ctx, ids: string[], not?: string): Promise<(Person
   return rows.map((e) => {
     const b = before.filter((x) => x.employee_id === e.id).sort((x, y) => y.year - x.year)[0];
     return {
-      row: e, id: e.id, number: e.number, name: fullName(e), born: e.born, started: e.started_on, paidFrom: e.paid_from, left: e.left_on, nino: e.nino, payee: e.account_number ? `${e.sort_code} ${e.account_number}` : null, bankOn: e.bank_on, bankBy: e.bank_name,
+      row: e, id: e.id, number: e.number, name: fullName(e), born: e.born, started: e.started_on, paidFrom: e.paid_from, left: e.left_on, died: e.died, nino: e.nino, payee: e.account_number ? `${e.sort_code} ${e.account_number}` : null, bankOn: e.bank_on, bankBy: e.bank_name,
       code: e.tax_code, week1: e.tax_week1, taxFrom: e.tax_from, niBasis: e.ni_basis, niUntil: e.ni_until, apprenticeFrom: e.apprentice_from, directorFrom: e.director_from, directorTo: e.director_to, directorWay: e.director_way, plan: e.loan_plan, postgrad: e.postgrad,
       earlier: e.earlier_year ? { year: e.earlier_year, pay: e.earlier_pay, tax: e.earlier_tax } : null, pension: e.pension, pensionFrom: e.pension_from, pensionLeft: e.pension_left, refund: e.pension_refund, pensionEmployee: e.pension_employee, pensionEmployer: e.pension_employer,
       pay: (P.get(e.id) ?? []).map((x) => ({ from: x.from_date, basis: x.basis, amount: x.amount, hours: x.hours, works: [...x.works].map(Number), departmentId: x.department_id, fundId: x.fund_id, by: x.who })),
@@ -117,7 +117,10 @@ function decide(p: Person, a: AbsenceRow, all: AbsenceRow[], f: Frequency): Deci
     if (!a.about) return no(`${k.asks} is needed to decide this.`);
     const test = testDay(a.kind, a.about);
     if (!longEnough(p.started, test)) return no(`They had to be working here by ${showDate(addDays(test, -25 * 7))} to have it, and started on ${showDate(p.started)}.`);
-    if (p.left && p.left < addDays(test, -6)) return no(`They had left by the week of ${showDate(test)}, which decides this.`);
+    if (p.left && ['maternity', 'adoption', 'paternity', 'shared'].includes(a.kind) && p.left < addDays(test, -6)) return no(`They had left by the week of ${showDate(test)}, which decides this.`);
+    // Other family pay goes on after somebody leaves. Shared parental pay does only for leave that starts in the week after.
+    if (p.left && a.kind === 'shared' && p.left < addDays(a.starts_on, -7)) return no(`They left on ${showDate(p.left)}, more than a week before this leave starts.`);
+    if (p.left && (a.kind === 'bereavement' || a.kind === 'neonatal') && p.left < a.about) return no(`They had left by ${showDate(a.about)}, which decides this.`);
   }
   if (before && before.awe !== null && !a.awe_typed) return { entitled: true, why_not: null, awe: before.awe, awe_how: `the same as for the ${a.kind === 'sick' ? 'sickness' : 'leave'} that began on ${showDate(before.starts_on)}`, ...link };
   const upTo = a.kind === 'sick' ? addDays(a.starts_on, -1) : testDay(a.kind, a.about!), known = average(p.past.map((x) => ({ pays: x.pays, start: x.start < p.started ? p.started : x.start, end: x.end, niable: x.niable, extra: !x.regular })), f, upTo), here = p.paidFrom <= p.started, rate = p.pay.findLast((x) => x.from <= a.starts_on) ?? p.pay[0];

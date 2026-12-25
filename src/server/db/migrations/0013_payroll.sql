@@ -38,7 +38,7 @@ create table employees (
   title text, first_names text not null, last_name text not null, nino text check (nino ~ '^[A-CEGHJ-PR-TW-Z][A-CEGHJ-NPR-TW-Z][0-9]{6}[A-D]$'),
   born date not null, gender text check (gender in ('F','M')),
   address text, postcode text, country text, email text, job text, workplace_postcode text,       -- where they work, which HMRC needs for a freeport or investment zone
-  started_on date not null, paid_from date not null, left_on date,          -- paid_from: anything earlier was paid somewhere else
+  started_on date not null, paid_from date not null, left_on date, died boolean not null default false,    -- paid_from: anything earlier was paid somewhere else
   tax_code text not null, tax_week1 boolean not null default false, tax_from date not null,
   ni_basis text not null default 'standard', ni_until date, apprentice_from date,
   director_from date, director_to date, director_way text not null default 'yearly' check (director_way in ('yearly','usual')),
@@ -52,7 +52,7 @@ create table employees (
   created_at timestamptz not null default nb_now(),
   unique (org_id, number), unique (org_id, user_id), unique (org_id, id),
   foreign key (org_id, schedule_id) references pay_schedules(org_id, id),
-  check (left_on is null or left_on >= started_on), check ((sort_code is null) = (account_number is null))
+  check (left_on is null or left_on >= started_on), check (not died or left_on is not null), check ((sort_code is null) = (account_number is null))
 );
 create unique index employees_nino on employees (org_id, nino) where nino is not null and left_on is null;
 

@@ -8,7 +8,7 @@ import { LETTERS, Letter, NI_BASIS, NiBasis, ageOn, letterFor } from '../payroll
 import { ORDERS, OrderKind, PENSION_ON, PensionOn, RELIEF, Relief } from '../payroll/deductions';
 import { readCode } from '../payroll/paye';
 import { Plan, YEARS } from '../payroll/years';
-import type { Item, Person } from '../payroll/build';
+import { Item, Person, familyUntil } from '../payroll/build';
 import { Day, addDays, addMonths, daysBetween, isDay, showDate } from '@/lib/dates';
 import { listed } from '@/lib/words';
 
@@ -255,23 +255,26 @@ export async function dropPay(ctx: Ctx, id: string, from: Day): Promise<void> {
     await redraft(c);
   });
 }
-/** The last day somebody worked here. Null puts them back. */
-export async function setLeaving(ctx: Ctx, id: string, on: Day | null): Promise<void> {
+/** Records somebody's last day, or takes it away again. Says what still has to be paid after it. */
+export async function setLeaving(ctx: Ctx, id: string, on: Day | null, died = false): Promise<string> {
   need(ctx, 'payroll.run');
-  await inTx(ctx, async (c) => {
+  return inTx(ctx, async (c) => {
     const p = await getPerson(c, id);
-    if (on && (!isDay(on) || on < p.started_on)) throw new UserError('Enter the last day they worked, after they started.');
+    if (on && (!isDay(on) || on < p.started_on)) throw new UserError(died ? 'Enter the day they died, after they started here.' : 'Enter the last day they worked, after they started.');
     if (!on) {
       const final = await maybe<{ number: string }>(c, "select r.number from payslips s join pay_runs r on r.id = s.run_id where s.org_id = $1 and s.employee_id = $2 and s.final and r.status in ('approved','paid') limit 1", [c.org.id, id]);
       if (final) throw new UserError(`Their final pay went through in ${final.number}, and HMRC was told that they left. Add them again as a new starter.`);
     }
-    await c.db.q('update employees set left_on = $2 where id = $1', [id, on]);
-    await audit(c, 'employee', id, on ? 'left' : 'updated', on ? `${fullName(p)} leaves on ${showDate(on)}` : `${fullName(p)} is not leaving`);
+    await c.db.q('update employees set left_on = $2, died = $3 where id = $1', [id, on, !!on && died]);
+    await audit(c, 'employee', id, on ? 'left' : 'updated', !on ? `${fullName(p)} is not leaving` : died ? `${fullName(p)} died on ${showDate(on)}` : `${fullName(p)} leaves on ${showDate(on)}`);
+    await decideAll(c, id);
     await finishTasks(c, 'order_left', id, 'cancelled');
     // Whoever sent an order has to hear that the pay it comes out of is ending.
     const orders = on ? await c.db.q<{ kind: OrderKind; payee: string; reference: string | null }>(`select o.kind, o.payee, o.reference from employee_orders o where o.org_id = $1 and o.employee_id = $2 and (o.ends_on is null or o.ends_on >= $3) and (o.owed is null or o.owed > (select coalesce(sum(t.amount),0) from payslip_orders t join payslips s on s.id = t.payslip_id join pay_runs r on r.id = s.run_id where t.order_id = o.id and r.status in ${STANDS})) order by o.received_on, o.payee, o.id`, [c.org.id, id, on]) : [];
-    if (orders.length) await raiseTask(asSystem(c), { kind: 'order_left', title: `Tell ${listed([...new Set(orders.map((o) => o.payee))])} that ${fullName(p)} is leaving`, detail: `Their last day is ${showDate(on)}. ${orders.map((o) => `${o.payee}${o.reference ? `, reference ${o.reference},` : ''} has to be told by ${showDate(addDays(on!, ORDERS[o.kind].tell))}.`).join(' ')} Anything still paid to them after that has the order taken from it as usual.`, entity: 'employee', entityId: id, assignee: c.userId, role: 'management_accountant', due: addDays(on!, Math.min(...orders.map((o) => ORDERS[o.kind].tell))) });
+    if (orders.length) await raiseTask(asSystem(c), { kind: 'order_left', title: `Tell ${listed([...new Set(orders.map((o) => o.payee))])} that ${fullName(p)} ${died ? 'has died' : 'is leaving'}`, detail: `${died ? `They died on ${showDate(on)}` : `Their last day is ${showDate(on)}`}. ${orders.map((o) => `${o.payee}${o.reference ? `, reference ${o.reference},` : ''} has to be told by ${showDate(addDays(on!, ORDERS[o.kind].tell))}.`).join(' ')} Anything still paid to them after that has the order taken from it as usual.`, entity: 'employee', entityId: id, assignee: c.userId, role: 'management_accountant', due: addDays(on!, Math.min(...orders.map((o) => ORDERS[o.kind].tell))) });
     await redraft(c);
+    const [after] = on && !died ? await load(c, [id]) : [], going = after && familyUntil(after, on!);
+    return going ? `Their ${going.pay} goes on until ${showDate(going.until)}, unless they start work for somebody else. After their final pay it is taxed with code 0T on its own. If they haven't asked for a P45, you can leave their last day out until the last payment, so that their usual code is used.` : '';
   });
 }
 

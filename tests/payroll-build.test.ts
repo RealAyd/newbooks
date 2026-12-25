@@ -80,6 +80,53 @@ describe('leaving', () => {
     const b = p.see('2026-06-10', [own('leaving', 800_000)], 'extra', '2026-06-10');
     expect([b.slip.taxable, b.slip.niable, b.slip.class1a, b.slip.gross]).toEqual([300_000, 0, 45_000, 800_000]);
   });
+  it('uses a week\'s limits for one-off pay, and the usual ones for wages', () => {
+    const p = new Payroll({ ...nobody, plan: '2' }).is({ left: '2026-04-30' });
+    p.pay('2026-04-10');
+    // £1,000 against a week's limits: 8% from £242 to £967 and 2% of the rest. The loan is 9% of what is over £565.09.
+    const bonus = p.see('2026-06-10', [own('bonus', 100_000)], 'extra', '2026-06-10'), owed = p.see('2026-06-10', [own('salary', 100_000)], 'extra', '2026-06-10');
+    expect([bonus.slip.ni.employee, bonus.slip.student, bonus.slip.tax.tax]).toEqual([5_800 + 66, 3_900, 20_000]);
+    expect(said(bonus)).toContain('a week\'s limits are used for National Insurance. If they were expecting this bonus, enter it as commission instead');
+    expect([owed.slip.ni.employee, owed.slip.student, owed.slip.tax.tax]).toEqual([0, 0, 20_000]);
+    // With wages on the same day, the two are added together and the month's limits are used.
+    const first = p.pay('2026-06-10', [own('salary', 100_000)], 'extra', '2026-06-10').slip.ni, then = p.see('2026-06-10', [own('bonus', 100_000)], 'extra', '2026-06-10').slip.ni;
+    expect([first.employee + then.employee, first.atLel + then.atLel, first.toPt + then.toPt]).toEqual([Math.round((200_000 - 104_800) * 0.08), 55_900, 48_900]);
+  });
+  const baby = { id: 'a', kind: 'maternity' as const, start: '2026-05-01', end: null, entitled: true, awe: 700_000_000, fullPay: false, weeks: null, had: 0, settledTo: null, void: false };
+  it('goes on paying maternity pay after they have left, with a month\'s limits', () => {
+    const p = new Payroll(nobody).is({ left: '2026-05-15', absences: [baby] });
+    p.pay('2026-04-10');
+    const may = p.pay('2026-05-10'), june = p.pay('2026-06-10');
+    // Six weeks at nine tenths of £700 is £630. All of May is due, though they left half way through it.
+    expect([may.final, lines(may)['Statutory maternity pay']]).toEqual([true, 63_000 * 31 / 7]);
+    expect(said(may)).toContain('Their statutory maternity pay goes on until 28 Jan 2027, unless they start work for somebody else first.');
+    // 11 more days of June at £630 a week, then 19 at £194.32.
+    expect([june.after, june.code, june.week1, lines(june)]).toEqual([true, '0T', true, { 'Statutory maternity pay': june.slip.gross }]);
+    expect(june.slip.gross).toBe(Math.ceil((63_000 * 42) / 7) - 63_000 * 31 / 7 + Math.ceil((19_432 * 19) / 7));
+    // 8% of what is above £1,048 is £37.5552. HMRC looks only at the third figure, and drops a 5.
+    expect([june.slip.gross, june.slip.ni.employee, june.slip.ni.atLel]).toEqual([151_744, 3_755, 55_900]);
+    // Sick pay ends with the job.
+    const off = new Payroll(nobody).is({ left: '2026-05-15', absences: [{ ...baby, kind: 'sick', awe: 700_000_000 }] });
+    off.pay('2026-04-10'); off.pay('2026-05-10');
+    expect(off.see('2026-06-10').lines).toEqual([]);
+  });
+  it('takes nothing for National Insurance or loans after somebody has died', () => {
+    const p = new Payroll({ ...nobody, plan: '2', postgrad: true }).is({ left: '2026-05-06', died: true, absences: [{ ...baby, start: '2026-05-04' }] });
+    p.pay('2026-04-10');
+    const last = p.pay('2026-05-10');
+    expect([last.final, last.letter, last.slip.ni, last.slip.student, last.slip.postgrad, last.code]).toEqual([true, 'X', { employee: 0, employer: 0, atLel: 0, toPt: 0, toUel: 0 }, 0, 0, '1257L']);
+    // Their usual code still applies to it. Two months of free pay against £3,772.86 leaves £1,676 to tax at 20%, less the £390.20 already taken.
+    expect([last.slip.taxable, last.slip.tax.tax]).toEqual([77_286, 33_520 - 39_020]);
+    // Family pay is due to the end of the week they died in.
+    expect(lines(last)['Statutory maternity pay']).toBe(63_000);
+    expect(said(last)).toContain('look: They died on 6 May 2026. Nothing is due for National Insurance or student loans, and there is no P45.');
+    const later = p.see('2026-06-10', [own('holiday', 100_000)], 'extra', '2026-06-10');
+    expect([later.letter, later.code, later.week1, later.slip.ni.employer, later.slip.student, later.slip.tax.tax]).toEqual(['X', '0T', true, 0, 0, 20_000]);
+    // Leave that was still to come never started.
+    const never = new Payroll(nobody).is({ left: '2026-05-06', died: true, absences: [{ ...baby, start: '2026-05-11' }] });
+    never.pay('2026-04-10');
+    expect(Object.keys(lines(never.see('2026-05-10')))).toEqual(['Salary, 4 of 21 working days']);
+  });
   it('pays only the days they were here', () => {
     const b = new Payroll(nobody).is({ paidFrom: '2026-06-01', left: '2026-06-12' }).see('2026-06-20');
     expect([lines(b), b.final]).toEqual([{ 'Salary, 10 of 22 working days': 136_364 }, true]);

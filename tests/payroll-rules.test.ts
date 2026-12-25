@@ -340,7 +340,8 @@ describe('A whole payslip', () => {
     expect(ni[0].employee + s.ni.employee).toBe(nicOn(y, 'A', 6_000_000, yearly(y)).employee);
   });
   it('uses a week\'s limits for a one-off payment after somebody has left', () => {
-    const s = work({ ...base, code: '0T', week1: true, after: true, plan: '2', lines: [line('holiday', 60_000)] });
-    expect([s.ni.employee, s.student, s.tax.tax]).toEqual([2864, 0, 12_000]);
+    // Student loans follow the same week: 9% of the £34.91 above £565.09 is £3.14, taken as £3.
+    const s = work({ ...base, code: '0T', week1: true, oneOff: true, plan: '2', postgrad: true, lines: [line('holiday', 60_000)] });
+    expect([s.ni.employee, s.student, s.postgrad, s.tax.tax]).toEqual([2864, 300, 1_100, 12_000]);
   });
 });

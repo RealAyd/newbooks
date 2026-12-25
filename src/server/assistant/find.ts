@@ -2,7 +2,7 @@ import { Ctx, UserError, allowed, hasModule } from '../context';
 import { similarity, tokens } from '../domain/coding';
 import { accounts } from '../domain/ledger';
 import { Report } from '../reports/types';
-import { available } from '../reports';
+import { readable } from '../reports';
 
 export interface Named { id: string; code: string; name: string }
 export type Kind = 'account' | 'supplier' | 'customer' | 'department' | 'bank' | 'fund';
@@ -44,7 +44,7 @@ export async function mentioned(ctx: Ctx, kind: Kind, question: string): Promise
 const firstWord = (kind: Kind, name: string) => [...tokens(bare(kind, name))][0] ?? '';
 
 export function reportFor(ctx: Ctx, wanted: string): Report {
-  const all = available(ctx), low = wanted.trim().toLowerCase(), hit = all.find((r) => r.id === low || r.title.toLowerCase() === low);
+  const all = readable(ctx), low = wanted.trim().toLowerCase(), hit = all.find((r) => r.id === low || r.title.toLowerCase() === low);
   if (hit) return hit;
   const best = all.map((r) => ({ r, s: similarity(low.replace(/-/g, ' '), r.title) })).sort((a, b) => b.s - a.s)[0];
   if (best && best.s >= 0.6) return best.r;

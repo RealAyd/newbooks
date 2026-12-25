@@ -2,7 +2,7 @@ import { Ctx, UserError, allowed } from '../context';
 import { findRecords } from '../domain/auditing';
 import { similarity, suggestAccount, tokens } from '../domain/coding';
 import { yearOf } from '../domain/ledger';
-import { available } from '../reports';
+import { readable } from '../reports';
 import { lastMonth } from '../reports/variance';
 import { mentioned } from './find';
 import { ReportAsk, auditEvidence, customerPosition, follow, invoices, look, managementPack, report, supplierPosition, trace } from './tools';
@@ -81,7 +81,7 @@ export interface Understood { found: Found[]; /** Things to say before the answe
  * It answers the questions finance teams ask most, and it says so plainly when it doesn't understand one.
  */
 export async function understand(ctx: Ctx, question: string): Promise<Understood> {
-  const t = question.toLowerCase().replace(/[’‘]/g, '\''), can = new Set(available(ctx).map((r) => r.id)), basis: string[] = [], lead: string[] = [];
+  const t = question.toLowerCase().replace(/[’‘]/g, '\''), can = new Set(readable(ctx).map((r) => r.id)), basis: string[] = [], lead: string[] = [];
   const dates = (whole = false) => { const w = when(ctx, question, whole); if (w?.note) basis.push(w.note); return w ? { from: w.from, to: w.to } : {}; };
   const one = async (a: ReportAsk): Promise<Understood> => ({ found: [await report(ctx, a)], lead, basis });
 
@@ -127,9 +127,10 @@ export async function understand(ctx: Ctx, question: string): Promise<Understood
   for (const [re, id] of TOPICS) if (re.test(t) && can.has(id)) return one({ report: id, ...dates(['profit-and-loss', 'department-costs', 'profit-by-month', 'balance-sheet', 'trial-balance'].includes(id)), ...dept });
   if (/corporation tax/.test(t) && !can.has('corporation-tax')) throw new UserError('The corporation tax estimate is for companies, so it isn\'t part of this organisation\'s reports.');
   if (account && allowed(ctx, 'ledger.view')) return one({ report: 'account-movement', account: account.id, ...dates(true) });
+  if (/\b(pay ?slips?|pay ?roll|pay runs?|paye|p45|p60|salary|earns?|wages?)\b/.test(t)) throw new UserError(`The assistant doesn't read anybody's pay. ${allowed(ctx, 'payroll.view') ? 'Look under Payroll, or at the payroll reports.' : 'Your own payslips are under Payslips.'}`);
 
   // Next, a report whose title is close to the question, and last of all a search for its words.
-  const near = available(ctx).filter((r) => !r.needs.some((n) => ['account', 'supplier', 'customer', 'bank'].includes(n))).map((r) => ({ r, s: similarity(r.title, question), n: tokens(r.title).size })).filter((x) => x.s >= 0.75 && x.n > 1).sort((a, b) => b.s - a.s || b.n - a.n)[0];
+  const near = readable(ctx).filter((r) => !r.needs.some((n) => ['account', 'supplier', 'customer', 'bank'].includes(n))).map((r) => ({ r, s: similarity(r.title, question), n: tokens(r.title).size })).filter((x) => x.s >= 0.75 && x.n > 1).sort((a, b) => b.s - a.s || b.n - a.n)[0];
   if (near) return one({ report: near.r.id, ...dates() });
   const topic = topicOf(question);
   if (topic) { const f = await look(ctx, { text: topic }); if (f.result?.rows.length) return { found: [f], lead, basis }; }

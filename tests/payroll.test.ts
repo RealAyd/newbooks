@@ -340,3 +340,67 @@ describe('records', () => {
     expect((await totals(w.as('accountant'), (await w.db.q('select id from pay_runs where org_id = $1 order by number limit 1', [w.org.id]))[0].id)).people).toBe(1);
   });
 });
+
+describe('leaving', () => {
+  let mae: string, other: string;
+  beforeAll(async () => {
+    w = await world({ today: '2026-04-20' }); await setUp('2026-04-28', { allowance: false });
+    [mae, other] = [await add('Mae'), await add('Noor')];
+    // The baby is due on 20 July, so she can have maternity pay if she was working here in the week of 4 April.
+    await recordAbsence(w.as('accountant'), mae, { kind: 'maternity', from: '2026-05-04', to: null, about: '2026-07-20', average: 70_000 });
+    await addOrder(w.as('accountant'), mae, { kind: 'council', payee: 'Leeds City Council', reference: 'CT-7', received: '2026-04-20', owed: 90_000 });
+    await pass(await month('2026-04-20'));
+    w.at('2026-05-18');
+  });
+  it('says what is still to be paid afterwards, and who has to be told', async () => {
+    expect(await setLeaving(w.as('accountant'), other, '2026-05-29')).toBe('');
+    expect(await setLeaving(w.as('accountant'), other, null)).toBe('');
+    expect(await setLeaving(w.as('accountant'), mae, '2026-05-22')).toBe('Their statutory maternity pay goes on until 31 Jan 2027, unless they start work for somebody else. After their final pay it is taxed with code 0T on its own. If they haven\'t asked for a P45, you can leave their last day out until the last payment, so that their usual code is used.');
+    expect(await tasks('order_left')).toEqual([{ title: 'Tell Leeds City Council that Mae Tester is leaving', detail: 'Their last day is 22 May 2026. Leeds City Council, reference CT-7, has to be told by 5 Jun 2026. Anything still paid to them after that has the order taken from it as usual.', entity_id: mae, due_on: '2026-06-05' }]);
+  });
+  it('goes on paying them when nobody else is left', async () => {
+    const may = await month('2026-05-18');
+    expect(await slip(may, mae)).toMatchObject({ final: true });
+    await pass(may);
+    await setLeaving(w.as('accountant'), other, '2026-05-31');
+    const june = await month('2026-06-18');
+    expect((await w.db.q('select employee_id, after_leaving, tax_code from payslips where run_id = $1', [june]))).toEqual([{ employee_id: mae, after_leaving: true, tax_code: '0T' }]);
+    await cancelPay(w.as('accountant'), june, 'Tried it');
+  });
+  it('is told apart from a death', async () => {
+    w = await world({ today: '2026-04-20' }); await setUp('2026-04-28', { allowance: false });
+    [mae, other] = [await add('Mae'), await add('Noor')];
+    await recordAbsence(w.as('accountant'), mae, { kind: 'maternity', from: '2026-05-04', to: null, about: '2026-07-20', average: 70_000 });
+    await addOrder(w.as('accountant'), mae, { kind: 'court', payee: 'Leeds County Court', reference: null, received: '2026-04-20', amount: 5_000, protect: 100_000, owed: 90_000 });
+    await expect(setLeaving(w.as('accountant'), mae, '2019-01-01', true)).rejects.toThrow('Enter the day they died, after they started here.');
+    expect(await setLeaving(w.as('accountant'), mae, '2026-05-06', true)).toBe('');
+    expect((await tasks('order_left'))[0]).toMatchObject({ title: 'Tell Leeds County Court that Mae Tester has died', detail: expect.stringContaining('They died on 6 May 2026. Leeds County Court has to be told by 16 May 2026.') });
+    await pass(await month('2026-04-20'));
+    const may = await month('2026-05-18');
+    expect(await lines(may, mae)).toEqual({ 'Salary, 4 of 21 working days': 57_143, 'Maternity, 3 days': -42_857, 'Statutory maternity pay': 63_000 });
+    expect(await slip(may, mae)).toMatchObject({ ni_letter: 'X', ni_employee: 0, ni_employer: 0, final: true });
+    await pass(may);
+    // Nothing is due after the week they died in, so with nobody else there is no pay to run.
+    await setLeaving(w.as('accountant'), other, '2026-05-31');
+    await expect(month('2026-06-18')).rejects.toThrow('Nobody is paid monthly staff for June 2026.');
+    await sound();
+  });
+  it('decides family pay by when they left', async () => {
+    w = await world({ today: '2026-06-18' }); await setUp('2026-06-28', { allowance: false });
+    const kit = await add('Kit'), why = async (): Promise<(string | null)[]> => (await person(w.as('accountant'), kit)).absenceRows.map((a) => a.why_not), on = (kind: 'shared' | 'bereavement' | 'neonatal', from: Day, about: Day) => recordAbsence(w.as('accountant'), kit, { kind, from, to: '2026-08-02', about, weeks: kind === 'bereavement' ? null : 2, average: 60_000 });
+    await setLeaving(w.as('accountant'), kit, '2026-07-10');
+    // Leave that starts within a week of leaving can still be paid.
+    const soon = await on('shared', '2026-07-17', '2026-07-01');
+    expect(await why()).toEqual([null]);
+    await dropAbsence(w.as('accountant'), soon);
+    const late = await on('shared', '2026-07-20', '2026-07-01');
+    expect(await why()).toEqual(['They left on 10 Jul 2026, more than a week before this leave starts.']);
+    await dropAbsence(w.as('accountant'), late);
+    // These two are decided by the day it happened.
+    const after = await on('bereavement', '2026-07-20', '2026-07-12');
+    expect(await why()).toEqual(['They had left by 12 Jul 2026, which decides this.']);
+    await dropAbsence(w.as('accountant'), after);
+    await on('neonatal', '2026-07-20', '2026-07-09');
+    expect(await why()).toEqual([null]);
+  });
+});

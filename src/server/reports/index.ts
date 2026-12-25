@@ -2,6 +2,7 @@ import { Ctx, Forbidden, UserError, allowed, hasModule, still } from '../context
 import { yearOf } from '../domain/ledger';
 import { ACCOUNTS } from './accounts';
 import { TRADING } from './trading';
+import { PAY } from './pay';
 import { CONTROL } from './control';
 import { Col, Params, Report, Result, Value } from './types';
 import { sentence } from './say';
@@ -10,19 +11,21 @@ import { isDay, showDate } from '@/lib/dates';
 import { Sheet, xlsx } from '@/lib/xlsx';
 import { toCsv } from '@/lib/csv';
 
-export const REPORTS: Report[] = [...ACCOUNTS, ...TRADING, ...CONTROL];
+export const REPORTS: Report[] = [...ACCOUNTS, ...TRADING, ...PAY, ...CONTROL];
 export const AREAS = [...new Set(REPORTS.map((r) => r.area))];
 export const available = (ctx: Ctx): Report[] => REPORTS.filter((r) => allowed(ctx, 'reports.view') && allowed(ctx, r.allow) && (!r.module || hasModule(ctx.org, r.module)) && (!r.sector || r.sector.includes(ctx.org.sector)));
+/** What the assistant may read. It never reads payroll, so nobody's pay can end up in an answer, or be sent to Claude. */
+export const readable = (ctx: Ctx): Report[] => available(ctx).filter((r) => r.module !== 'payroll');
 
 /** Reports that look back over behaviour need a longer run than one month to say anything. */
-export const LONG = ['price-changes', 'payment-performance', 'possible-duplicates', 'bank-detail-changes', 'customer-payment-days', 'work-removed', 'spend-by-supplier', 'spend-without-order', 'quotes', 'sales-by-customer', 'supplier-account', 'customer-account', 'budget-transfers', 'asset-movements', 'paid-in-advance', 'fund-statement', 'cash-movement', 'approvals'];
+export const LONG = ['price-changes', 'payment-performance', 'possible-duplicates', 'bank-detail-changes', 'customer-payment-days', 'work-removed', 'spend-by-supplier', 'spend-without-order', 'quotes', 'sales-by-customer', 'supplier-account', 'customer-account', 'budget-transfers', 'asset-movements', 'paid-in-advance', 'fund-statement', 'cash-movement', 'approvals', 'starters-leavers', 'time-away'];
 /** Fills in what wasn't chosen. Reports start with the latest finished month, because part of a month compares badly with a whole one. */
 export function params(ctx: Ctx, r: Report, q: Record<string, string | undefined>): Params {
   const m = lastMonth(ctx), pick = (k: string) => (q[k] && /^[0-9a-f-]{36}$/.test(q[k]!) ? q[k]! : null), day = (k: string, d: string) => (q[k] && isDay(q[k]!) ? q[k]! : d);
   const long = LONG.includes(r.id);
   const y = yearOf(ctx, long ? ctx.today : m.to), from = day('from', long ? y.start : m.from), to = day('to', long ? ctx.today : m.to);
   if (from > to) throw new UserError('The first date has to come before the last one.');
-  return { from, to, at: day('at', ['aged-creditors', 'aged-debtors', 'corporation-tax'].includes(r.id) ? ctx.today : m.to), department: pick('department'), account: pick('account'), supplier: pick('supplier'), customer: pick('customer'), bank: pick('bank') };
+  return { from, to, at: day('at', ['aged-creditors', 'aged-debtors', 'corporation-tax', 'hmrc-by-month', 'pay-deductions'].includes(r.id) ? ctx.today : m.to), department: pick('department'), account: pick('account'), supplier: pick('supplier'), customer: pick('customer'), bank: pick('bank') };
 }
 export const findReport = (ctx: Ctx, id: string): Report => { const r = REPORTS.find((x) => x.id === id); if (!r) throw new UserError('That report does not exist.'); if (!available(ctx).includes(r)) throw new Forbidden('Your role doesn\'t include this report, or its module is switched off.'); return r; };
 export const run = (reader: Ctx, id: string, q: Record<string, string | undefined> = {}): Promise<{ report: Report; params: Params; result: Result }> => still(reader, async (ctx) => {

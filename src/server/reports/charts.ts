@@ -17,6 +17,7 @@ export function chartFor(id: string, r: Result): ChartData | null {
       return at < 0 || cols.length < 2 ? null : { kind: 'columns', title: `${r.rows[at].cells.name} each month`, labels: cols.map((c) => c.label), series: [{ name: String(r.rows[at].cells.name), values: cols.map((c) => n(r, at, c.key)) }] };
     }
     case 'department-costs': return { kind: 'columns', title: 'Budget and spending by department', labels: r.rows.map((x) => String(x.cells.name)), series: [{ name: 'Budget', values: r.rows.map((_, i) => n(r, i, 'budget')), muted: true }, { name: 'Spent', values: r.rows.map((_, i) => n(r, i, 'actual')) }] };
+    case 'pay-cost': return r.rows.length < 2 ? null : { kind: 'columns', title: 'Pay against budget by department', labels: r.rows.map((x) => String(x.cells.name)), series: [{ name: 'Budget', values: r.rows.map((_, i) => n(r, i, 'budget')), muted: true }, { name: 'Cost', values: r.rows.map((_, i) => n(r, i, 'actual')) }] };
     case 'spend-by-supplier': return largest(r, 'net', 'Billed by each supplier');
     case 'sales-by-customer': return largest(r, 'net', 'Invoiced to each customer');
     case 'aged-debtors': return buckets(r, 'Owed by customers, by how late it is');

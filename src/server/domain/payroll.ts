@@ -5,6 +5,7 @@ import { NewJournal, post, postingDate, reverse } from './ledger';
 import { EmployeeRow, EmployerRow, STANDS, ScheduleRow, asEmployer, decideAll, employer, fullName, load, payAccounts, schedules, theEmployer, yearFor } from './pay-records';
 import { Built, Flag, Person, Typed, build, firstPeriod, periodName } from '../payroll/build';
 import { Period, Schedule, nextPeriod, periodOn, taxMonth, taxPeriod, taxYear, taxYearName, workingDay } from '../payroll/calendar';
+import { LEAVE, Leave, isFamily } from '../payroll/leave';
 import { LINES, LineKind, STATUTORY } from '../payroll/slip';
 import { LAST } from '../payroll/years';
 import type { Scheme } from '../payroll/deductions';
@@ -29,7 +30,7 @@ async function workOut(c: Ctx, r: Run & { schedule: ScheduleRow }): Promise<Work
   const e = await theEmployer(c), y = yearFor(r.pay_day), flags: RunFlag[] = [];
   const typed = Map.groupBy(await c.db.q<any>('select s.employee_id, l.*, u.name as who from payslip_lines l join payslips s on s.id = l.payslip_id join users u on u.id = l.by_hand where l.org_id = $1 and s.run_id = $2 order by l.line_no', [c.org.id, r.id]), (l) => l.employee_id as string);
   const ids = r.kind === 'extra' ? await c.db.q<{ id: string }>('select employee_id as id from payslips where org_id = $1 and run_id = $2', [c.org.id, r.id])
-    : await c.db.q<{ id: string }>('select id from employees where org_id = $1 and schedule_id = $2 and started_on <= $3 and paid_from <= $3 and (left_on is null or left_on >= $4)', [c.org.id, r.schedule_id, r.ends_on, addMonths(r.starts_on, -12)]);
+    : await c.db.q<{ id: string }>('select id from employees where org_id = $1 and schedule_id = $2 and started_on <= $3 and paid_from <= $3 and (left_on is null or left_on >= $4)', [c.org.id, r.schedule_id, r.ends_on, addMonths(r.starts_on, -15)]);
   const made: Worked['made'] = [];
   for (const p of await load(c, ids.map((x) => x.id), r.id)) {
     const flag = (level: Flag['level'], text: string) => flags.push({ level, text, employeeId: p.id, name: p.name });
@@ -84,6 +85,8 @@ export async function redraft(c: Ctx): Promise<void> {
   for (const r of await c.db.q<{ id: string }>("select id from pay_runs where org_id = $1 and status = 'draft' order by pay_day, number", [c.org.id])) await refresh(c, r.id);
 }
 
+/** Somebody who can be paid in a period: they are still here, or their family pay goes on after they left. */
+const HERE = (start: string, end: string): string => `(e.left_on is null or e.left_on >= ${start} or (not e.died and exists (select 1 from absences a where a.employee_id = e.id and a.entitled and not a.void and a.kind in (${(Object.keys(LEAVE) as Leave[]).filter(isFamily).map((k) => `'${k}'`).join(',')}) and a.starts_on <= ${end} and coalesce(a.ends_on, ${start}) >= ${start} and a.starts_on + 273 > ${start})))`;
 /** The next pay period that has no run yet. */
 export async function nextUnpaid(c: Ctx, s: ScheduleRow, e: EmployerRow): Promise<Period> {
   const had = new Set((await c.db.q<{ d: Day }>("select starts_on as d from pay_runs where org_id = $1 and schedule_id = $2 and kind = 'regular' and status <> 'cancelled'", [c.org.id, s.id])).map((x) => x.d));
@@ -105,7 +108,7 @@ export async function prepareRun(ctx: Ctx, scheduleId: string): Promise<{ id: st
     const before = await maybe<{ number: string }>(c, "select number from pay_runs where org_id = $1 and schedule_id = $2 and kind = 'regular' and status = 'draft' order by pay_day limit 1", [c.org.id, s.id]);
     if (before) throw new UserError(`${before.number} is still being checked. Finish that one first.`);
     if (p.start > addMonths(c.today, 2)) throw new UserError(`The next pay is for ${periodName(s, p)}, which is too far ahead.`);
-    if (!(await maybe(c, 'select 1 from employees where org_id = $1 and schedule_id = $2 and started_on <= $3 and (left_on is null or left_on >= $4) limit 1', [c.org.id, s.id, p.end, p.start]))) throw new UserError(`Nobody is paid ${s.name.toLowerCase()} for ${periodName(s, p)}.`);
+    if (!(await maybe(c, `select 1 from employees e where e.org_id = $1 and e.schedule_id = $2 and e.started_on <= $3 and ${HERE('$4::date', '$3::date')} limit 1`, [c.org.id, s.id, p.end, p.start]))) throw new UserError(`Nobody is paid ${s.name.toLowerCase()} for ${periodName(s, p)}.`);
     const id = await addRun(c, s, p, 'regular');
     await refresh(c, id);
     const r = await getRun(c, id), n = await c.db.q<{ id: string }>('select id from payslips where run_id = $1', [id]);
@@ -212,6 +215,33 @@ export async function typeHours(ctx: Ctx, runId: string, rows: { employeeId: str
 export interface Totals { people: number; gross: number; tax: number; ni_employee: number; ni_employer: number; pension_employee: number; pension_employer: number; loans: number; taken: number; deducted: number; class1a: number; net: number }
 export const totals = async (ctx: Ctx, runId: string): Promise<Totals> => (await ctx.db.q<Totals>('select count(*) as people, coalesce(sum(gross),0) as gross, coalesce(sum(tax),0) as tax, coalesce(sum(ni_employee),0) as ni_employee, coalesce(sum(ni_employer),0) as ni_employer, coalesce(sum(pension_employee),0) as pension_employee, coalesce(sum(pension_employer),0) as pension_employer, coalesce(sum(student + postgrad),0) as loans, coalesce(sum(taken),0) as taken, coalesce(sum(deducted),0) as deducted, coalesce(sum(class1a),0) as class1a, coalesce(sum(net),0) as net from payslips where org_id = $1 and run_id = $2', [ctx.org.id, runId]))[0];
 const people = (n: number): string => `${n} ${n === 1 ? 'person' : 'people'}`;
+
+export interface Compared { employeeId: string; slipId: string | null; number: string; name: string; was: number | null; now: number | null; wasNet: number | null; nowNet: number | null; /** Largest first. */ why: string[] }
+/** Everybody whose usual pay is different from last time, and the lines of their payslip that made it so. Empty when there is no last time. */
+export async function compared(ctx: Ctx, runId: string): Promise<Compared[]> {
+  need(ctx, 'payroll.view');
+  const r = await getRun(ctx, runId, false), last = r.kind === 'regular' ? await maybe<{ id: string }>(ctx, `select id from pay_runs where org_id = $1 and schedule_id = $2 and kind = 'regular' and status in ${STANDS} and starts_on < $3 order by starts_on desc limit 1`, [ctx.org.id, r.schedule_id, r.starts_on]) : null;
+  if (!last) return [];
+  const ids = [last.id, r.id], slips = await ctx.db.q<any>('select s.id, s.run_id, s.employee_id, s.gross, s.net, s.tax_code, s.tax_week1, s.pension_employee + s.pension_employer as pension, s.student + s.postgrad as loan, e.number, e.first_names, e.last_name, e.started_on, e.left_on from payslips s join employees e on e.id = s.employee_id where s.org_id = $1 and s.run_id = any($2::uuid[]) order by lower(e.last_name), lower(e.first_names), e.number', [ctx.org.id, ids]);
+  const lines = Map.groupBy(await ctx.db.q<{ slip: string; name: string; amount: number }>('select l.payslip_id as slip, l.name, sum(l.amount) as amount from payslip_lines l join payslips s on s.id = l.payslip_id where l.org_id = $1 and s.run_id = any($2::uuid[]) group by 1, 2 order by 1, 2', [ctx.org.id, ids]), (l) => l.slip);
+  const out: Compared[] = [];
+  for (const xs of Map.groupBy(slips, (s) => s.employee_id as string).values()) {
+    const a = xs.find((x) => x.run_id === last.id), b = xs.find((x) => x.run_id === r.id), e = xs[0], why: string[] = [];
+    if (!a) why.push(e.started_on >= r.starts_on ? `Started on ${showDate(e.started_on)}` : 'Not paid last time');
+    else if (!b) why.push(e.left_on && e.left_on < r.starts_on ? `Left on ${showDate(e.left_on)}` : 'Not in this run');
+    else {
+      const of = (s: { id: string }, name: string) => sum((lines.get(s.id) ?? []).filter((l) => l.name === name), (l) => l.amount), names = [...new Set([...(lines.get(a.id) ?? []), ...(lines.get(b.id) ?? [])].map((l) => l.name))];
+      const moved = names.map((name) => ({ name, was: of(a, name), now: of(b, name) })).filter((x) => x.was !== x.now).sort((x, y) => Math.abs(y.now - y.was) - Math.abs(x.now - x.was) || x.name.localeCompare(y.name));
+      for (const x of moved) why.push(!x.was ? `${x.name} ${money(x.now)}` : !x.now ? `No ${x.name === x.name.toUpperCase() ? x.name : x.name[0].toLowerCase() + x.name.slice(1)}` : `${x.name} ${money(Math.abs(x.now - x.was))} ${x.now > x.was ? 'more' : 'less'}`);
+      if (a.tax_code !== b.tax_code || a.tax_week1 !== b.tax_week1) why.push(`Tax code ${b.tax_code}${b.tax_week1 ? ' without earlier months' : ''}, was ${a.tax_code}${a.tax_week1 ? ' without earlier months' : ''}`);
+      if (!a.pension !== !b.pension) why.push(b.pension ? 'Pension contributions started' : 'Pension contributions stopped');
+      if (!a.loan !== !b.loan) why.push(b.loan ? 'Student loan deductions started' : 'Student loan deductions stopped');
+      if (!why.length) continue;
+    }
+    out.push({ employeeId: e.employee_id, slipId: b?.id ?? null, number: e.number, name: fullName(e), was: a?.gross ?? null, now: b?.gross ?? null, wasNet: a?.net ?? null, nowNet: b?.net ?? null, why });
+  }
+  return out;
+}
 
 /** Says a draft has been checked and sends it to somebody else to approve. */
 export async function submitPay(ctx: Ctx, runId: string): Promise<void> {
@@ -457,7 +487,7 @@ export async function preparePay(c: Ctx): Promise<number> {
     if (taxYear(p.pays) > LAST) { if (addMonths(c.today, 1) >= `${LAST}-04-06`) await raiseTask(c, { kind: 'pay_rates', title: `Get HMRC's rates for ${taxYearName(LAST + 1)}`, detail: `NewBooks can work out pay up to 5 April ${LAST}. Install the version that has the new year's rates before ${showDate(p.pays)}, or nobody can be paid.`, entity: 'pay_schedule', entityId: s.id, role: 'management_accountant', due: addDays(p.bank, -10), high: true }); continue; }
     const early = s.frequency === 'month' ? 10 : 4;
     if (addDays(p.bank, -early) > c.today || (await maybe(c, "select 1 from pay_runs where org_id = $1 and schedule_id = $2 and kind = 'regular' and status = 'draft'", [c.org.id, s.id]))) continue;
-    if (!(await maybe(c, 'select 1 from employees e where e.org_id = $1 and e.schedule_id = $2 and e.started_on <= $3 and (e.left_on is null or e.left_on >= $4) limit 1', [c.org.id, s.id, p.end, p.start]))) continue;
+    if (!(await maybe(c, `select 1 from employees e where e.org_id = $1 and e.schedule_id = $2 and e.started_on <= $3 and ${HERE('$4::date', '$3::date')} limit 1`, [c.org.id, s.id, p.end, p.start]))) continue;
     await prepareRun(c, s.id); n++;
   }
   return n;

@@ -27,7 +27,7 @@ const dueBy = (kind: Owes, upto: Day, quarterly: boolean): Day => {
 };
 const labelOf = (kind: Owes, upto: Day): string => (kind === 'paye' ? `${showDate(addDays(addMonths(upto, -1), 1))} to ${showDate(upto)}` : showMonth(upto));
 /** An entry made by a pay run or a payment of one, or the one that undid it. */
-const OURS = "(j.source in ('payroll','pay_payment') or (j.source = 'reversal' and exists (select 1 from journals o where o.org_id = j.org_id and o.id = j.reversal_of and o.source in ('payroll','pay_payment'))))";
+export const OURS = "(j.source in ('payroll','pay_payment') or (j.source = 'reversal' and exists (select 1 from journals o where o.org_id = j.org_id and o.id = j.reversal_of and o.source in ('payroll','pay_payment'))))";
 
 /** SQL: a run that was in the ledger at a day. One cancelled since, in a later month because its own had closed, still counts before that. */
 const STOOD = `(r.status in ${STANDS} or (r.status = 'cancelled' and exists (select 1 from journals o join journals b on b.id = o.reversed_by where o.id = r.journal_id and b.date > $2::date))) and ($2::date is null or (select j.date from journals j where j.id = r.journal_id) <= $2)`;
