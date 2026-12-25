@@ -2,6 +2,7 @@ import { Ctx, UserError, inTx } from '../context';
 import { serverHeaders } from '../connect/hmrc';
 import { type Link, links, tendLinks } from '../connect/links';
 import type { ServiceKey } from '../connect/services';
+import { chase } from './online';
 import { nextVatPeriod } from './tax';
 import { askAfter, askHmrc, atHmrc, remindVat, vatFilings, vrnOf } from './vat-filing';
 import { daysBetween } from '@/lib/dates';
@@ -28,6 +29,7 @@ export async function askAround(ctx: Ctx): Promise<void> {
     }
   }
   await tendLinks(ctx);
+  await chase(ctx);
   const next = ctx.org.vat_number ? await nextVatPeriod(ctx) : null;
   await inTx(ctx, (c) => remindVat(c, next));
 }

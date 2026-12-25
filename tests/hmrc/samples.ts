@@ -13,7 +13,7 @@ export const NOBODY = { taxable: 0, tax: 0, student: 0, postgrad: 0, benefits: 0
 export const person = (over: Partial<Reported> = {}): Reported => ({
   id: 'one', number: 'EMP-101', title: null, firstNames: 'Amira', lastName: 'Khan', nino: 'AB123456C', born: '1990-03-14', gender: 'F', address: ['12 High Street', 'Leeds'], postcode: 'LS1 4AB', country: null, partner: null, director: null, starter: null,
   workplace: null, oldNumber: null, irregular: false, left: null, once: false, frequency: 'month', pays: '2026-12-28', period: 9, hours: 37.5, varies: false, code: '1257L', week1: false, after: false, strike: false, plan: null, late: null,
-  now: { ...NOBODY, taxable: 300_000, tax: 39_020, nonTax: 0, fromNet: 0 }, year: { ...NOBODY, taxable: 2_700_000, tax: 351_180, class1a: 0, statutory: {}, ni: null },
+  now: { ...NOBODY, taxable: 300_000, tax: 39_020, nonTax: 0, fromNet: 0 }, known: [], year: { ...NOBODY, taxable: 2_700_000, tax: 351_180, class1a: 0, statutory: {}, ni: null },
   insurance: [{ letter: 'A', now: { earned: 300_000, employee: 15_616, employer: 38_745 }, year: { earned: 2_700_000, employee: 140_544, employer: 348_705, atLel: 503_100, toPt: 440_100, toUel: 1_756_800 }, counts: true }], ...over,
 });
 const none = { earned: 0, employee: 0, employer: 0 }, sent = (cls: string, m: Marked): string => envelope({ cls, qualifier: 'request', fn: 'submit', transaction: newTransaction(), signIn: { user: '123456789012', password: 'practice & <practice>' }, keys: keysOf(REFS), body: new Xml(m.xml) });
@@ -37,6 +37,7 @@ export const good = (): Record<string, string> => ({
   'fps-paid-once': fpsOf([person({ once: true, frequency: 'week', period: 38, code: '0T', week1: true, starter: { on: '2026-12-21', statement: 'C', student: false, postgrad: false }, left: '2026-12-23' })]),
   'fps-correction': fpsOf([person({ late: 'H', now: { ...NOBODY, taxable: -10_000, tax: -2_000, nonTax: -150, fromNet: -500 }, insurance: [{ ...A, now: { earned: -10_000, employee: -800, employer: -1_500 } }] })]),
   'fps-taken-back': fpsOf([person({ late: 'H', now: { ...NOBODY, taxable: -300_000, tax: -39_020, nonTax: 0, fromNet: 0 }, year: { ...NOBODY, class1a: 0, statutory: {}, ni: null }, insurance: [{ letter: 'A', now: { earned: -300_000, employee: -15_616, employer: -38_745 }, year: { ...none, atLel: 0, toPt: 0, toUel: 0 }, counts: true }] })]),
+  'fps-back-to-nothing': fpsOf([person({ late: 'H', now: { ...NOBODY, taxable: -300_000, student: -10_000, pensionOther: -5_000, nonTax: 0, fromNet: -5_000 }, plan: '1', year: { ...NOBODY, class1a: 0, statutory: {}, ni: null }, insurance: [], known: ['StudentLoansTD', 'PostgradLoansTD', 'BenefitsTaxedViaPayrollYTD', 'EmpeePenContribnsPaidYTD', 'EmpeePenContribnsNotPaidYTD', 'Class1ANICsYTD', 'SMPYTD', 'SPPYTD', 'SAPYTD', 'ShPPYTD', 'SPBPYTD', 'SNCPYTD'] })]),
   'fps-no-insurance': fpsOf([person({ insurance: [] }), person({ id: 'two', number: 'EMP-102', insurance: [other('X', false)] })]),
   'fps-letters': fpsOf([person({ born: '1955-02-03', insurance: [other('B'), other('C', false)] }), person({ id: 'two', number: 'EMP-102', workplace: 'M1 1AE', insurance: [other('N'), other('E'), other('D'), other('K', false)], born: '1955-02-03' }), person({ id: 'three', number: 'EMP-103', insurance: [other('J'), other('Z'), other('H'), other('V')] })]),
   'fps-last-of-year': fpsOf([person({ pays: '2027-03-28', period: 12 })], { final: { year: true } }),
@@ -48,6 +49,7 @@ export const good = (): Record<string, string> => ({
   'eps-no-allowance': epsOf({ allowance: false }),
   'eps-reclaimed': epsOf({ recovered: { month: 9, pay: { smp: 123_456, spp: 1, sap: 2, shpp: 3, spbp: 4, sncp: 5 }, extra: { smp: 10_493, spp: 1, sap: 2, shpp: 3, spbp: 4, sncp: 5 }, ni: { pay: 6, extra: 7 } } }),
   'eps-reclaimed-later': epsOf({ recovered: { month: null, pay: { spp: 100 }, extra: {} } }),
+  'eps-reclaimed-back-to-nothing': epsOf({ recovered: { month: 9, pay: { smp: 0, spp: 0, sap: 0, shpp: 0, spbp: 0, sncp: 0 }, extra: { smp: 0, spp: 0, sap: 0, shpp: 0, spbp: 0, sncp: 0 }, ni: { pay: 0, extra: 0 } } }),
   'eps-levy': epsOf({ levy: { due: 620_400, month: 9, allowance: 1_500_000 } }),
   'eps-everything': epsOf({ allowance: true, recovered: { month: 9, pay: { smp: 123_456 }, extra: {} }, levy: { due: 0, month: 9, allowance: 750_050 }, final: { ceased: '2026-12-20' } }),
   'eps-last-of-year': epsOf({ final: { year: true } }),

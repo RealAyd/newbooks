@@ -11,6 +11,8 @@ import { watchTurnover } from './tax';
 import { preparePay } from './payroll';
 import { remindOwed } from './pay-owed';
 import { paperwork } from './pay-papers';
+import { remindHmrc } from './paye-filing';
+import { chaseAll } from './online';
 import { deliver, mailReady } from './mail';
 import { daysBetween, showDate, today, weekday } from '@/lib/dates';
 
@@ -49,6 +51,7 @@ export async function sweep(ctx: Ctx): Promise<Sweep> {
     for (const b of await bankAccounts(c)) r.matched += await autoMatch(c, b.id);
     await remindOwed(c);
     await paperwork(c);
+    await remindHmrc(c);
     return r;
   });
   const sent = await deliver(sys);
@@ -89,6 +92,7 @@ export function startRounds(open: () => Promise<Db>): void {
       const d = await open(), r = working ? await rounds(d, 'due') : { done: 0, failed: 0 };
       if (r.done || r.failed) console.log(`Daily round: ${r.done} done, ${r.failed} failed.`);
       await resend(d);
+      await chaseAll(d);
     } catch (e) { console.error('The daily round could not start', e); } finally { busy = false; }
   };
   setTimeout(() => { void tick(); setInterval(() => void tick(), 600_000).unref(); }, 60_000).unref();

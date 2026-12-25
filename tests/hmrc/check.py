@@ -3,6 +3,8 @@ Checks messages for HMRC with HMRC's own files: the layout of the envelope and o
 Everything here is worked out without NewBooks' code. Run it with `npm run check:hmrc`.
 
     python3 check.py <folder of messages> <the day to check them as, YYYY-MM-DD>
+
+A message with a day in its name, such as sent-2026-11-20-001.xml, is checked as if it were that day.
 """
 import base64, hashlib, pathlib, re, sys
 from lxml import etree, isoschematron
@@ -53,10 +55,10 @@ def broken(x):
 
 def main():
     folder, day = pathlib.Path(sys.argv[1]), sys.argv[2]
-    envelope, known, bad, seen = schema('envelope-v2-0-HMRC.xsd'), {}, 0, 0
+    envelope, known, held, bad, seen = schema('envelope-v2-0-HMRC.xsd'), {}, {}, 0, 0
     for kind in ('FullPaymentSubmission-2027-v1-0', 'EmployerPaymentSummary-2027-v1-0'):
         x = etree.parse(str(HERE / f'{kind}.xsd')).getroot()
-        known[x.get('targetNamespace')] = (schema(f'{kind}.xsd'), rules(f'{kind}.sch', day))
+        known[x.get('targetNamespace')] = (schema(f'{kind}.xsd'), kind)
     for f in sorted(folder.glob('*.xml')):
         seen += 1
         doc, faults = etree.parse(str(f), SAFE), []
@@ -69,7 +71,11 @@ def main():
             if space not in known:
                 faults.append(f'no rules are held for {space}')
             else:
-                layout, business = known[space]
+                layout, kind = known[space]
+                when = m.group() if (m := re.search(r'\d{4}-\d\d-\d\d', f.name)) else day
+                if (kind, when) not in held:
+                    held[kind, when] = rules(f'{kind}.sch', when)
+                business = held[kind, when]
                 if not layout.validate(etree.ElementTree(etree.fromstring(etree.tostring(report), SAFE))):
                     faults += [f'layout: {e.message}' for e in layout.error_log]
                 if not business.validate(doc):

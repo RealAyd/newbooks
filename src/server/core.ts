@@ -59,6 +59,7 @@ export const EFFORT: Record<string, { label: string; seconds: number }> = {
   pay_paper: { label: 'Payslip, P45, P60 or pension letter sent to somebody', seconds: 90 },
   person_in: { label: 'Person brought into payroll from a file', seconds: 480 },
   vat_filed: { label: 'VAT return sent to HMRC', seconds: 900 },
+  pay_reported: { label: 'Report about pay made and sent to HMRC', seconds: 900 },
   evidence: { label: 'Audit evidence gathered for a transaction', seconds: 1200 },
   pack: { label: 'Management pack prepared', seconds: 14400 },
 };
@@ -77,7 +78,7 @@ const STAND_IN: Partial<Record<Role, Role[]>> = {
 const NEEDS: Record<string, Permission> = {
   approve_requisition: 'req.approve', approve_invoice: 'ap.override', price_query: 'ap.override', approve_run: 'pay.approve', verify_bank: 'suppliers.bank',
   approve_journal: 'journal.approve', approve_budget: 'budget.approve', approve_transfer: 'budget.approve', approve_bursary: 'education.approve',
-  check_pay: 'payroll.run', approve_pay: 'payroll.approve', pay_people: 'payroll.run', pay_owed: 'payroll.run', pay_rates: 'payroll.run', pension_duty: 'payroll.run', give_p45: 'payroll.run', give_p60: 'payroll.run', order_left: 'payroll.run', give_ssp1: 'payroll.run',
+  check_pay: 'payroll.run', approve_pay: 'payroll.approve', pay_people: 'payroll.run', pay_owed: 'payroll.run', pay_rates: 'payroll.run', pension_duty: 'payroll.run', give_p45: 'payroll.run', give_p60: 'payroll.run', order_left: 'payroll.run', give_ssp1: 'payroll.run', tell_hmrc: 'payroll.run', tell_hmrc_month: 'payroll.run',
   finish_vat: 'tax.edit', file_vat: 'tax.file',
 };
 type Out = (string | null | undefined)[];

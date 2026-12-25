@@ -3,6 +3,7 @@ import { Ctx, UserError, asSystem, inTx, need } from '../context';
 import { audit, automated, finishTasks, insertAll, maybe, nextNumber, one, raiseTask, signOff, turnedDown, unsend } from '../core';
 import { NewJournal, post, postingDate, reverse } from './ledger';
 import { onPaper, paperwork, sendSlips, takeBack } from './pay-papers';
+import { remindHmrc } from './paye-filing';
 import { EmployeeRow, EmployerRow, STANDS, ScheduleRow, asEmployer, cameWithPay, decideAll, employer, fullName, load, payAccounts, schedules, theEmployer, yearFor } from './pay-records';
 import { Built, Flag, NO_HOURS, Person, Typed, build, firstPeriod, periodName } from '../payroll/build';
 import { Period, Schedule, nextPeriod, periodOn, taxMonth, taxPeriod, taxYear, taxYearName, workingDay } from '../payroll/calendar';
@@ -96,9 +97,16 @@ export async function redraft(c: Ctx): Promise<void> {
 
 /** Somebody who can be paid in a period: they are still here, or their family pay goes on after they left. */
 const HERE = (start: string, end: string): string => `(e.left_on is null or e.left_on >= ${start} or (not e.died and exists (select 1 from absences a where a.employee_id = e.id and a.entitled and not a.void and a.kind in (${(Object.keys(LEAVE) as Leave[]).filter(isFamily).map((k) => `'${k}'`).join(',')}) and a.starts_on <= ${end} and coalesce(a.ends_on + 6, ${start}) >= ${start} and a.starts_on + 273 > ${start})))`;
+const begun = async (c: Ctx, s: ScheduleRow): Promise<Set<Day>> => new Set((await c.db.q<{ d: Day }>("select starts_on as d from pay_runs where org_id = $1 and schedule_id = $2 and kind = 'regular' and status <> 'cancelled'", [c.org.id, s.id])).map((x) => x.d));
+/** The first pay day, up to and including `to`, that there is somebody to pay on and no run for yet. */
+export async function expected(c: Ctx, s: ScheduleRow, e: EmployerRow, to: Day): Promise<Day | null> {
+  const had = await begun(c, s);
+  for (let p = firstPeriod(s, e.starts_on); p.pays <= to; p = nextPeriod(s, p)) if (!had.has(p.start) && (await due(c, s, p))[0].n) return p.pays;
+  return null;
+}
 /** The next pay period that has no run yet. */
 export async function nextUnpaid(c: Ctx, s: ScheduleRow, e: EmployerRow): Promise<Period> {
-  const had = new Set((await c.db.q<{ d: Day }>("select starts_on as d from pay_runs where org_id = $1 and schedule_id = $2 and kind = 'regular' and status <> 'cancelled'", [c.org.id, s.id])).map((x) => x.d));
+  const had = await begun(c, s);
   let p = firstPeriod(s, e.starts_on);
   while (had.has(p.start)) p = nextPeriod(s, p);
   return p;
@@ -354,9 +362,10 @@ async function employerSide(c: Ctx, e: EmployerRow, r: Run): Promise<Pick<Run, '
   const old = await c.db.q<{ ni: { employer: number }[]; statutory: Record<string, number> }>('select ni, statutory from employee_before where org_id = $1 and year = $2', [c.org.id, r.tax_year]);
   const employerNi = s.er + sum(old, (x) => sum(x.ni, (n) => n.employer)), family = f.family + sum(old, (x) => sum(STATUTORY.map((k) => x.statutory[k] ?? 0), (n) => n));
   return {
-    allowance: e.allowance ? Math.min(y.allowance, employerNi) - had.allowance - (b.allowance ?? 0) : 0,
+    // Whoever stops claiming the allowance, or paying the levy, does so for the whole tax year, so what the year has had so far goes back.
+    allowance: (e.allowance ? Math.min(y.allowance, employerNi) : 0) - had.allowance - (b.allowance ?? 0),
     recovered: (e.small_employer ? family : bp(family, y.recover.usual)) - had.recovered - (b.recovered ?? 0), compensation: (e.small_employer ? bp(family, y.recover.small - 10_000) : 0) - had.compensation - (b.compensation ?? 0),
-    levy: e.levy ? levyDue(s.bill + (b.paybill ?? 0), y.levy.rate, e.levy_share ?? y.levy.allowance, r.tax_month) - had.levy - (b.levy ?? 0) : 0,
+    levy: (e.levy ? levyDue(s.bill + (b.paybill ?? 0), y.levy.rate, e.levy_share ?? y.levy.allowance, r.tax_month) : 0) - had.levy - (b.levy ?? 0),
   };
 }
 
@@ -419,6 +428,7 @@ export async function approvePay(ctx: Ctx, runId: string): Promise<{ net: number
     // Whatever comes next was worked out without this run.
     await redraft(c);
     await paperwork(c);
+    await remindHmrc(c);
     return { net: t.net, people: t.people };
   });
 }
@@ -459,6 +469,7 @@ export async function cancelPay(ctx: Ctx, runId: string, why = ''): Promise<void
     await finishTasks(c, ['check_pay', 'approve_pay', 'pay_people', 'turned_down'], r.id, 'cancelled');
     await audit(c, 'pay_run', r.id, 'cancelled', `${r.number} cancelled${why.trim() ? `: ${why.trim()}` : ''}`);
     await redraft(c);
+    await remindHmrc(c);
   });
 }
 
@@ -545,7 +556,7 @@ export async function undoPayment(c: Ctx, j: { id: string; date: Day }, why: str
 
 /** The day NewBooks works a pay out by itself: far enough ahead for the hours to go in and a second person to look. */
 const startsOn = (s: Schedule, p: Period): Day => addDays(p.bank, s.frequency === 'month' ? -10 : -4);
-const due = (c: Ctx, s: ScheduleRow, p: Period): Promise<{ n: number }[]> => c.db.q<{ n: number }>(`select count(*) as n from employees e where e.org_id = $1 and e.schedule_id = $2 and e.started_on <= $3 and not e.once and ${HERE('$4::date', '$3::date')}`, [c.org.id, s.id, p.end, p.start]);
+const due = (c: Ctx, s: ScheduleRow, p: Period): Promise<{ n: number }[]> => c.db.q<{ n: number }>(`select count(*) as n from employees e where e.org_id = $1 and e.schedule_id = $2 and e.started_on <= $3 and e.paid_from <= $3 and not e.once and ${HERE('$4::date', '$3::date')}`, [c.org.id, s.id, p.end, p.start]);
 export interface Ahead { schedule: ScheduleRow; period: Period; name: string; /** When NewBooks works it out by itself. */ works: Day; people: number; /** The rates for its tax year are held. */ known: boolean; /** A pay on the same days that is still being checked, which has to be finished first. */ draft: string | null }
 /** The next pay on each pay day in use that nobody has started yet. */
 export async function ahead(ctx: Ctx): Promise<Ahead[]> {

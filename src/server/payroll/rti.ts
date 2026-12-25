@@ -36,7 +36,7 @@ export interface Reported {
   /** Told once, when they are first paid. */ starter: { on: Day; statement: 'A' | 'B' | 'C' | null; student: boolean; postgrad: boolean } | null;
   workplace: string | null; /** What an earlier system called them, told once. */ oldNumber: string | null; /** No regular work, or away for three months or more. */ irregular: boolean; left: Day | null; /** Taken on for one payment, which has no first or last day. */ once: boolean;
   frequency: Frequency; pays: Day; /** The tax week or month. */ period: number; hours: number | null; /** They are paid by the hour, so there may be no usual hours. */ varies: boolean; code: string; week1: boolean; after: boolean; strike: boolean; plan: Plan | null; late: Late | null;
-  now: Paid; year: Amounts & { class1a: number; statutory: Partial<Record<Stat, number>>; /** Bereavement pay under Northern Ireland's rules. */ ni: { amount: number; postcode: string | null; miscarriage: boolean } | null };
+  now: Paid; /** The totals HMRC has been told this tax year. They are given from then on, even when they are back to nothing. */ known: string[]; year: Amounts & { class1a: number; statutory: Partial<Record<Stat, number>>; /** Bereavement pay under Northern Ireland's rules. */ ni: { amount: number; postcode: string | null; miscarriage: boolean } | null };
   insurance: NiTold[];
 }
 export type Final = { year: true } | { ceased: Day };
@@ -85,12 +85,20 @@ function envelope(x: Refs & { year: number }, space: string, top: string, conten
 const finalOf = (f: Final | null): Kid => f && el('FinalSubmission', 'year' in f ? el('ForYear', 'yes') : [el('BecauseSchemeCeased', 'yes'), el('DateSchemeCeased', f.ceased)]);
 const yes = (name: string, is: boolean): Kid => is && el(name, 'yes');
 
+const TOTALS = (y: Reported['year']): [name: string, p: number][] => [
+  ['StudentLoansTD', y.student], ['PostgradLoansTD', y.postgrad], ['BenefitsTaxedViaPayrollYTD', y.benefits], ['EmpeePenContribnsPaidYTD', y.pensionNet], ['EmpeePenContribnsNotPaidYTD', y.pensionOther], ['Class1ANICsYTD', y.class1a],
+  ['SMPYTD', y.statutory.smp ?? 0], ['SPPYTD', y.statutory.spp ?? 0], ['SAPYTD', y.statutory.sap ?? 0], ['ShPPYTD', y.statutory.shpp ?? 0], ['SPBPYTD', y.statutory.spbp ?? 0], ['SNCPYTD', y.statutory.sncp ?? 0],
+];
+/** Which of the totals for the year a report gives. The rest have been nothing all year. */
+export const totalsTold = (p: Pick<Reported, 'year' | 'known'>): string[] => TOTALS(p.year).filter(([k, n]) => n || p.known.includes(k)).map(([k]) => k);
+
 /** The report for one pay day. The person at place n in the list is Employee[n] in anything HMRC says about it. */
 export function fps(x: FpsIn): Marked {
   return envelope(x, REPORT_YEARS[x.year].fps, 'FullPaymentSubmission', [
     el('EmpRefs', el('OfficeNo', x.office), el('PayeRef', (x.reference ?? '').toUpperCase()), el('AORef', x.accounts)), el('RelatedTaxYear', yearText(x.year)),
     x.people.map((p) => {
       const lines = p.address.map((l) => line(l)).filter(Boolean).slice(0, 4), code = codeFor(p.code), y = p.year, n = p.now, plan = p.plan && `0${p.plan}`, place = p.workplace && p.insurance.some((i) => i.counts && NEEDS_WORKPLACE.includes(i.letter)) ? p.workplace : null, country = line(p.country, /[A-Za-z]/);
+      const totals = new Map(TOTALS(y)), given = totalsTold(p), td = (...names: string[]): Kid => names.filter((k) => given.includes(k)).map((k) => el(k, amount(totals.get(k)!)));
       return el('Employee',
         el('EmployeeDetails',
           opt('NINO', p.nino), el('Name', opt('Ttl', kept(p.title, /[A-Za-z\- .']/, /[A-Za-z]/, 35)), forenames(p.firstNames), el('Sur', hmrcName(p.lastName))),
@@ -101,14 +109,14 @@ export function fps(x: FpsIn): Marked {
           p.starter && !p.once && el('Starter', el('StartDate', p.starter.on), opt('StartDec', p.starter.statement), yes('StudentLoan', p.starter.student), yes('PostgradLoan', p.starter.postgrad)),
           opt('EmployeeWorkplacePostcode', place), el('PayId', line(p.number)), p.oldNumber && el('PayIdChgd', el('PayrollIdChangedIndicator', 'yes'), el('OldPayrollId', line(p.oldNumber))),
           yes('IrrEmp', p.irregular && !p.once), opt('LeavingDate', !p.once && p.left),
-          el('FiguresToDate', el('TaxablePay', amount(y.taxable)), el('TotalTax', amount(y.tax)), some('StudentLoansTD', y.student), some('PostgradLoansTD', y.postgrad), some('BenefitsTaxedViaPayrollYTD', y.benefits), some('EmpeePenContribnsPaidYTD', y.pensionNet), some('EmpeePenContribnsNotPaidYTD', y.pensionOther)),
+          el('FiguresToDate', el('TaxablePay', amount(y.taxable)), el('TotalTax', amount(y.tax)), td('StudentLoansTD', 'PostgradLoansTD', 'BenefitsTaxedViaPayrollYTD', 'EmpeePenContribnsPaidYTD', 'EmpeePenContribnsNotPaidYTD')),
           el('Payment',
             el('PayFreq', p.once ? 'IO' : FREQUENCIES[p.frequency].code), el('PmtDate', p.pays), opt('LateReason', p.late), el(p.frequency === 'month' ? 'MonthNo' : 'WeekNo', p.period), el('PeriodsCovered', '1'), yes('PmtAfterLeaving', p.after), el('HoursWorked', hoursBand(p.hours)),
             el('TaxCode', { BasisNonCumulative: p.week1 ? 'yes' : null, TaxRegime: code.regime }, code.text), el('TaxablePay', amount(n.taxable)), some('NonTaxOrNICPmt', n.nonTax), some('DednsFromNetPay', n.fromNet), el('PayAfterStatDedns', amount(afterTax(p))),
-            some('BenefitsTaxedViaPayroll', n.benefits), some('Class1ANICsYTD', y.class1a), some('EmpeePenContribnsPaid', n.pensionNet), some('EmpeePenContribnsNotPaid', n.pensionOther),
+            some('BenefitsTaxedViaPayroll', n.benefits), td('Class1ANICsYTD'), some('EmpeePenContribnsPaid', n.pensionNet), some('EmpeePenContribnsNotPaid', n.pensionOther),
             n.student ? el('StudentLoanRecovered', { PlanType: plan ?? '01' }, amount(n.student)) : null, some('PostgradLoanRecovered', n.postgrad), el('TaxDeductedOrRefunded', amount(n.tax)), yes('OnStrike', p.strike),
-            some('SMPYTD', y.statutory.smp ?? 0), some('SPPYTD', y.statutory.spp ?? 0), some('SAPYTD', y.statutory.sap ?? 0), some('ShPPYTD', y.statutory.shpp ?? 0), some('SPBPYTD', y.statutory.spbp ?? 0),
-            y.ni && [el('SPBPNIREYTD', amount(y.ni.amount)), el('MiscarriageNIRE', y.ni.miscarriage ? 'yes' : 'no'), el('EmployeeWorkplacePostcodeNIRE', y.ni.postcode)], some('SNCPYTD', y.statutory.sncp ?? 0)),
+            td('SMPYTD', 'SPPYTD', 'SAPYTD', 'ShPPYTD', 'SPBPYTD'),
+            y.ni && [el('SPBPNIREYTD', amount(y.ni.amount)), el('MiscarriageNIRE', y.ni.miscarriage ? 'yes' : 'no'), el('EmployeeWorkplacePostcodeNIRE', y.ni.postcode)], td('SNCPYTD')),
           p.insurance.filter((i) => i.counts && i.letter !== 'X').map((i) => el('NIlettersAndValues', el('NIletter', i.letter), el('GrossEarningsForNICsInPd', amount(i.now.earned)), el('GrossEarningsForNICsYTD', amount(i.year.earned)), el('AtLELYTD', amount(i.year.atLel)), el('LELtoPTYTD', amount(i.year.toPt)), el('PTtoUELYTD', amount(i.year.toUel)),
             el('TotalEmpNICInPd', amount(i.now.employer)), el('TotalEmpNICYTD', amount(i.year.employer)), el('EmpeeContribnsInPd', amount(i.now.employee)), el('EmpeeContribnsYTD', amount(i.year.employee))))));
     }),
@@ -121,17 +129,17 @@ export const afterTax = (p: Pick<Reported, 'now' | 'insurance'>): number => p.no
 export interface Inactive { from: Day; to: Day }
 export interface EpsIn extends Refs {
   year: number; /** Nobody was paid in these dates, which are whole tax months. */ nobody: Inactive | null; /** Nobody will be paid for a while. */ inactive: Inactive | null; /** Whether Employment Allowance is claimed, told once each year. */ allowance: boolean | null;
-  /** What has been reclaimed so far this tax year. */ recovered: { month: number | null; pay: Partial<Record<Stat, number>>; extra: Partial<Record<Stat, number>>; /** The part under Northern Ireland's rules. */ ni?: { pay: number; extra: number } } | null;
+  /** What has been reclaimed so far this tax year. A kind that is back to nothing is given as nothing, and one that was never reclaimed is left out. */ recovered: { month: number | null; pay: Partial<Record<Stat, number>>; extra: Partial<Record<Stat, number>>; /** The part under Northern Ireland's rules. */ ni?: { pay: number; extra: number } } | null;
   levy: { due: number; month: number; allowance: number } | null; final: Final | null;
 }
 /** The report for a tax month, with whatever a pay day's report can't say. */
 export function eps(x: EpsIn): Marked {
-  const r = x.recovered, NAME: [Stat, string][] = [['smp', 'SMP'], ['spp', 'SPP'], ['sap', 'SAP'], ['shpp', 'ShPP'], ['spbp', 'SPBP']], back = (pre: string, post: string, of: Partial<Record<Stat, number>>, ni: number, there: string): Kid => [NAME.map(([k, n]) => some(`${pre}${n}${post}`, of[k] ?? 0)), some(there, ni), some(`${pre}SNCP${post}`, of.sncp ?? 0)];
+  const r = x.recovered, NAME: [Stat, string][] = [['smp', 'SMP'], ['spp', 'SPP'], ['sap', 'SAP'], ['shpp', 'ShPP'], ['spbp', 'SPBP']], given = (name: string, p: number | undefined): Kid => p !== undefined && el(name, amount(p)), back = (pre: string, post: string, of: Partial<Record<Stat, number>>, ni: number | undefined, there: string): Kid => [NAME.map(([k, n]) => given(`${pre}${n}${post}`, of[k])), given(there, ni), given(`${pre}SNCP${post}`, of.sncp)];
   return envelope(x, REPORT_YEARS[x.year].eps, 'EmployerPaymentSummary', [
     el('EmpRefs', el('OfficeNo', x.office), el('PayeRef', (x.reference ?? '').toUpperCase()), el('AORef', x.accounts)),
     x.nobody && [el('NoPaymentForPeriod', 'yes'), el('NoPaymentDates', el('From', x.nobody.from), el('To', x.nobody.to))], x.inactive && el('PeriodOfInactivity', el('From', x.inactive.from), el('To', x.inactive.to)),
     x.allowance !== null && el('EmpAllceInd', x.allowance ? 'yes' : 'no'),
-    r && el('RecoverableAmountsYTD', opt('TaxMonth', r.month), back('', 'Recovered', r.pay, r.ni?.pay ?? 0, 'SPBPRecoveredInNorthernIreland'), back('NICCompensationOn', '', r.extra, r.ni?.extra ?? 0, 'NICCompensationOnSPBPinNorthernIreland')),
+    r && el('RecoverableAmountsYTD', opt('TaxMonth', r.month), back('', 'Recovered', r.pay, r.ni?.pay, 'SPBPRecoveredInNorthernIreland'), back('NICCompensationOn', '', r.extra, r.ni?.extra || undefined, 'NICCompensationOnSPBPinNorthernIreland')),
     x.levy && el('ApprenticeshipLevy', el('LevyDueYTD', amount(x.levy.due)), el('TaxMonth', x.levy.month), el('AnnualAllce', amount(x.levy.allowance))),
     el('RelatedTaxYear', yearText(x.year)), finalOf(x.final),
   ]);
