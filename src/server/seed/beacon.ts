@@ -260,3 +260,16 @@ export async function hollin(db: Db, today: Day, people: People): Promise<void> 
   });
   await s.play();
 }
+
+/** A joinery business that is about to leave Xero. Its move has been started and nothing has been read yet, so whoever looks can do that themselves. */
+export async function fernhill(db: Db, today: Day, people: People): Promise<void> {
+  // The books are closed at the end of the month before the one the move was started in, which on the first of a month isn't last month.
+  const when = plus(today, -1), cut = addDays(startOfMonth(when), -1);
+  await db.q("select set_config('newbooks.now', $1, true)", [`${when} 08:00:00+00`]);
+  const org = await createOrganisation(db, { name: 'Fernhill Joinery Ltd', sector: 'business', yearStartMonth: 4, vatNumber: 'GB 900 0400 40', companyNumber: '99045678', address: 'The Old Sawmill\nFernhill FH2 8JN', email: 'office@fernhilljoinery.example', settings: { demo: true, alone: true } }, when);
+  const s = new Story(db, org, when, today, people);
+  await s.join('owen', 'Owen Fern', 'owen@fernhilljoinery.example', 'finance_director', { limit: 1_000_000 * P });
+  await s.join('rowan', 'Rowan Pike', 'rowan@pikerowan.example', 'practice_accountant');
+  s.on(when, '16:10', async () => { await createProject(s.as('owen'), { name: 'Move from Xero', source: 'Xero', cutover: cut }); });
+  await s.play();
+}

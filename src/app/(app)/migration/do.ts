@@ -2,7 +2,9 @@
 import type { Taken } from '@/components/drop';
 import { act, Fields, inWords, type Said } from '@/server/act';
 import { switchOrg } from '@/server/auth';
-import { FILES, type FileKind, addFile, attachEvidence, commitMigration, createProject, recognise, rehearse, saveMapping, trialCopy } from '@/server/domain/migration';
+import { after } from 'next/server';
+import { FILES, type FileKind, addFile, attachEvidence, createProject, recognise, rehearse, saveMapping, trialCopy } from '@/server/domain/migration';
+import { chooseSource, connectSource, endSource, finishMove, runFetch, startFetch } from '@/server/domain/sources';
 import { me, token } from '@/server/session';
 import { textOf } from '@/lib/csv';
 
@@ -31,7 +33,7 @@ export async function run(f: FormData): Promise<Said> {
   return act(f, async (c, v) => { const r = await rehearse(c, v.id()), n = r.checks.filter((k) => k.state === 'fail').length; return r.passed ? 'Every check passed. Nothing was kept, because this was a rehearsal.' : `${n === 1 ? 'One check' : `${n} checks`} didn't pass. Nothing was kept.`; });
 }
 export async function load(f: FormData): Promise<Said> {
-  return act(f, async (c, v) => { const r = await commitMigration(c, v.id()); return `Loaded. All ${r.compared.length} accounts match the old system to the penny.`; });
+  return act(f, async (c, v) => { const r = await finishMove(c, v.id()); return `Loaded. All ${r.compared.length} accounts match the old system to the penny.`; });
 }
 export async function trial(f: FormData): Promise<Said> {
   const said = await act(f, async (c, v) => { const org = await trialCopy(c, v.id()); await switchOrg(c.db, (await token())!, c.userId!, org); });
@@ -43,4 +45,15 @@ export async function evidence(f: FormData): Promise<{ error?: string; read?: Ta
     const files = await v.files(), r = await attachEvidence(c, v.id(), files);
     return { read: files.map((x) => (r.loose.includes(x.name) ? { name: x.name, tone: 'hold', said: 'kept with the move, but no open item\'s reference was found in it.' } : { name: x.name, tone: 'good', said: 'linked to the item it belongs to.' })) };
   } catch (e) { return { error: inWords(e) }; }
+}
+
+/** Goes to Xero to agree that NewBooks may read from it, and comes back to the move. */
+export async function fromXero(f: FormData): Promise<Said> { return act(f, async (c, v) => ({ leave: await connectSource(c, v.id()) })); }
+export async function whichOrg(f: FormData): Promise<Said> { return act(f, async (c, v) => chooseSource(c, v.id(), v.need('org', 'The organisation to read'))); }
+/** Starts reading, and answers at once. The reading goes on behind the page, which shows how far it has got. */
+export async function readXero(f: FormData): Promise<Said> {
+  return act(f, async (c, v) => { const id = await startFetch(c, v.id()); after(() => runFetch(c, id)); return 'NewBooks is reading from Xero. This page changes as it goes.'; });
+}
+export async function leaveXero(f: FormData): Promise<Said> {
+  return act(f, async (c, v) => ((await endSource(c, v.id())) ? 'Disconnected, and Xero has been told to forget the agreement. What was read stays with the move.' : 'Disconnected. What was read stays with the move.'));
 }

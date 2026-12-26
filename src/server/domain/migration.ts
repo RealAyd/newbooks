@@ -73,11 +73,12 @@ export function recognise(filename: string, csv: string): FileKind | null {
 /** Every column a file can have, for an empty copy to fill in. */
 export const headings = (kind: FileKind): string[] => (kind === 'trial_balance' ? ['code', 'name', 'debit', 'credit'] : FILES[kind].use.replace(/\([^)]*\)/g, '').split(',').map((x) => x.trim()));
 
-export async function addFile(ctx: Ctx, id: string, kind: FileKind, filename: string, csv: string): Promise<number> {
+export const addFile = (ctx: Ctx, id: string, kind: FileKind, filename: string, csv: string): Promise<number> => addRows(ctx, id, kind, filename, rowsOf(csv));
+/** Keeps the rows of one kind for a move, in place of any it had. They come from a file, or straight from the system that is being left. */
+export async function addRows(ctx: Ctx, id: string, kind: FileKind, filename: string, rows: Row[]): Promise<number> {
   need(ctx, 'migration.run');
   const def = FILES[kind];
   if (!def) throw new UserError('Choose what the file contains.');
-  const rows = rowsOf(csv);
   if (!rows.length) throw new UserError(`${filename} has no rows in it.`);
   if (rows.length > 200_000) throw new UserError('Split files with more than 200,000 rows.');
   const missing = def.need.filter((n) => !(n in rows[0]));
@@ -88,10 +89,30 @@ export async function addFile(ctx: Ctx, id: string, kind: FileKind, filename: st
     if (m.status === 'committed') throw new UserError('This move is finished, so its files can\'t be changed.');
     await c.db.q('insert into migration_files (org_id, migration_id, kind, filename, rows) values ($1,$2,$3,$4,$5) on conflict (migration_id, kind) do update set filename = excluded.filename, rows = excluded.rows, uploaded_at = nb_now()', [c.org.id, id, kind, filename, JSON.stringify(rows)]);
     if (kind === 'trial_balance') { const s = await suggestMapping(c, rows); await c.db.q('update migrations_in set mapping = $2 where id = $1', [id, JSON.stringify({ ...s, ...Object.fromEntries(Object.entries(m.mapping).filter(([k, v]) => v && k in s)) })]); }
-    await c.db.q("update migrations_in set status = 'preparing' where id = $1", [id]);
+    await settle(c, id);
     await audit(c, 'migration', id, 'file_added', `${def.name}: ${rows.length} row${rows.length === 1 ? '' : 's'} from ${filename}`);
   });
   return rows.length;
+}
+/** Takes away the rows of one kind, when the system that is being left turns out to have none. */
+export async function dropRows(ctx: Ctx, id: string, kind: FileKind): Promise<void> {
+  need(ctx, 'migration.run');
+  await inTx(ctx, async (c) => {
+    const m = await project(c, id, true);
+    if (m.status === 'committed') throw new UserError('This move is finished, so its files can\'t be changed.');
+    const gone = await c.db.q('delete from migration_files where org_id = $1 and migration_id = $2 and kind = $3 returning filename', [c.org.id, id, kind]);
+    if (!gone.length) return;
+    await settle(c, id);
+    await audit(c, 'migration', id, 'file_removed', `${FILES[kind].name}: taken away, because there are none`);
+  });
+}
+/** The rows of one kind as a file, to look through, put right and add again. */
+export async function fileOf(ctx: Ctx, id: string, kind: FileKind): Promise<{ name: string; rows: string[][] } | null> {
+  need(ctx, 'migration.run');
+  const f = (await files(ctx, id))[kind];
+  if (!f) return null;
+  const cols = [...new Set([...headings(kind), ...f.rows.flatMap((r) => Object.keys(r))])];
+  return { name: `${FILES[kind].name}.csv`, rows: [cols, ...f.rows.map((r) => cols.map((k) => r[k] ?? ''))] };
 }
 type Files = Partial<Record<FileKind, { filename: string; rows: Row[] }>>;
 export async function files(ctx: Ctx, id: string): Promise<Files> {
@@ -149,7 +170,8 @@ export async function saveMapping(ctx: Ctx, id: string, mapping: Record<string, 
     if (m.status === 'committed') throw new UserError('This move is finished.');
     const codes = new Set((await accounts(c)).map((a) => a.code));
     for (const v of Object.values(mapping)) if (v && !codes.has(v) && !(v.startsWith('new:') && v.slice(4) in FS)) throw new UserError(`There is no account ${v}.`);
-    await c.db.q("update migrations_in set mapping = $2, status = 'preparing' where id = $1", [id, JSON.stringify({ ...m.mapping, ...mapping })]);
+    await c.db.q('update migrations_in set mapping = $2 where id = $1', [id, JSON.stringify({ ...m.mapping, ...mapping })]);
+    await settle(c, id);
     await audit(c, 'migration', id, 'mapped', 'Account mapping changed');
   });
 }
@@ -353,6 +375,11 @@ async function load(ctx: Ctx, m: Project, d: Data): Promise<MigrationReport['loa
 }
 
 const fingerprint = async (ctx: Ctx, m: Project, from?: Files) => createHash('sha256').update(JSON.stringify([m.cutover, m.mapping, from ?? (await files(ctx, m.id))])).digest('hex');
+/** After anything about a move changes, it still counts as rehearsed only if the last rehearsal passed on exactly what it holds now. Putting back what was there doesn't ask for another. */
+async function settle(c: Ctx, id: string): Promise<void> {
+  const m = await project(c, id);
+  await c.db.q('update migrations_in set status = $2 where id = $1', [id, m.last_report?.passed && m.last_report.fingerprint === (await fingerprint(c, m)) ? 'rehearsed' : 'preparing']);
+}
 class Undo extends Error {}
 /**
  * The rehearsal is the real thing. It loads everything, compares the resulting ledger with the old one,

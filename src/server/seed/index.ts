@@ -1,7 +1,7 @@
 import type { Db } from '../db/client';
 import { Day, today as now } from '@/lib/dates';
 import { calder } from './calder';
-import { beacon, hollin } from './beacon';
+import { beacon, fernhill, hollin } from './beacon';
 import type { People } from './story';
 
 /**
@@ -14,6 +14,7 @@ export async function seed(db: Db, today: Day = now()): Promise<void> {
     await calder(d, today, people);
     await beacon(d, today, people);
     await hollin(d, today, people);
+    await fernhill(d, today, people);
     // Nothing was really emailed, so nothing may be left waiting for a mail server that is connected later.
     await d.q("update messages set status = 'sent', sent_at = created_at + interval '1 minute' where direction = 'out' and status = 'queued'");
     await d.q("select set_config('newbooks.now', '', true)");

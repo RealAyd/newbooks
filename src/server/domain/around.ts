@@ -5,6 +5,7 @@ import type { ServiceKey } from '../connect/services';
 import { tendAccounts } from './accounts-filing';
 import { fetchFeeds } from './feeds';
 import { chase } from './online';
+import { tidySource } from './sources';
 import { nextVatPeriod } from './tax';
 import { askAfter, askHmrc, atHmrc, remindVat, vatFilings, vrnOf } from './vat-filing';
 import { daysBetween } from '@/lib/dates';
@@ -23,6 +24,8 @@ const DAILY: Partial<Record<ServiceKey, (ctx: Ctx, l: Link) => Promise<void>>> =
   companies_house: (ctx) => tendAccounts(ctx),
   // Each bank's new lines, once a morning. A bank lets an account be read only a few times a day when nobody is there.
   bank_feed: async (ctx, l) => { await fetchFeeds(ctx, { link: l.id }); },
+  // Xero is only wanted while somebody moves in. An agreement that nothing is read through any more is ended.
+  xero: (ctx, l) => tidySource(ctx, l),
 };
 /** The part of the daily round that needs other services. One that can't be reached never stops the others, and is tried again the next day. */
 export async function askAround(ctx: Ctx): Promise<void> {

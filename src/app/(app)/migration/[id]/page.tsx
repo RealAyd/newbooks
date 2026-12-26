@@ -1,14 +1,16 @@
 import Link from 'next/link';
-import { add, evidence, load, map, run, trial } from '../do';
+import { add, evidence, fromXero, leaveXero, load, map, readXero, run, trial, whichOrg } from '../do';
 import { Drop } from '@/components/drop';
 import { Form, Send } from '@/components/form';
 import { Mapping } from '@/components/mapping';
 import { Papers } from '@/components/papers';
+import { FromXero } from '@/components/source';
 import { Table } from '@/components/table';
 import { History, when } from '@/components/trail';
 import { Facts, Get, Mark, Note, Page, Sect, Status } from '@/components/ui';
 import { FS, type FsLine, accounts, lineLabel } from '@/server/domain/ledger';
 import { FILES, type FileKind, type MigrationCheck, moveState } from '@/server/domain/migration';
+import { sourceOf } from '@/server/domain/sources';
 import { eventsFor } from '@/server/domain/trail';
 import { found, idOf, screen } from '@/server/session';
 import { showDate } from '@/lib/dates';
@@ -31,7 +33,7 @@ function Outcomes({ checks }: { checks: MigrationCheck[] }) {
 }
 export default async function Move({ params }: { params: Promise<{ id: string }> }) {
   const c = await screen('migration.run', 'migration'), id = await idOf(params), s = await found(moveState(c, id)), { move: m, checks, current } = s, r = m.last_report, done = m.status === 'committed';
-  const [mine, events] = await Promise.all([done ? [] : accounts(c, 'and active'), eventsFor(c, [id])]), bad = checks.filter((k) => k.state === 'fail').length, homeless = s.accounts.filter((a) => a.balance && !a.to).length, ready = current && !!r?.passed && !s.taken, tb = !!s.files.trial_balance;
+  const [mine, events, src] = await Promise.all([done ? [] : accounts(c, 'and active'), eventsFor(c, [id]), done ? null : sourceOf(c, id)]), bad = checks.filter((k) => k.state === 'fail').length, homeless = s.accounts.filter((a) => a.balance && !a.to).length, ready = current && !!r?.passed && !s.taken, tb = !!s.files.trial_balance;
   const wrong = `${bad === 1 ? 'One thing needs' : `${bad} things need`} putting right before the balances can be loaded.`;
   const compared = r && r.compared.length > 0 && (current || done) ? r.compared : null, hidden = <input type="hidden" name="id" value={id} />;
   return <Page title={m.name} back={{ href: '/migration', label: 'Move records in' }} lead={<>{done ? `Loaded ${m.committed_at ? `on ${when(m.committed_at)}` : ''}. All ${r?.compared.length ?? 0} accounts matched ${m.source_system} to the penny. ` : !tb ? `Start with the closing trial balance at ${showDate(m.cutover)}. ` : bad ? `${wrong} ` : ready ? 'Every check passed, so the balances can be loaded. ' : 'The files agree with each other. Rehearse the move next. '}<Status of="migration" is={m.status} /></>} actions={r && (current || done) && <Get href={`/api/migration/${id}`}>{done ? 'Download the checks' : 'Download the rehearsal'}</Get>}>
@@ -40,9 +42,10 @@ export default async function Move({ params }: { params: Promise<{ id: string }>
       <div>
         {done && r && <Sect title="What came across" aside={<Link href="/close">Go to month end</Link>}><Table caption="What came across" rows={r.loaded} href={(x) => TO[x.what] ?? null} keyOf={(x) => x.what} cols={[{ key: 'what', label: 'Records' }, { key: 'count', label: 'How many', kind: 'count' }, { key: 'value', label: 'Worth', kind: 'money', cell: (x) => (x.value === null ? '' : money(x.value, { symbol: false })) }]} /></Sect>}
         {done && <Sect title="Add the documents" lead="Scanned invoices, orders and delivery notes from the old system. Each is linked to the open item whose reference appears in its name or its text."><Drop send={evidence} fields={{ id }} accept=".pdf,.png,.jpg,.jpeg,.csv,.txt" title="Drop documents here, or choose files" hint="PDF or image, up to 10 MB each. Send as many as you like." label="Documents from the old system" /></Sect>}
-        {!done && <Sect title="1. Add the files" lead={`Export these from ${m.source_system} as CSV. Only the trial balance is needed to start, but anything left out has to be entered by hand later.`}>
+        {!done && <Sect title={src ? '1. Read the figures, or add files' : '1. Add the files'} lead={src ? 'Only the trial balance is needed to start, but anything left out has to be entered by hand later.' : `Export these from ${m.source_system} as CSV. Only the trial balance is needed to start, but anything left out has to be entered by hand later.`}>
+          {src && <FromXero s={src} id={id} at={showDate(m.cutover)} acts={{ connect: fromXero, choose: whichOrg, read: readXero, leave: leaveXero }} />}
           <Drop send={add} fields={{ id }} accept=".csv,.txt,text/csv" title="Drop the files here, or choose them" hint="CSV, up to 25 MB each. Adding one again replaces the earlier copy." label="Files from the old system" max={25 * 1024 * 1024} choice={{ name: 'kind', label: 'What the files hold', none: 'Work it out from their columns', options: Object.entries(FILES).map(([k, f]) => [k, f.name]) }} />
-          <ul className="checks kinds">{(Object.keys(FILES) as FileKind[]).map((k) => { const f = s.files[k]; return <li key={k}><Mark tone={f ? 'good' : 'required' in FILES[k] ? 'bad' : 'quiet'} /><div><b>{FILES[k].name}</b><small>{f ? `${f.rows.toLocaleString('en-GB')} row${f.rows === 1 ? '' : 's'} from ${f.filename}` : WHY[k]}</small></div>{!f && <a href={`/api/migration/templates/${k}`} download>{`Empty file`}<span className="unseen">{` for ${FILES[k].name.toLowerCase()}`}</span></a>}</li>; })}</ul>
+          <ul className="checks kinds">{(Object.keys(FILES) as FileKind[]).map((k) => { const f = s.files[k]; return <li key={k}><Mark tone={f ? 'good' : 'required' in FILES[k] ? 'bad' : 'quiet'} /><div><b>{FILES[k].name}</b><small>{f ? `${f.rows.toLocaleString('en-GB')} row${f.rows === 1 ? '' : 's'} from ${f.filename}` : WHY[k]}</small></div>{f ? <a href={`/api/migration/${id}/files/${k}`} download>Download<span className="unseen">{` the ${FILES[k].name.toLowerCase()}`}</span></a> : <a href={`/api/migration/templates/${k}`} download>{`Empty file`}<span className="unseen">{` for ${FILES[k].name.toLowerCase()}`}</span></a>}</li>; })}</ul>
         </Sect>}
         {!done && tb && <Sect title="2. Give every account a home" lead={homeless ? 'NewBooks matched what it could by name. It doesn\'t guess at the rest.' : 'NewBooks matched these by name, or you chose them. Look through them once, because totals can agree with an account in the wrong place.'}>
           <Form act={map} keep>{hidden}<Mapping key={JSON.stringify(m.mapping)} rows={s.accounts} from={m.source_system} accounts={mine.map((a) => ({ id: a.code, label: `${a.code} ${a.name}`, group: lineLabel(c, a.fs_line as FsLine) }))} lines={(Object.keys(FS) as FsLine[]).filter((l) => l !== 'cash').map((l) => ({ id: l, label: lineLabel(c, l) }))} /><div className="buttons"><Send kind={homeless ? 'main' : 'plain'}>Save where they go</Send></div></Form>

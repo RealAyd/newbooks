@@ -62,8 +62,9 @@ Open <http://localhost:3000>. The first start takes about half a minute, because
 | Jo Lindqvist, supplier | Why an invoice hasn't been paid yet |
 | Naomi Field, at an academy trust | Restricted funds and student bursaries |
 | Martha Hollin, who runs a bakery alone | Halfway through moving in from another system |
+| Owen Fern, who runs a joinery | About to move in from Xero. Connect it, and NewBooks reads the figures itself. |
 
-Naomi and Martha are under **More people, a school trust and a bakery**.
+Naomi, Martha and Owen are under **More people, a school trust, a bakery and a joiner**.
 
 No email leaves the demonstration. `npm run db:reset` puts it back to the beginning. Stop NewBooks first, because only one program at a time can open its built-in database.
 
@@ -86,7 +87,7 @@ To see it with records of your own, choose **Set up a new organisation** on the 
 | Year end | Yearly accounts for a micro-entity or a small company, made from the ledger and kept exactly as the directors approved them. The company tax return comes from the same figures, with every step and form CT600 box by box. Approved accounts go to Companies House, and NewBooks asks until it has accepted them. |
 | Education | Restricted funds, and 16 to 19 bursaries assessed one by one |
 | Audit | Evidence for any transaction, samples and requests |
-| Moving in | Opening balances and unfinished business from another system, rehearsed until they agree, with a trial copy to use first |
+| Moving in | Opening balances and unfinished business from another system, rehearsed until they agree, with a trial copy to use first. From Xero, NewBooks reads the figures itself |
 
 There are 69 reports. All of them download as Excel or CSV. The monthly pack also comes as a PowerPoint presentation.
 
@@ -111,7 +112,7 @@ NewBooks answers common questions with its own rules. With Claude connected, peo
 - **Sending a company tax return.** NewBooks prepares it and you declare it, but [a real one can't be sent yet](docs/connections.md#hmrc-for-corporation-tax). Its form, computation and accounts download together for other software. Nothing goes to the Department for Education.
 - **Pensions for teachers and council staff.** Teachers' Pensions and the Local Government Pension Scheme go by bands of salary, which NewBooks doesn't hold. Schools can turn payroll off and keep posting a journal.
 - **Moving money.** You pay an approved run at your bank, using the list NewBooks gives you, then record it as paid.
-- **Direct links to other systems**, such as HR, payment providers or other accounting software. Records come in as CSV files.
+- **Direct links to other systems**, apart from a bank and [reading a move from Xero](docs/connections.md#xero), which whoever runs NewBooks has to register for first. Nothing comes straight from HR software, payment providers, QuickBooks or Sage. Their records come in as CSV files.
 - **Stock control, and currencies other than sterling.**
 - **Accounts for anything but a small private company.** Groups, charities, academy trusts and companies that need an audit follow other rules.
 

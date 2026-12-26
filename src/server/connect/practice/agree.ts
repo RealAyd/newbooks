@@ -7,20 +7,21 @@ export const json = (status: number, body: unknown, headers: Record<string, stri
 const words = () => randomBytes(24).toString('base64url');
 
 /** The part of OAuth that a service does: the page where somebody agrees, and swapping what comes back for keys. Codes and renewal keys work once, as HMRC's do. */
-export async function agreeing(req: Request, path: string, s: State, at: Date, o: { seconds: number; reusable?: boolean; /** Why a key that renews can't be used any more, if it can't. */ over?: () => boolean }): Promise<Response | null> {
+export async function agreeing(req: Request, path: string, s: State, at: Date, o: { seconds: number; reusable?: boolean; /** Why a key that renews can't be used any more, if it can't. */ over?: () => boolean;
+  /** False for a service that takes no proof of who started and relies on the secret, which then has to come in a header. */ proof?: boolean; basic?: boolean }): Promise<Response | null> {
   const u = new URL(req.url), g = grants(s), now = at.getTime();
   if (path === '/agree') {
     const q = u.searchParams, redirect = q.get('redirect_uri') ?? '';
-    if (q.get('response_type') !== 'code' || !q.get('client_id') || !redirect || !q.get('state') || !q.get('code_challenge') || q.get('code_challenge_method') !== 'S256') return json(400, { error: 'invalid_request', error_description: 'Something is missing from the address' });
+    if (q.get('response_type') !== 'code' || !q.get('client_id') || !redirect || !q.get('state') || (o.proof !== false && (!q.get('code_challenge') || q.get('code_challenge_method') !== 'S256'))) return json(400, { error: 'invalid_request', error_description: 'Something is missing from the address' });
     const back = new URLSearchParams({ state: q.get('state')! });
-    if (q.get('answer') === 'yes') { const code = words(); g.codes[code] = { challenge: q.get('code_challenge')!, redirect, until: now + 600_000 }; back.set('code', code); }
+    if (q.get('answer') === 'yes') { const code = words(); g.codes[code] = { challenge: q.get('code_challenge') ?? '', redirect, until: now + 600_000 }; back.set('code', code); }
     else { back.set('error', 'access_denied'); back.set('error_description', 'user denied the authorization'); back.set('error_code', 'USER_DENIED_AUTHORIZATION'); }
     return new Response(null, { status: 302, headers: { location: `${redirect}?${back}` } });
   }
   if (path !== '/token') return null;
   const f = new URLSearchParams(await req.text()), no = (error: string, why: string) => json(400, { error, error_description: why });
   if (req.method !== 'POST') return json(405, { error: 'invalid_request' });
-  if (!(req.headers.get('authorization') ?? '').startsWith('Basic ') && (!f.get('client_id') || !f.get('client_secret'))) return json(401, { error: 'invalid_client', error_description: 'invalid client id or secret' });
+  if (!known(req, f, o.basic)) return json(401, { error: 'invalid_client', error_description: 'invalid client id or secret' });
   const give = (same?: string) => {
     const access = words(), renew = same ?? words();
     // Keys that have run out are thrown away, or a practice copy that is used for months would remember thousands.
@@ -32,7 +33,7 @@ export async function agreeing(req: Request, path: string, s: State, at: Date, o
     const c = g.codes[f.get('code') ?? '']; delete g.codes[f.get('code') ?? ''];
     if (!c || c.until < now) return no('invalid_grant', 'code is invalid');
     if (c.redirect !== f.get('redirect_uri')) return no('invalid_grant', 'redirect_uri does not match');
-    if (createHash('sha256').update(f.get('code_verifier') ?? '').digest('base64url') !== c.challenge) return no('invalid_grant', 'code_verifier does not match');
+    if (o.proof !== false && createHash('sha256').update(f.get('code_verifier') ?? '').digest('base64url') !== c.challenge) return no('invalid_grant', 'code_verifier does not match');
     return give();
   }
   if (f.get('grant_type') === 'client_credentials') { const access = words(); g.access[access] = now + o.seconds * 1000; return json(200, { access_token: access, expires_in: o.seconds, token_type: 'bearer' }); }
@@ -43,6 +44,11 @@ export async function agreeing(req: Request, path: string, s: State, at: Date, o
     return give(o.reusable ? g.renew[i] : undefined);
   }
   return no('unsupported_grant_type', 'grant_type is not supported');
+}
+/** Whether whoever asks has said who they are: an id and a secret in a header, or beside what is asked where the service takes that too. */
+export function known(req: Request, f: URLSearchParams, basic?: boolean): boolean {
+  const [id, secret] = Buffer.from(/^Basic (.+)$/.exec(req.headers.get('authorization') ?? '')?.[1] ?? '', 'base64').toString().split(':');
+  return (!!id && !!secret) || (!basic && !!f.get('client_id') && !!f.get('client_secret'));
 }
 /** Gives a fresh key to somebody who already holds one that renews, as a service does when it carries an agreement on. */
 export function another(s: State, at: Date, seconds: number): string { const access = words(); grants(s).access[access] = at.getTime() + seconds * 1000; return access; }

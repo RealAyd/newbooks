@@ -45,7 +45,7 @@ export default async function Login({ searchParams }: { searchParams: Query }) {
         <h2>Look around as someone else</h2>
         <p className="sect-lead">Calder &amp; Finch is an invented company with a real set of books. Choose whose day to see.</p>
         <Form act={signInAs} label="Demonstration people" className="people"><input type="hidden" name="next" value={q.next ?? ''} /><ul>{main.map((p) => person(p))}</ul>
-          {rest.length > 0 && <details><summary>More people, a school trust and a bakery</summary><ul>{rest.map((p) => person(p, p.org !== first))}</ul></details>}
+          {rest.length > 0 && <details><summary>More people, a school trust, a bakery and a joiner</summary><ul>{rest.map((p) => person(p, p.org !== first))}</ul></details>}
         </Form>
       </div>}
       <div className="sect">

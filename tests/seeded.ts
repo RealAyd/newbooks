@@ -24,7 +24,7 @@ import { decisions, pack, packPeriods } from '@/server/reports/pack';
 import { explainAccount, explainMovement, explainSpending, againstBudget, lastMonth } from '@/server/reports/variance';
 import { outlook, scenarios } from '@/server/domain/scenarios';
 import { shown } from '@/server/reports/types';
-import { addDays, addMonths, Day } from '@/lib/dates';
+import { addDays, addMonths, Day, startOfMonth } from '@/lib/dates';
 import { sum } from '@/lib/money';
 
 /** The demonstration is loaded relative to today, so it has to obey every accounting rule whichever day that is. One date is also read twice, with its records stored in another order. */
@@ -33,7 +33,7 @@ export async function checkSeed(day: Day, twice = false): Promise<void> {
   try {
     await seed(db, day);
     const orgs = await db.q('select id, name from organisations order by name');
-    expect(orgs.map((o) => o.name)).toEqual(['Beacon Learning Trust', 'Calder & Finch Ltd', 'Hollin Bakery Ltd']);
+    expect(orgs.map((o) => o.name)).toEqual(['Beacon Learning Trust', 'Calder & Finch Ltd', 'Fernhill Joinery Ltd', 'Hollin Bakery Ltd']);
     const [{ id: rowan }] = await db.q("select id from users where name = 'Rowan Pike'");
     for (const o of orgs) {
       const c = (await ctxFor(db, o.id, rowan, day))!;
@@ -68,6 +68,10 @@ export async function checkSeed(day: Day, twice = false): Promise<void> {
     expect((await closeChecks(c, last)).filter((k) => k.key.startsWith('control') || k.key === 'balance').every((k) => k.state === 'done')).toBe(true);
     const [bakery] = await db.q("select m.last_report->>'passed' as passed from migrations_in m join organisations o on o.id = m.org_id where o.name like 'Hollin%'");
     expect(bakery.passed).toBe('false');
+    // The joiner's move from Xero is waiting for somebody to connect it, with the books closed at the end of last month.
+    const [joiner] = await db.q<{ source_system: string; cutover: Day; status: string; source_link: string | null; files: number; started: Day }>("select m.source_system, m.cutover, m.status, m.source_link, (select count(*)::int from migration_files f where f.migration_id = m.id) as files, (select min(a.at)::date::text from audit_log a where a.entity_id = m.id) as started from migrations_in m join organisations o on o.id = m.org_id where o.name like 'Fernhill%'");
+    expect(joiner).toMatchObject({ source_system: 'Xero', status: 'preparing', source_link: null, files: 0, cutover: addDays(startOfMonth(joiner.started), -1) });
+    expect(joiner.started < day).toBe(true);
 
     if (!twice) return;
     const first = await everything(db, day);

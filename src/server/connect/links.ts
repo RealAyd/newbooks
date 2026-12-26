@@ -51,7 +51,7 @@ function check(ctx: Ctx, k: ServiceKey): boolean {
 
 /** Starts an agreement on the other service's own page, and says where to send the person. `account` is what the link will be for, and `back` where to go afterwards. */
 export async function begin(ctx: Ctx, k: ServiceKey, o: { account?: string; name?: string; back: string }): Promise<string> {
-  const t = await starting(ctx, k, o), q = new URLSearchParams({ response_type: 'code', client_id: theirs(k, t.practice).id, ...(service(k).scope ? { scope: service(k).scope! } : {}), state: t.state, redirect_uri: t.redirect, code_challenge: t.challenge, code_challenge_method: 'S256', ...service(k).more?.(isTest(k)) });
+  const t = await starting(ctx, k, o), q = new URLSearchParams({ response_type: 'code', client_id: theirs(k, t.practice).id, ...(service(k).scope ? { scope: service(k).scope! } : {}), state: t.state, redirect_uri: t.redirect, ...(service(k).proof === false ? {} : { code_challenge: t.challenge, code_challenge_method: 'S256' }), ...service(k).more?.(isTest(k)) });
   return t.practice ? `/connect/practice?service=${k}&${q}` : `${placeOf(k, false).agree}?${q}`;
 }
 /** Remembers that somebody is on their way to agree, so that what they come back with can be trusted. For a service that makes its own address to send them to. */
@@ -63,6 +63,10 @@ export async function starting(ctx: Ctx, k: ServiceKey, o: { account?: string; n
 }
 /** What NewBooks is known as at a service, for a call that has to say so itself. */
 export const ours = (k: ServiceKey, practice: boolean): { id: string; secret: string } => theirs(k, practice);
+/** How NewBooks says who it is when it asks a service for keys: in a header for the services that want that, and beside what is asked otherwise. */
+export const sealed = (us: { id: string; secret: string }): string => `Basic ${Buffer.from(`${us.id}:${us.secret}`).toString('base64')}`;
+const known = (k: ServiceKey, us: { id: string; secret: string }, form: Record<string, string>): { form: Record<string, string>; headers?: Record<string, string> } =>
+  (service(k).basic ? { form, headers: { authorization: sealed(us) } } : { form: { ...form, client_id: us.id, client_secret: us.secret } });
 /** Takes what the person came back with, and swaps it for keys. Whoever started has to be the one who comes back, in the same organisation. */
 export async function finish(ctx: Ctx, q: Record<string, string>): Promise<{ link: Link; back: string }> {
   const h = hash(q.state ?? ''), [st] = await ctx.db.q<{ org_id: string; user_id: string; service: string; practice: boolean; secret: string }>('delete from connection_starts where state_hash = $1 and expires_at > now() returning *', [h]);
@@ -71,7 +75,7 @@ export async function finish(ctx: Ctx, q: Record<string, string>): Promise<{ lin
   const k = st.service, s = service(k), was = JSON.parse(unlock(st.secret, h)) as { verifier: string; redirect: string; account?: string; name?: string; back: string }, us = theirs(k, st.practice);
   need(ctx, s.may);
   if (q.error || !q.code) throw new UserError(q.error === 'access_denied' ? `You didn't agree on ${partyOf(k).replace(/^Your/, 'your')}'s page, so nothing has been connected.` : `${s.name} couldn't finish connecting. Start again.`);
-  const r = await reach(ctx, k, { what: KEYS, url: placeOf(k, st.practice).token!, method: 'POST', practice: st.practice, form: { grant_type: 'authorization_code', code: q.code, redirect_uri: was.redirect, client_id: us.id, client_secret: us.secret, code_verifier: was.verifier } });
+  const r = await reach(ctx, k, { what: KEYS, url: placeOf(k, st.practice).token!, method: 'POST', practice: st.practice, ...known(k, us, { grant_type: 'authorization_code', code: q.code, redirect_uri: was.redirect, ...(s.proof === false ? {} : { code_verifier: was.verifier }) }) });
   if (!r.ok || !r.body?.access_token) throw new UserError(`${s.name} didn't accept the agreement. Start again.`);
   return { back: was.back, link: await keep(ctx, k, { account: was.account ?? '', name: was.name ?? s.name, practice: st.practice, keys: { access: r.body.access_token, renew: r.body.refresh_token }, seconds: Number(r.body.expires_in) || null }) };
 }
@@ -148,7 +152,7 @@ async function renew(ctx: Ctx, l: Open, keys: Keys): Promise<void> {
   const s = service(l.service), us = theirs(l.service, l.practice), free = () => ctx.db.q('update connections set renewing_at = null where org_id = $1 and id = $2', [ctx.org.id, l.id]);
   if (!keys.renew) return lapse(ctx, l, `${s.name} only let NewBooks in for a while, and that has ended.`);
   let r: Answer;
-  try { r = await reach(ctx, l.service, { what: KEYS, url: placeOf(l.service, l.practice).token!, method: 'POST', practice: l.practice, connectionId: l.id, form: { grant_type: 'refresh_token', refresh_token: keys.renew, client_id: us.id, client_secret: us.secret } }); }
+  try { r = await reach(ctx, l.service, { what: KEYS, url: placeOf(l.service, l.practice).token!, method: 'POST', practice: l.practice, connectionId: l.id, ...known(l.service, us, { grant_type: 'refresh_token', refresh_token: keys.renew }) }); }
   catch (e) { await free(); throw e; }
   if (r.ok && r.body?.access_token) {
     await ctx.db.q('update connections set secret = $3, expires_at = $4, renewing_at = null where org_id = $1 and id = $2', [ctx.org.id, l.id, lock(JSON.stringify({ ...keys, access: r.body.access_token, renew: r.body.refresh_token ?? keys.renew }), about(ctx, l.id), l.practice), new Date(Date.now() + (Number(r.body.expires_in) || 3600) * 1000).toISOString()]);

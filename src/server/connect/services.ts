@@ -24,6 +24,10 @@ export interface Service {
   more?: (test: boolean) => Record<string, string>;
   /** Whose page a person agrees on, when that isn't the service's own name. */
   party?: string;
+  /** It wants what NewBooks is known by in a header when keys are asked for, and not beside them. */
+  basic?: boolean;
+  /** False when its page for agreeing takes no proof of who started, because it relies on the secret alone. */
+  proof?: boolean;
 }
 export const SERVICES = {
   hmrc_vat: {
@@ -51,6 +55,13 @@ export const SERVICES = {
     test: { agree: 'https://auth.truelayer-sandbox.com/', token: 'https://auth.truelayer-sandbox.com/connect/token', api: 'https://api.truelayer-sandbox.com' },
     // Which banks the person is offered. The mock bank is only there for testing.
     more: (test) => ({ providers: process.env.TRUELAYER_PROVIDERS || (test ? 'uk-cs-mock uk-ob-all' : 'uk-ob-all') }),
+  },
+  // Only for moving in. It reads, and the agreement is ended as soon as the balances are loaded.
+  xero: {
+    name: 'Xero', what: 'Reads the closing balances, suppliers, customers and unpaid invoices from Xero when you move in, so that nobody has to export files. It only reads, and NewBooks ends the connection once the balances are loaded.',
+    how: 'agree', may: 'migration.run', module: 'migration', id: 'XERO_CLIENT_ID', secret: 'XERO_CLIENT_SECRET', basic: true, proof: false,
+    scope: 'offline_access accounting.reports.trialbalance.read accounting.settings.read accounting.contacts.read accounting.invoices.read accounting.payments.read',
+    live: { agree: 'https://login.xero.com/identity/connect/authorize', token: 'https://identity.xero.com/connect/token', api: 'https://api.xero.com' },
   },
   // Companies House gives a presenter an ID and a code, which are kept sealed, and gives the software a package reference once it has been tested.
   companies_house: {

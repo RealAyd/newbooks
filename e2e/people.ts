@@ -7,7 +7,7 @@ export async function as(browser: Browser, name: string): Promise<Page> {
   const page = await (await browser.newContext()).newPage();
   page.on('pageerror', (e) => { throw e; });
   await page.goto('/login');
-  const more = page.getByText('More people, a school trust and a bakery');
+  const more = page.getByText('More people, a school trust, a bakery and a joiner');
   const button = page.getByRole('button', { name });
   if (!(await button.first().isVisible())) await more.click();
   await button.first().click();

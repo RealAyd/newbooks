@@ -8,6 +8,7 @@ NewBooks can work with services outside it. None is connected until someone in t
 - [HMRC for corporation tax](#hmrc-for-corporation-tax)
 - [Companies House](#companies-house)
 - [Bank feed](#bank-feed)
+- [Xero](#xero)
 - [What is kept](#what-is-kept)
 - [The practice copies](#the-practice-copies)
 
@@ -147,9 +148,31 @@ What to know before relying on it:
 - NewBooks uses version 1 of TrueLayer's Data API. TrueLayer recommends version 3 for new work, but when this was written version 3 had no way yet to carry an agreement on after 90 days.
 - If TrueLayer appoints you as its agent, it wants [a sentence saying so](https://docs.truelayer.com/docs/collect-user-consent) on your website.
 
+## Xero
+
+For moving in. When a move says it leaves Xero, NewBooks can read the closing trial balance, the suppliers and customers, and each item that was unpaid on the closing day from Xero itself, so that nobody exports files. It only reads. The connection is ended when the balances are loaded.
+
+**Xero hasn't tested or certified NewBooks, and this has only been tried against a practice copy made from [Xero's documentation](https://developer.xero.com/documentation/api/accounting/overview).** Try it with Xero's demo company before a real organisation. These are the steps:
+
+1. Create an app on [Xero's developer site](https://developer.xero.com/app/manage), of the kind for a web app.
+2. Give it the redirect URI `https://your-address/api/connect/back`. Xero only takes an https address, apart from `http://localhost` for testing.
+3. Set `XERO_CLIENT_ID` and `XERO_CLIENT_SECRET` to the app's own.
+4. Start a move under **Move records in**, with Xero as the system that is being left. The move then offers **Connect to Xero**.
+
+What to know before relying on it:
+
+- **It asks Xero for these permissions and no others:** `accounting.reports.trialbalance.read`, `accounting.settings.read`, `accounting.contacts.read`, `accounting.invoices.read`, `accounting.payments.read`, and `offline_access`, which lets it go on reading for a while without the person there. None of them lets anything be changed.
+- **Whoever connects has to be able to see reports in Xero.** Xero refuses the trial balance to a standard user without reports, and NewBooks says so.
+- **Figures are as they stood at the end of the closing day, not as they are today.** Xero says what is owed now. An invoice that has been paid or credited since the closing day was still owed on it, so NewBooks puts that back from the dates of the payments and credits. The move then checks the unpaid items against the trial balance of the same day, as it does for files. Where Xero's own figures for an item don't add up, the item is named and nothing is guessed.
+- **Only an organisation that keeps its books in pounds can be read.** An unpaid item in another currency comes across in pounds at the rate on its invoice. Xero's own reports may value it at the closing day's rate instead, and then the unpaid items differ from the trial balance by that much. Any set of rows can be downloaded from the move, put right and added again as a file, and a file that somebody added is never replaced by a later reading.
+- **Not everything is read.** Open orders, uncleared bank items, fixed assets, amounts paid in advance, contracts and past transactions are still added as files. Drafts and invoices waiting for approval aren't in Xero's ledger, so they stay behind. A contact who is asked to pay by a rule about the month, such as the 20th of the month after, comes across with 30 days.
+- **Xero limits how often an organisation can be read:** sixty questions a minute, and a number each day that depends on [your plan with Xero](https://developer.xero.com/documentation/guides/oauth2/limits/), which also limits how many organisations can connect. A small business takes about twenty questions. NewBooks waits when Xero says to, and says when a day's turns are used up.
+- **The connection ends by itself.** When the balances are loaded, when somebody presses **Disconnect**, or when nothing has been read for a month, NewBooks tells Xero to take back the keys and forgets them.
+- Reading from QuickBooks, Sage or any other system isn't built. Their figures come in as files.
+
 ## What is kept
 
-- The keys a service gives out, locked with `NEWBOOKS_KEY`. Disconnecting deletes them. For VAT, people sign in on HMRC's own page and NewBooks never sees their password. For payroll reports and company tax returns they type it into NewBooks, which passes it on and doesn't keep it. The same goes for the company's authentication code at Companies House. For a bank, people sign in on TrueLayer's page and at the bank itself, and NewBooks never sees what they sign in with.
+- The keys a service gives out, locked with `NEWBOOKS_KEY`. Disconnecting deletes them. For VAT, people sign in on HMRC's own page and NewBooks never sees their password. For payroll reports and company tax returns they type it into NewBooks, which passes it on and doesn't keep it. The same goes for the company's authentication code at Companies House. For a bank, people sign in on TrueLayer's page and at the bank itself, and NewBooks never sees what they sign in with. The same goes for Xero.
 - One line for each call to a service: when, what for, who asked and whether it worked. Lines are deleted after 400 days.
 - Each VAT return, payroll report, company tax return and set of accounts exactly as it was sent, with the receipt or the answer. Nobody can change or delete these. The accounts are kept with the company's authentication code struck out.
 

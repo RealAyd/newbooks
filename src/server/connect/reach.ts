@@ -25,7 +25,8 @@ export class Outside extends UserError {
   constructor(message: string, readonly status: number | null, readonly code: string | null = null, /** It may have been received all the same, so ask before sending it again. */ readonly unknown = false) { super(message); }
 }
 const LEFT = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH', 'UND_ERR_CONNECT_TIMEOUT', 'CERT_HAS_EXPIRED', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'ERR_TLS_CERT_ALTNAME_INVALID']);
-const pause = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, standIn() ? ms / 100 : ms));
+/** Waits before asking again. Against the stand-ins in tests, a hundredth of the time. */
+export const pause = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, standIn() ? ms / 100 : ms));
 /** The address without anything that could be a key, for the log. */
 const shown = (url: string): string => { const u = new URL(url); for (const k of [...u.searchParams.keys()]) if (/key|token|secret|code|state|sig|password/i.test(k)) u.searchParams.set(k, '…'); return `${u.host === new URL(PRACTICE).host ? 'practice' : u.host}${decodeURI(u.pathname)}${u.search ? decodeURIComponent(u.search) : ''}`.slice(0, 500); };
 

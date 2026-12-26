@@ -3,6 +3,7 @@ import { act, type Said } from '@/server/act';
 import { webHeaders } from '@/server/connect/hmrc';
 import { disconnect, linkOf } from '@/server/connect/links';
 import { stopBank } from '@/server/domain/feeds';
+import { endXero } from '@/server/domain/sources';
 import { UserError } from '@/server/context';
 import { checkHeaders } from '@/server/domain/vat-filing';
 import { visitor } from '@/server/visitor';
@@ -19,6 +20,8 @@ export async function end(f: FormData): Promise<Said> {
     const id = v.id(), was = await linkOf(c, id);
     // A bank's permission is ended at the provider as well, so that nothing there can go on reading the account.
     if (was?.service === 'bank_feed') { const r = await stopBank(c, id); return `${r.name} no longer shares anything with NewBooks. The lines that came stay.`; }
+    // Xero is told to forget the agreement too, so that the keys it gave are worth nothing anywhere.
+    if (was?.service === 'xero') { await endXero(c, was); return 'Disconnected from Xero. What was read stays with the move.'; }
     const l = await disconnect(c, id); return `Disconnected from ${l.name}. NewBooks has forgotten the keys, and what it already fetched stays.`;
   });
 }
