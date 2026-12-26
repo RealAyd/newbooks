@@ -17,6 +17,20 @@ export async function as(browser: Browser, name: string): Promise<Page> {
 /** Waits for the notice in the corner that confirms a change. */
 export const said = (page: Page, text: string | RegExp) => expect(page.locator('.notices')).toContainText(text);
 
+/**
+ * Something happens at the demonstration's bank, and its lines are fetched. The current account's lines come by themselves, so a story
+ * makes them happen on the practice bank's own page, as a person showing NewBooks to somebody would.
+ */
+export async function atTheBank(page: Page, rows: { text: string; amount: string; out?: boolean; on?: string }[]): Promise<void> {
+  for (const r of rows) {
+    await page.goto('/connect/practice/bank');
+    if (r.on) await page.getByLabel('On', { exact: true }).fill(r.on);
+    await page.getByLabel('What the statement says').fill(r.text); await page.getByLabel('Amount').fill(r.amount); await page.getByLabel('It was').selectOption({ label: r.out ? 'Paid out' : 'Paid in' });
+    await page.getByRole('button', { name: 'Put it on the statement' }).click(); await said(page, 'It reaches NewBooks when the bank is next read.');
+  }
+  await page.goto('/banking'); await page.getByRole('button', { name: 'Fetch the latest lines' }).click();
+}
+
 /** An invoice as a supplier would send it. */
 export function bill(o: { from: string; vat: string; ref: string; po?: string; date: string; item: string; qty: number; unit: number }): { name: string; mimeType: string; buffer: Buffer } {
   const net = Math.round(o.qty * o.unit), vat = Math.round(net / 5);

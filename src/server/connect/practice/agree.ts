@@ -7,7 +7,7 @@ export const json = (status: number, body: unknown, headers: Record<string, stri
 const words = () => randomBytes(24).toString('base64url');
 
 /** The part of OAuth that a service does: the page where somebody agrees, and swapping what comes back for keys. Codes and renewal keys work once, as HMRC's do. */
-export async function agreeing(req: Request, path: string, s: State, at: Date, o: { seconds: number; reusable?: boolean }): Promise<Response | null> {
+export async function agreeing(req: Request, path: string, s: State, at: Date, o: { seconds: number; reusable?: boolean; /** Why a key that renews can't be used any more, if it can't. */ over?: () => boolean }): Promise<Response | null> {
   const u = new URL(req.url), g = grants(s), now = at.getTime();
   if (path === '/agree') {
     const q = u.searchParams, redirect = q.get('redirect_uri') ?? '';
@@ -21,7 +21,13 @@ export async function agreeing(req: Request, path: string, s: State, at: Date, o
   const f = new URLSearchParams(await req.text()), no = (error: string, why: string) => json(400, { error, error_description: why });
   if (req.method !== 'POST') return json(405, { error: 'invalid_request' });
   if (!(req.headers.get('authorization') ?? '').startsWith('Basic ') && (!f.get('client_id') || !f.get('client_secret'))) return json(401, { error: 'invalid_client', error_description: 'invalid client id or secret' });
-  const give = () => { const access = words(), renew = words(); g.access[access] = now + o.seconds * 1000; g.renew.push(renew); return json(200, { access_token: access, refresh_token: renew, expires_in: o.seconds, token_type: 'bearer' }); };
+  const give = (same?: string) => {
+    const access = words(), renew = same ?? words();
+    // Keys that have run out are thrown away, or a practice copy that is used for months would remember thousands.
+    for (const [k, until] of Object.entries(g.access)) if (until < now) delete g.access[k];
+    g.access[access] = now + o.seconds * 1000; if (!same) g.renew.push(renew);
+    return json(200, { access_token: access, refresh_token: renew, expires_in: o.seconds, token_type: 'bearer' });
+  };
   if (f.get('grant_type') === 'authorization_code') {
     const c = g.codes[f.get('code') ?? '']; delete g.codes[f.get('code') ?? ''];
     if (!c || c.until < now) return no('invalid_grant', 'code is invalid');
@@ -32,12 +38,18 @@ export async function agreeing(req: Request, path: string, s: State, at: Date, o
   if (f.get('grant_type') === 'client_credentials') { const access = words(); g.access[access] = now + o.seconds * 1000; return json(200, { access_token: access, expires_in: o.seconds, token_type: 'bearer' }); }
   if (f.get('grant_type') === 'refresh_token') {
     const i = g.renew.indexOf(f.get('refresh_token') ?? '');
-    if (i < 0) return no('invalid_grant', 'refresh_token is invalid');
+    if (i < 0 || o.over?.()) return no('invalid_grant', 'refresh_token is invalid');
     if (!o.reusable) g.renew.splice(i, 1);
-    return give();
+    return give(o.reusable ? g.renew[i] : undefined);
   }
   return no('unsupported_grant_type', 'grant_type is not supported');
 }
+/** Gives a fresh key to somebody who already holds one that renews, as a service does when it carries an agreement on. */
+export function another(s: State, at: Date, seconds: number): string { const access = words(); grants(s).access[access] = at.getTime() + seconds * 1000; return access; }
+/** Whether a key that renews was given out here. */
+export const renews = (s: State, key: string): boolean => grants(s).renew.includes(key);
+/** Takes back every key, as when somebody ends the agreement at the service itself. */
+export function revoke(s: State): void { const g = grants(s); g.access = {}; g.renew = []; g.codes = {}; }
 /** Whether a call carries a key that was given out here and still works. */
 export function allowed(req: Request, s: State, at: Date): boolean {
   const key = /^Bearer (.+)$/i.exec(req.headers.get('authorization') ?? '')?.[1];

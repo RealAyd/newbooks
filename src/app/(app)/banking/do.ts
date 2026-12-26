@@ -5,6 +5,7 @@ import { codeLine, forgetRule, importStatement, matchTo, readStatement, receiveL
 import { undoPayment } from '@/server/domain/payables';
 import { undoReceipt } from '@/server/domain/receivables';
 import { textOf } from '@/lib/csv';
+import { showDate } from '@/lib/dates';
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 export async function bring(f: FormData): Promise<Said> {
@@ -13,7 +14,9 @@ export async function bring(f: FormData): Promise<Said> {
     if (!file) throw new UserError('Choose the statement file from your bank.');
     const r = await importStatement(c, bank, readStatement(textOf(file.bytes)));
     const left = r.added - r.matched;
-    return { go: `/banking?account=${bank}`, said: r.added ? `${plural(r.added, 'line')} added and ${r.matched} matched.${left ? ` ${plural(left, 'line needs', 'lines need')} explaining.` : ''}${r.skipped ? ` ${r.skipped} were already here.` : ''}` : 'Every line in that file was already here.' };
+    // Days that the bank brings by itself aren't taken from a file as well.
+    const fed = r.fed ? ` ${plural(r.fed, 'line was', 'lines were')} left out, because the bank brings ${showDate(r.since)} and later by itself.` : '';
+    return { go: `/banking?account=${bank}`, said: r.added ? `${plural(r.added, 'line')} added and ${r.matched} matched.${left ? ` ${plural(left, 'line needs', 'lines need')} explaining.` : ''}${r.skipped ? ` ${r.skipped} were already here.` : ''}${fed}` : r.fed && !r.skipped ? `Nothing was added.${fed}` : `Every line in that file was already here.${fed}` };
   });
 }
 export async function toJournal(f: FormData): Promise<Said> { return act(f, async (c, v) => { await matchTo(c, v.id(), v.id('journal', 'an entry')); return 'Matched.'; }); }

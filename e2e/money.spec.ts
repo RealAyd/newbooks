@@ -1,17 +1,11 @@
 import { expect, test, type Page } from '@playwright/test';
-import { as, said } from './people';
+import { as, atTheBank, said } from './people';
 
-// Money coming in: a new customer, their invoice, the bank statement that pays it, and putting a mistake right.
+// Money coming in: a new customer, their invoice, the bank line that pays it, and putting a mistake right.
 test.describe.configure({ mode: 'serial' });
 let priya: Page, grace: Page, sale = '', saleUrl = '', today = '';
 test.beforeAll(async ({ browser }) => { [priya, grace] = await Promise.all(['Priya Nair', 'Grace Okafor'].map((n) => as(browser, n))); });
 const line = (text: string) => priya.locator('.bank-lines > li', { hasText: text });
-const statement = async (rows: [string, string, string][]) => {
-  await priya.goto('/banking'); await priya.getByRole('link', { name: 'Import a statement' }).click();
-  await priya.locator('[name=file]').setInputFiles({ name: 'statement.csv', mimeType: 'text/csv', buffer: Buffer.from(['Date,Description,Amount', ...rows.map((r) => r.join(','))].join('\n')) });
-  await priya.getByRole('button', { name: 'Import and match' }).click();
-};
-const uk = (day: string) => day.split('-').reverse().join('/');
 
 test('a new customer is added, and their invoice is saved as a draft first', async () => {
   await priya.goto('/receivables/customers'); await priya.getByRole('link', { name: 'Add a customer' }).click();
@@ -38,11 +32,19 @@ test('sending it posts it, and gives them something to pay from', async () => {
   expect(pdf.headers()['content-type']).toBe('application/pdf'); expect((await pdf.body()).subarray(0, 5).toString()).toBe('%PDF-');
   await priya.goto('/messages?view=sent'); await expect(priya.getByRole('row', { name: new RegExp(sale) })).toContainText('Larkfield Studios');
 });
-test('the payment is matched from the bank statement, once', async () => {
-  const rows: [string, string, string][] = [[uk(today), `FASTER PAYMENT LARKFIELD ${sale}`, '2256.00'], [uk(today), 'CARD 4471 CORNER CAFE', '-18.40']];
-  await statement(rows); await said(priya, '2 lines added and 1 matched. 1 line needs explaining.');
+test('the payment comes from the bank by itself and is matched, once', async () => {
+  await priya.goto('/banking'); await expect(priya.locator('.note').first()).toContainText('Lines for Current account come from Practice Bank by themselves');
+  await atTheBank(priya, [{ text: `FASTER PAYMENT LARKFIELD ${sale}`, amount: '2256.00' }, { text: 'CARD 4471 CORNER CAFE', amount: '18.40', out: true }]);
+  await said(priya, '2 lines came from the bank and 1 was matched. 1 line needs explaining.');
   await priya.goto(saleUrl); await expect(priya.locator('.doc-head .status')).toHaveText('Paid');
-  await statement(rows); await said(priya, 'Every line in that file was already here.');
+  // The bank gives the same lines again every time it is asked, and they are only taken once.
+  await priya.goto('/banking'); await priya.getByRole('button', { name: 'Fetch the latest lines' }).click(); await said(priya, 'Nothing new at the bank.');
+});
+test('a statement file can\'t bring in days that the bank brings itself', async () => {
+  await priya.goto('/banking'); await priya.getByRole('link', { name: 'Import a statement' }).click();
+  await expect(priya.locator('.note').first()).toContainText('Lines for Current account come from the bank by themselves from 8 Oct 2026 on. A file can only fill in the days before that.');
+  await priya.locator('[name=file]').setInputFiles({ name: 'statement.csv', mimeType: 'text/csv', buffer: Buffer.from(`Date,Description,Amount\n${today.split('-').reverse().join('/')},CARD 4471 CORNER CAFE,-18.40\n`) });
+  await priya.getByRole('button', { name: 'Import and match' }).click(); await said(priya, 'Nothing was added. 1 line was left out, because the bank brings 8 Oct 2026 and later by itself.');
 });
 test('a receipt can be undone, and the bank line goes back to be explained', async () => {
   await priya.goto(saleUrl); await priya.locator('.slips a', { hasText: 'REC-' }).click(); await priya.getByRole('button', { name: 'Undo this receipt' }).click();
@@ -55,11 +57,11 @@ test('a person says who it was from, and the invoice is paid again', async () =>
   await l.getByRole('button', { name: 'Record the money' }).click(); await said(priya, 'Recorded as money from this customer.'); await expect(line('LARKFIELD')).toHaveCount(0);
   await priya.goto(saleUrl); await expect(priya.locator('.doc-head .status')).toHaveText('Paid');
 });
-test('a regular cost can be given a rule, which the next statement uses', async () => {
+test('a regular cost can be given a rule, which the next line like it uses', async () => {
   await priya.goto('/banking'); const l = line('CORNER CAFE'); await l.getByRole('button', { name: 'Say what it was' }).click();
   await l.locator('[name=account]').selectOption({ label: '7600 Office supplies' }); await l.getByLabel('Always do this for lines like it').check(); await expect(l.getByLabel('When the line contains')).toHaveValue('CORNER CAFE');
   await l.getByRole('button', { name: 'Post it' }).click(); await said(priya, 'Posted and matched.');
-  await statement([[uk(today), 'CARD 4471 CORNER CAFE', '-6.20']]); await said(priya, '1 line added and 1 matched.');
+  await atTheBank(priya, [{ text: 'CARD 4471 CORNER CAFE', amount: '6.20', out: true }]); await said(priya, '1 line came from the bank and 1 was matched.');
 });
 test('money on account is spread over the invoices it pays', async () => {
   await priya.goto('/work'); await priya.getByRole('link', { name: /Tarn Valley/ }).first().click();

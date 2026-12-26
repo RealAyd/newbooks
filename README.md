@@ -78,7 +78,7 @@ To see it with records of your own, choose **Set up a new organisation** on the 
 | Paying suppliers | Invoices read and matched line by line, payment runs, remittances and answers to suppliers' questions |
 | Getting paid | Invoices, reminders, disputes, credit notes and matching what customers pay |
 | Payroll | Pay, PAYE, National Insurance, workplace pensions, sick and family pay, student loans and court orders. Payslips, P45s and P60s go to people by themselves, and every figure shows how it was worked out. Each report for HMRC is ready as soon as pay is approved. |
-| Bank | Statement import, matching, and a cash forecast from what is already known |
+| Bank | Lines that come from the bank by themselves each morning, or from a statement file. Matching, and a cash forecast from what is already known |
 | Planning | Budgets, transfers, commitments, forecasts and what-if scenarios |
 | Contracts | Notice dates, renewal decisions and licences nobody uses |
 | Assets | Register, depreciation, checks and disposals |
@@ -107,10 +107,10 @@ NewBooks answers common questions with its own rules. With Claude connected, peo
 ## What it doesn't do
 
 - **Filing, until it has been registered.** VAT returns and payroll reports only reach HMRC, and accounts only reach Companies House, once whoever runs NewBooks has [registered it with each](docs/connections.md). Neither has tested or approved it. Until that is done, each pay day has to be reported from other software, and accounts filed another way.
+- **Bank feeds, until it has been registered.** Lines come from a bank through TrueLayer, which has to give whoever runs NewBooks [live access](docs/connections.md#bank-feed) first. Until then, statements are imported as CSV files.
 - **Sending a company tax return.** NewBooks prepares it and you declare it, but [a real one can't be sent yet](docs/connections.md#hmrc-for-corporation-tax). Its form, computation and accounts download together for other software. Nothing goes to the Department for Education.
 - **Pensions for teachers and council staff.** Teachers' Pensions and the Local Government Pension Scheme go by bands of salary, which NewBooks doesn't hold. Schools can turn payroll off and keep posting a journal.
 - **Moving money.** You pay an approved run at your bank, using the list NewBooks gives you, then record it as paid.
-- **Live bank feeds.** Statements are imported as CSV files.
 - **Direct links to other systems**, such as HR, payment providers or other accounting software. Records come in as CSV files.
 - **Stock control, and currencies other than sterling.**
 - **Accounts for anything but a small private company.** Groups, charities, academy trusts and companies that need an audit follow other rules.

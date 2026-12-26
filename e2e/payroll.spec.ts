@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { as, said } from './people';
+import { as, atTheBank, said } from './people';
 
 // December's pay is worked out but can't go yet, because nobody has entered the hours of the one person paid by the hour.
 test.describe.configure({ mode: 'serial' });
@@ -88,7 +88,7 @@ test('what December owes to HMRC and the pension is paid on, and can be taken ba
 
 test('a bank line that paid child maintenance is settled with one press, by somebody who can\'t see pay', async () => {
   await priya.goto('/payroll'); await expect(priya.getByRole('heading', { level: 1 })).toContainText('isn\'t open to you');
-  await priya.goto('/banking/import'); await priya.locator('input[type=file]').first().setInputFiles(file('statement.csv', 'Date,Description,Amount\n24/12/2026,FASTER PAYMENT 5512,-164.00\n')); await priya.getByRole('button', { name: 'Import and match' }).click(); await priya.waitForURL(/\/banking\?/);
+  await atTheBank(priya, [{ text: 'FASTER PAYMENT 5512', amount: '164.00', out: true, on: '2026-12-24' }]); await said(priya, '1 line came from the bank');
   const line = priya.locator('.bank-lines > li', { hasText: 'FASTER PAYMENT 5512' }); await expect(line).toContainText('This is the amount owed for Child Maintenance Service, December 2026.');
   await line.getByRole('button', { name: 'Yes, that is what it paid' }).click(); await said(priya, 'Recorded as paid: Child Maintenance Service, December 2026.');
   await tom.goto('/payroll/owed'); await expect(tom.getByRole('button', { name: 'Record the ticked ones as paid' })).toHaveCount(0);

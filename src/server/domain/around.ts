@@ -3,6 +3,7 @@ import { serverHeaders } from '../connect/hmrc';
 import { type Link, links, tendLinks } from '../connect/links';
 import type { ServiceKey } from '../connect/services';
 import { tendAccounts } from './accounts-filing';
+import { fetchFeeds } from './feeds';
 import { chase } from './online';
 import { nextVatPeriod } from './tax';
 import { askAfter, askHmrc, atHmrc, remindVat, vatFilings, vrnOf } from './vat-filing';
@@ -20,6 +21,8 @@ const DAILY: Partial<Record<ServiceKey, (ctx: Ctx, l: Link) => Promise<void>>> =
   },
   // Accounts that Companies House took are examined afterwards, sometimes for days.
   companies_house: (ctx) => tendAccounts(ctx),
+  // Each bank's new lines, once a morning. A bank lets an account be read only a few times a day when nobody is there.
+  bank_feed: async (ctx, l) => { await fetchFeeds(ctx, { link: l.id }); },
 };
 /** The part of the daily round that needs other services. One that can't be reached never stops the others, and is tried again the next day. */
 export async function askAround(ctx: Ctx): Promise<void> {

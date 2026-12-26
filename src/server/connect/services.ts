@@ -16,8 +16,14 @@ export interface Service {
   /** Its test service takes software that hasn't been given anything of its own yet. */
   freeTest?: boolean;
   scope?: string;
-  /** How many months an agreement lasts before a person has to give it again. */
-  months?: number;
+  /** How many months an agreement lasts before a person has to give it again, or how many days. */
+  months?: number; days?: number;
+  /** How many days before it ends somebody is asked, when a month would be too soon. */
+  warn?: number;
+  /** What else the page where a person agrees has to be told. */
+  more?: (test: boolean) => Record<string, string>;
+  /** Whose page a person agrees on, when that isn't the service's own name. */
+  party?: string;
 }
 export const SERVICES = {
   hmrc_vat: {
@@ -37,6 +43,15 @@ export const SERVICES = {
     how: 'typed', may: 'tax.file', module: 'tax', id: 'HMRC_VENDOR_ID', testing: 'HMRC_ONLINE_TEST',
     live: { api: 'https://transaction-engine.tax.service.gov.uk/submission' }, test: { api: 'https://test-transaction-engine.tax.service.gov.uk/submission' },
   },
+  // Banks only let a firm that the FCA has authorised read an account. TrueLayer is one, and NewBooks reads through it.
+  bank_feed: {
+    name: 'Bank feed', what: 'Brings each bank account\'s lines in every morning, so that nobody has to download a statement. The bank lets them be read for 90 days at a time, and NewBooks asks you before that ends.',
+    how: 'agree', may: 'settings.manage', module: 'banking', id: 'TRUELAYER_CLIENT_ID', secret: 'TRUELAYER_CLIENT_SECRET', testing: 'TRUELAYER_SANDBOX', scope: 'accounts balance transactions offline_access', days: 90, warn: 14, party: 'Your bank',
+    live: { agree: 'https://auth.truelayer.com/', token: 'https://auth.truelayer.com/connect/token', api: 'https://api.truelayer.com' },
+    test: { agree: 'https://auth.truelayer-sandbox.com/', token: 'https://auth.truelayer-sandbox.com/connect/token', api: 'https://api.truelayer-sandbox.com' },
+    // Which banks the person is offered. The mock bank is only there for testing.
+    more: (test) => ({ providers: process.env.TRUELAYER_PROVIDERS || (test ? 'uk-cs-mock uk-ob-all' : 'uk-ob-all') }),
+  },
   // Companies House gives a presenter an ID and a code, which are kept sealed, and gives the software a package reference once it has been tested.
   companies_house: {
     name: 'Companies House', what: 'Sends the yearly accounts once the directors have approved them, and follows them until Companies House accepts or rejects them. You type the company\'s authentication code each time, and NewBooks never keeps it.',
@@ -46,6 +61,8 @@ export const SERVICES = {
 } as const satisfies Record<string, Service>;
 export type ServiceKey = keyof typeof SERVICES;
 export const service = (k: ServiceKey): Service => SERVICES[k];
+/** Who a person agrees with for a service, in a few words. */
+export const partyOf = (k: ServiceKey): string => service(k).party ?? service(k).name.replace(/ for .*/, '');
 export const isService = (k: string): k is ServiceKey => Object.hasOwn(SERVICES, k);
 
 /** The demonstration, and trial copies that hold real records, only ever reach the stand-ins that are part of NewBooks. */

@@ -16,3 +16,9 @@ export async function visitor(ctx: Ctx, device: string): Promise<Visitor> {
   const [{ email }] = await ctx.db.q<{ email: string }>('select email from users where id = $1', [ctx.userId]);
   return { device: d, ip: via.at(-hops) ?? null, port: port ? h.get(port) : null, at: new Date(), email };
 }
+
+/** Where somebody is asking from. A bank counts a person at their screen differently from software asking by itself, and wants their address to tell. */
+export async function whereFrom(): Promise<{ ip: string | null }> {
+  const h = await headers(), hops = Math.max(1, Math.trunc(Number(process.env.NEWBOOKS_HOPS)) || 1), via = (h.get('x-forwarded-for') ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+  return { ip: via.at(-hops) ?? null };
+}

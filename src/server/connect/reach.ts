@@ -9,6 +9,8 @@ export interface Ask {
   headers?: Record<string, string>; json?: unknown; form?: Record<string, string>; text?: string; type?: string;
   /** Asking twice does no harm, so it is asked again when no answer comes. True for GET. */
   again?: boolean;
+  /** False for a service whose "too often" means "not again today", where asking again at once would only use up more of the day's turns. */
+  patient?: boolean;
   /** The code this service answers with when there is simply nothing there, which is no problem. */
   none?: string;
   /** What is wrong with an answer that came back as if all was well, for the call log. */
@@ -54,7 +56,7 @@ export async function reach(ctx: Ctx, k: ServiceKey, a: Ask): Promise<Answer> {
     await ctx.db.q('insert into outside_calls (org_id, connection_id, service, what, method, address, status, ms, problem, reference, practice, user_id) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)',
       [ctx.org.id, a.connectionId ?? null, k, a.what, method, shown(a.url), answer?.status ?? null, Date.now() - began, fault?.words ?? (answer!.ok ? a.wrong?.(answer!) ?? null : (a.none && answer!.body?.code === a.none) || (answer!.status >= 300 && answer!.status < 400) ? null : String(answer!.body?.message ?? answer!.body?.error_description ?? answer!.body?.error ?? 'Refused').slice(0, 300)),
         answer?.headers.get('x-correlationid') ?? answer?.headers.get('x-request-id') ?? null, a.practice, ctx.system ? null : ctx.userId]);
-    if (answer && answer.status !== 429 && !(answer.status >= 500 && again)) return answer;
+    if (answer && (answer.status !== 429 || a.patient === false) && !(answer.status >= 500 && again)) return answer;
     if (answer && last) return answer;
     // It never left here, so nothing can have been received.
     const left = fault && !LEFT.has(fault.code);

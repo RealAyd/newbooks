@@ -1,6 +1,7 @@
 import type { Ctx } from '../../context';
 import type { ServiceKey } from '../services';
 import type { State } from './agree';
+import { bankFeed } from './bank-feed';
 import { companiesHouse } from './companies-house';
 import { hmrcOnline } from './hmrc-online';
 import { hmrcVat } from './hmrc-vat';
@@ -15,7 +16,7 @@ export interface StandIn {
   /** Answers one request, and changes what it remembers. */
   answer(req: Request, path: string, s: State, at: Date): Promise<Response>;
 }
-export const STAND_INS: Record<ServiceKey, StandIn> = { hmrc_vat: hmrcVat, hmrc_online: hmrcOnline, hmrc_ct: hmrcOnline, companies_house: companiesHouse };
+export const STAND_INS: Record<ServiceKey, StandIn> = { hmrc_vat: hmrcVat, hmrc_online: hmrcOnline, hmrc_ct: hmrcOnline, bank_feed: bankFeed, companies_house: companiesHouse };
 
 /** The day the organisation is on, at this moment's time, so that a demonstration held on an earlier or later day makes sense. */
 const clock = (ctx: Ctx): Date => new Date(`${ctx.today}${new Date().toISOString().slice(10)}`);
@@ -27,4 +28,19 @@ export async function practise(ctx: Ctx, k: ServiceKey, req: Request): Promise<R
     await d.q('update practice set state = $3 where org_id = $1 and service = $2', [ctx.org.id, k, JSON.stringify(state)]);
     return r;
   });
+}
+
+/** Changes what a practice copy remembers for an organisation, as if something had happened at the real service. For the demonstration and the practice bank's own page. */
+export async function meanwhile<S extends State>(ctx: Ctx, k: ServiceKey, change: (s: S) => void): Promise<void> {
+  const [had] = await ctx.db.q<{ state: State }>('select state from practice where org_id = $1 and service = $2', [ctx.org.id, k]), first = had ? null : await STAND_INS[k].start(ctx);
+  await ctx.db.tx(async (d) => {
+    if (first) await d.q('insert into practice (org_id, service, state) values ($1,$2,$3) on conflict do nothing', [ctx.org.id, k, JSON.stringify(first)]);
+    const [{ state }] = await d.q<{ state: S }>('select state from practice where org_id = $1 and service = $2 for update', [ctx.org.id, k]);
+    change(state);
+    await d.q('update practice set state = $3 where org_id = $1 and service = $2', [ctx.org.id, k, JSON.stringify(state)]);
+  });
+}
+/** What a practice copy remembers, to show. */
+export async function remembered<S extends State>(ctx: Ctx, k: ServiceKey): Promise<S | null> {
+  return (await ctx.db.q<{ state: S }>('select state from practice where org_id = $1 and service = $2', [ctx.org.id, k]))[0]?.state ?? null;
 }

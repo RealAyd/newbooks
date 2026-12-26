@@ -1,13 +1,16 @@
 import Link from 'next/link';
 import { dropRule, toCustomer, toJournal, toPay, undoMatch } from './do';
+import { fetchNow } from './feeds/do';
 import { Answer } from '@/components/bank-line';
 import { Field, Form, Open, Over, Send } from '@/components/form';
 import { More, limitOf } from '@/components/list';
 import { Table } from '@/components/table';
-import { Empty, Go, Page, Sect, Tabs } from '@/components/ui';
+import { when } from '@/components/trail';
+import { Empty, Go, Note, Page, Sect, Tabs } from '@/components/ui';
 import { allowed } from '@/server/context';
 import { accountsFor, customerList, departmentList, fundList } from '@/server/choices';
 import { bankAccounts, payWays, possible, reconcile, type Tx } from '@/server/domain/banking';
+import { feedFor } from '@/server/domain/feeds';
 import { reclaims } from '@/server/domain/tax-codes';
 import { Query, isId, query, screen } from '@/server/session';
 import { isDay, showDate, showDay } from '@/lib/dates';
@@ -19,6 +22,7 @@ export default async function Bank({ searchParams }: { searchParams: Query }) {
   const c = await screen('bank.view', 'banking'), q = await query(searchParams), shown = q.n ? Math.min(limitOf(q), 600) : 15, banks = await bankAccounts(c), process = allowed(c, 'bank.process');
   const bank = banks.find((b) => isId(q.account) && b.id === q.account) ?? banks[0], at = isDay(q.at) && q.at <= c.today ? q.at : c.today;
   if (!bank) return <Page title="Bank accounts"><Empty>There are no bank accounts yet. An administrator can add one in settings.</Empty></Page>;
+  const fed = await feedFor(c, bank.id);
   const [counts, r, open, done, rules] = await Promise.all([
     c.db.q<{ id: string; n: number }>('select bank_account_id as id, count(*) as n from bank_transactions where org_id = $1 and journal_id is null group by 1', [c.org.id]), reconcile(c, bank.id, at),
     c.db.q<Tx>(`select * from bank_transactions where org_id = $1 and bank_account_id = $2 and journal_id is null order by date, description, amount, id limit 40`, [c.org.id, bank.id]),
@@ -27,8 +31,12 @@ export default async function Bank({ searchParams }: { searchParams: Query }) {
   const pick = process && open.length ? await Promise.all([customerList(c), accountsFor(c, 'coding'), departmentList(c), fundList(c), possible(c, bank.id, open.map((t) => t.id)), payWays(c, open)]) : null;
   const waiting = counts.find((x) => x.id === bank.id)?.n ?? 0, names = new Map((pick?.[0] ?? []).map((x) => [x.id, x.label])), few = (r.notAtBank.length + r.notInLedger.length) > 0;
   const trail = (t: any): string => (t.source === 'payment' ? `/trail/payment/${t.source_id}` : t.source === 'receipt' ? `/receivables/receipts/${t.source_id}` : t.run_id && allowed(c, 'payroll.view') ? `/payroll/runs/${t.run_id}` : `/ledger/journals/${t.journal_id}`);
-  return <Page title={banks.length > 1 ? 'Bank accounts' : bank.name} actions={process && <Go href={`/banking/import?account=${bank.id}`}>Import a statement</Go>}
+  return <Page title={banks.length > 1 ? 'Bank accounts' : bank.name} actions={<>{process && fed && !fed.over && fed.link.status === 'on' && <Form act={fetchNow} className="plain-form" label="Fetch the latest lines"><input type="hidden" name="bank" value={bank.id} /><Send>Fetch the latest lines</Send></Form>}{process && <Go plain={!!fed} href={`/banking/import?account=${bank.id}`}>Import a statement</Go>}<Go plain href="/banking/feeds">Bank feeds</Go></>}
     lead={waiting ? `${waiting} line${waiting === 1 ? '' : 's'} on the statement ${waiting === 1 ? 'needs' : 'need'} explaining. NewBooks matched the rest.` : r.lastLine ? `Every line on the statement is matched, up to ${showDay(r.lastLine)}.` : 'Import a statement and NewBooks will match it to payments, receipts and regular costs.'}>
+    {fed && <Note tone={fed.over || fed.link.status !== 'on' || fed.feed.problem || fed.feed.differs_since ? 'hold' : undefined}>{fed.link.status !== 'on' ? `Lines for ${bank.name} came from ${fed.link.name}, which has to be connected again before any more come. `
+      : fed.over ? `Lines for ${bank.name} come from ${fed.link.name}, but its 90 days ended on ${showDate(fed.link.ends_on)} and nothing has come since. `
+        : `Lines for ${bank.name} come from ${fed.link.name} by themselves${fed.feed.fetched_at ? `, and the last came ${when(fed.feed.fetched_at)}` : ''}.${fed.feed.balance !== null ? ` The bank says ${money(fed.feed.balance)} is in the account${fed.feed.differs_since ? ', which isn\'t what the lines here come to, so some may be missing' : ''}.` : ''}${fed.feed.problem ? ` The last time it was asked: ${fed.feed.problem}` : ''} `}
+      {(fed.over || fed.link.status !== 'on') && <Link href="/banking/feeds">Bank feeds</Link>}</Note>}
     {banks.length > 1 && <Tabs label="Bank accounts" on={bank.id} items={banks.map((b) => ({ key: b.id, label: b.name, href: `${PATH}?account=${b.id}`, count: counts.find((x) => x.id === b.id)?.n ?? 0 }))} />}
     {open.length > 0 && <Sect title="Lines to explain"><ul className="bank-lines">{open.map((t) => {
       const s = t.suggestion, found = pick?.[4][t.id] ?? [], ways = pick?.[5][t.id] ?? [], name = s?.kind === 'customer' ? names.get(s.id) : found.find((x) => x.id === s?.id)?.number;

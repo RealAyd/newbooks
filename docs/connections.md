@@ -7,6 +7,7 @@ NewBooks can work with services outside it. None is connected until someone in t
 - [HMRC for payroll](#hmrc-for-payroll)
 - [HMRC for corporation tax](#hmrc-for-corporation-tax)
 - [Companies House](#companies-house)
+- [Bank feed](#bank-feed)
 - [What is kept](#what-is-kept)
 - [The practice copies](#the-practice-copies)
 
@@ -112,9 +113,43 @@ Three things to know before relying on this:
 - The name of the message is `Accounts`, as in Companies House's own example. Its specification lists the form's name, `AA`, where the others have the message's name. Only the test service can settle which it takes.
 - From April 2028, Companies House [will only take accounts from software](https://www.gov.uk/government/news/companies-house-update-to-accounts-filing-from-april-2028). Until then, accounts can also be filed on its website or on paper, and NewBooks can record that they went that way.
 
+## Bank feed
+
+Brings each bank account's lines in every morning, matches what it can, and leaves only the lines it can't explain for a person. It reads, and can't move money.
+
+A bank only lets a firm that the Financial Conduct Authority has authorised read an account. NewBooks reads through [TrueLayer](https://docs.truelayer.com/docs/data-api-basics), which is one. **TrueLayer hasn't tested or approved NewBooks. Until it gives you live access you can only use its sandbox, where the bank is a mock one.** These are the steps:
+
+1. [Create an account in TrueLayer's Console](https://docs.truelayer.com/docs/quickstart-create-a-console-account) and an application in it. It starts in the sandbox.
+2. Add `https://your-address/api/connect/back` to the application as a redirect URI.
+3. Set `TRUELAYER_CLIENT_ID` and `TRUELAYER_CLIENT_SECRET` to the application's own, and `TRUELAYER_SANDBOX=on`.
+4. In Console, [say what the data is used for](https://docs.truelayer.com/docs/data-api-in-console). People read that on TrueLayer's page when they connect a bank.
+5. Under **Bank accounts, Bank feeds**, connect a bank. In the sandbox, choose Mock Bank and sign in with one of its [made-up people](https://docs.truelayer.com/docs/mock-users).
+6. Ask TrueLayer for live access. With it, change the two keys to the live ones and leave `TRUELAYER_SANDBOX` empty.
+7. Ask TrueLayer to look at the page where somebody agrees again, which is **Bank feeds, Let it carry on**. It [has to see that page](https://docs.truelayer.com/docs/ux-for-reconfirmation-of-consent) before it lets an application use it for real. Until it has, each bank has to be connected from the start again every 90 days.
+
+Two more settings, which most servers can leave alone:
+
+| Setting | What it is for |
+| --- | --- |
+| `TRUELAYER_CLIENT_NAME` | The name TrueLayer knows you by. The page for agreeing again has to say it, and says NewBooks without it. |
+| `TRUELAYER_PROVIDERS` | Which banks people are offered. Without it, every UK bank that TrueLayer reaches through open banking, and the mock bank as well in the sandbox. |
+
+What to know before relying on it:
+
+- **A bank lets its accounts be read for 90 days at a time.** NewBooks puts agreeing again on somebody's list two weeks before the end. If nobody does, nothing is asked for after the last day, and the agreement can still be carried on later. The lines from the days between then come at once.
+- **When somebody agrees again, TrueLayer is given their name and email address**, because it has to know who agreed. The page says so before they press the button.
+- **A bank only lets an account be read a few times a day when nobody is at a screen.** NewBooks reads once each morning. When a person presses **Fetch the latest lines**, the bank is told their internet address, which is how it knows that somebody asked.
+- **Each day's lines come one way only.** A bank words a line differently in a file than in a feed, so the same line would be taken twice. Once a bank account has a feed, a statement file only fills in days before the feed began.
+- **A bank only gives lines from more than about 90 days back in the first few minutes after somebody signs in to it.** If a feed is asked to start earlier than that and those minutes have passed, NewBooks takes what the bank will give and asks somebody to import a statement file for the rest.
+- **Every morning NewBooks compares what the bank says is in the account with what the lines here come to.** If they still differ after three days, it asks somebody to look, because lines are missing or the balance the account began with is wrong.
+- Only accounts in pounds are read.
+- Pending lines aren't taken, because a bank can still change or drop them.
+- NewBooks uses version 1 of TrueLayer's Data API. TrueLayer recommends version 3 for new work, but when this was written version 3 had no way yet to carry an agreement on after 90 days.
+- If TrueLayer appoints you as its agent, it wants [a sentence saying so](https://docs.truelayer.com/docs/collect-user-consent) on your website.
+
 ## What is kept
 
-- The keys a service gives out, locked with `NEWBOOKS_KEY`. Disconnecting deletes them. For VAT, people sign in on HMRC's own page and NewBooks never sees their password. For payroll reports and company tax returns they type it into NewBooks, which passes it on and doesn't keep it. The same goes for the company's authentication code at Companies House.
+- The keys a service gives out, locked with `NEWBOOKS_KEY`. Disconnecting deletes them. For VAT, people sign in on HMRC's own page and NewBooks never sees their password. For payroll reports and company tax returns they type it into NewBooks, which passes it on and doesn't keep it. The same goes for the company's authentication code at Companies House. For a bank, people sign in on TrueLayer's page and at the bank itself, and NewBooks never sees what they sign in with.
 - One line for each call to a service: when, what for, who asked and whether it worked. Lines are deleted after 400 days.
 - Each VAT return, payroll report, company tax return and set of accounts exactly as it was sent, with the receipt or the answer. Nobody can change or delete these. The accounts are kept with the company's authentication code struck out.
 

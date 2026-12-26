@@ -31,7 +31,7 @@ describe('receivables and banking', () => {
       { date: '2026-10-13', description: 'FASTER PAYMENT 88213', amount: 96_000 },
       { date: '2026-10-13', description: 'HARBOUR HOTELS', amount: 100_000 },
     ]);
-    expect(r).toEqual({ added: 3, skipped: 0, matched: 1 });
+    expect(r).toEqual({ added: 3, skipped: 0, matched: 1, fed: 0, since: null });
     expect((await get(a)).status).toBe('paid');
     const s = await w.db.q('select description, suggestion from bank_transactions where journal_id is null order by description');
     expect(s.map((x) => x.suggestion.kind)).toEqual(['customer', 'customer']);

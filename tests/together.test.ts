@@ -73,7 +73,7 @@ describe('people working at the same moment', () => {
       const got = (await w.db.q<{ number: string }>(`select number from ${table} where org_id = $1 order by number`, [w.org.id])).map((r) => Number(r.number.split('-')[1]));
       expect(got, table).toEqual(got.map((_, i) => i + 1)); if (count) expect(got, table).toHaveLength(count);
     }
-    expect(await importStatement(w.as('assistant'), w.bank, sales.map((s) => ({ date: '2026-10-14', description: `BACS ${s.number}`, amount: 120_000 })))).toEqual({ added: 6, skipped: 0, matched: 6 });
+    expect(await importStatement(w.as('assistant'), w.bank, sales.map((s) => ({ date: '2026-10-14', description: `BACS ${s.number}`, amount: 120_000 })))).toEqual({ added: 6, skipped: 0, matched: 6, fed: 0, since: null });
     const k = await reconcile(w.as('assistant'), w.bank, '2026-10-14'); expect([k.notInLedger.length, k.notAtBank.length, k.difference]).toEqual([6, 0, 0]);
   });
 });

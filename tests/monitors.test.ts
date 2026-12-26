@@ -90,13 +90,13 @@ describe('ten monitors', () => {
   it('matches the bank line and reconciles', async () => {
     w.at('2026-11-17');
     const r = await importStatement(w.as('assistant'), w.bank, [{ date: '2026-11-17', description: 'BACS NORTHLIGHT PAY-00001', amount: -222_000 }]);
-    expect(r).toEqual({ added: 1, skipped: 0, matched: 1 });
+    expect(r).toEqual({ added: 1, skipped: 0, matched: 1, fed: 0, since: null });
     const rec = await reconcile(w.as('assistant'), w.bank, '2026-11-17');
     expect(rec).toMatchObject({ statement: -222_000, ledger: -222_000, difference: 0 });
     expect([...rec.notAtBank, ...rec.notInLedger]).toEqual([]);
   });
   it('importing the same statement again changes nothing', async () => {
-    expect(await importStatement(w.as('assistant'), w.bank, [{ date: '2026-11-17', description: 'BACS NORTHLIGHT PAY-00001', amount: -222_000 }])).toEqual({ added: 0, skipped: 1, matched: 0 });
+    expect(await importStatement(w.as('assistant'), w.bank, [{ date: '2026-11-17', description: 'BACS NORTHLIGHT PAY-00001', amount: -222_000 }])).toEqual({ added: 0, skipped: 1, matched: 0, fed: 0, since: null });
   });
   it('measured the work it removed', async () => {
     const kinds = (await w.db.q('select distinct kind from automation_log')).map((r) => r.kind).sort();

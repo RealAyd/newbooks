@@ -1,5 +1,5 @@
 import { Ctx, UserError, allowed, asSystem, inTx, need } from '../context';
-import { audit, automated, maybe, one } from '../core';
+import { audit, automated, finishTasks, maybe, one } from '../core';
 import { control, post, postingDate, reverse } from './ledger';
 import { Bill, Contract, chargeOf, contractFor, regular } from './contracts';
 import { recordReceipt, openSales, openPurchases, undoReceipt } from './receivables';
@@ -35,10 +35,13 @@ export function readStatement(csv: string): StatementLine[] {
 }
 
 /** Adds statement lines once each. Importing an overlapping file again is safe. */
-export async function importStatement(ctx: Ctx, bankId: string, lines: StatementLine[]): Promise<{ added: number; skipped: number; matched: number }> {
+export async function importStatement(ctx: Ctx, bankId: string, all: StatementLine[]): Promise<{ added: number; skipped: number; matched: number; /** Lines left out because the bank brings those days itself, and the first of those days. */ fed: number; since: Day | null }> {
   need(ctx, 'bank.process');
   return inTx(ctx, async (c) => {
     const b = await getBank(c, bankId);
+    // Each day's lines come one way only. A bank words a line differently in a file than in a feed, and the same line would be taken twice.
+    const feed = await maybe<{ id: string; from_day: Day }>(c, 'select f.id, f.from_day from bank_feeds f join connections k on k.org_id = f.org_id and k.id = f.connection_id where f.org_id = $1 and f.bank_account_id = $2 and k.status <> \'off\'', [c.org.id, bankId]);
+    const lines = feed ? all.filter((l) => l.date < feed.from_day) : all, fed = all.length - lines.length;
     const seen = new Map<string, number>();
     let added = 0;
     for (const l of lines) {
@@ -48,9 +51,11 @@ export async function importStatement(ctx: Ctx, bankId: string, lines: Statement
       const r = await c.db.q('insert into bank_transactions (org_id, bank_account_id, date, description, amount, fingerprint) values ($1,$2,$3,$4,$5,$6) on conflict (org_id, bank_account_id, fingerprint) do nothing returning id', [c.org.id, bankId, l.date, l.description, l.amount, `${key}|${n}`]);
       added += r.length;
     }
-    await audit(c, 'bank_account', bankId, 'imported', `${added} statement line${added === 1 ? '' : 's'} imported to ${b.name}${added < lines.length ? `, ${lines.length - added} already there` : ''}`);
+    await audit(c, 'bank_account', bankId, 'imported', `${added} statement line${added === 1 ? '' : 's'} imported to ${b.name}${added < lines.length ? `, ${lines.length - added} already there` : ''}${fed ? `, ${fed} left out because the bank brings those days itself` : ''}`);
     const matched = await autoMatch(c, bankId);
-    return { added, skipped: lines.length - added, matched };
+    // Days the feed couldn't reach have been filled in by hand.
+    if (feed && added) await finishTasks(asSystem(c), 'feed_gap', feed.id);
+    return { added, skipped: lines.length - added, matched, fed, since: feed?.from_day ?? null };
   });
 }
 

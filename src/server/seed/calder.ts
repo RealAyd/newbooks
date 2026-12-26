@@ -9,6 +9,9 @@ import { addQuote, askForQuotes, goWithout } from '../domain/quotes';
 import { approveRun, decideInvoice, proposeRun, recodeInvoice, releaseRun, saveSupplier, verifyBank } from '../domain/payables';
 import { createSale, setSaleDispute } from '../domain/receivables';
 import { codeLine, importStatement, receiveLine, StatementLine } from '../domain/banking';
+import { afterAgreeing, bankLink, connectBank, fetchFeeds, placeFeed } from '../domain/feeds';
+import { meanwhile } from '../connect/practice';
+import { type PracticeBank, happen } from '../connect/practice/bank-feed';
 import { receive, sendDraft } from '../domain/mail';
 import { sweep } from '../domain/automation';
 import { postAdvance, shareOut, suggestAdvance } from '../domain/advance';
@@ -386,13 +389,20 @@ export async function calder(db: Db, today: Day, people: People): Promise<void> 
   pay(day(4, 18), 'TRANSFER TO RESERVE', -40_000_00); saved.push({ date: day(4, 18), description: 'TRANSFER FROM CURRENT', amount: 40_000_00 });
   pay(day(1, 10), 'HMRC VAT DIRECT DEBIT', -24_310_42);
 
+  // Until the bank is connected, Priya loads a statement file. After that the same lines happen at the practice bank and NewBooks reads them itself.
+  let fed = false;
   const import_ = async () => {
-    const upTo = addDays(s.day, -1);
-    for (const [bank, from] of [[current, line], [reserve, saved]] as const) {
+    const upTo = addDays(s.day, -1), came: string[] = [];
+    for (const [bank, from, there] of [[current, line, '00001400027731'], [reserve, saved, '00001400027749']] as const) {
       const now = from.filter((l) => l.date <= upTo).sort((a, b) => a.date.localeCompare(b.date));
       for (const l of now) from.splice(from.indexOf(l), 1);
       if (!now.length) continue;
-      await importStatement(s.as('priya'), bank, now);
+      came.push(bank);
+      if (fed) await meanwhile<PracticeBank>(s.system, 'bank_feed', (b) => happen(b, there, now.map((l) => ({ date: l.date, text: l.description, amount: l.amount }))));
+      else await importStatement(s.as('priya'), bank, now);
+    }
+    if (fed && came.length) await fetchFeeds(s.system);
+    for (const bank of came) {
       for (const t of await s.q('select id, description from bank_transactions where org_id = $1 and bank_account_id = $2 and journal_id is null and suggestion is null order by date', [org.id, bank])) {
         const c = CODE.find(([re]) => re.test(t.description));
         const [still] = await s.q('select 1 from bank_transactions where id = $1 and journal_id is null', [t.id]);
@@ -402,6 +412,15 @@ export async function calder(db: Db, today: Day, people: People): Promise<void> 
       }
     }
   };
+  // Grace connected the bank about eleven weeks ago, so its 90 days are nearly up and she is about to be asked whether it may carry on.
+  s.on(plus(addDays(today, -79), 1), '09:30', async () => {
+    await import_();
+    const link = await agree(s.as('grace'), await connectBank(s.as('grace')));
+    await afterAgreeing(s.as('grace'), link.id);
+    // The bank also shares a savings account that the company doesn't keep in its books.
+    for (const f of (await bankLink(s.as('grace'), link.id)).feeds.filter((x) => !x.bank_account_id)) await placeFeed(s.as('grace'), f.id, 'none');
+    fed = true;
+  });
 
   // Payment runs twice a month. One person prepares, another approves ------------------------------------------
   const run = (when: Day) => {
