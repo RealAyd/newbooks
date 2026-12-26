@@ -30,7 +30,7 @@ export function MyWork({ c, tasks, plain }: { c: Ctx; tasks: Task[]; plain?: boo
 export async function DoneForYou({ c }: { c: Ctx }) {
   const rows = await c.db.q<{ kind: string; n: number; s: number }>('select kind, count(*) as n, sum(seconds_saved) as s from automation_log where org_id = $1 and on_date > $2 group by kind order by s desc, kind', [c.org.id, addDays(c.today, -7)]), all = sum(rows, (r) => r.s), hours = all / 3600;
   return <Sect title="Done for you" lead={rows.length ? `${hours >= 1 ? `${hours.toFixed(1)} hours` : `${Math.round(all / 60)} minutes`} of work in the last seven days.` : undefined}>
-    {rows.length ? <ul className="auto-list">{rows.slice(0, 7).map((r) => <li key={r.kind}><span>{EFFORT[r.kind]?.label ?? r.kind}{r.n > 1 && <b>{` × ${r.n}`}</b>}</span><small>{r.s >= 3600 ? `${(r.s / 3600).toFixed(1)} h` : `${Math.round(r.s / 60)} min`}</small></li>)}</ul> : <p className="empty">Nothing in the last seven days.</p>}
+    {rows.length ? <ul className="auto-list">{rows.slice(0, 7).map((r) => <li key={r.kind}><span>{EFFORT[r.kind]?.label ?? r.kind}{r.n > 1 && <b>{` ×\u00a0${r.n}`}</b>}</span><small>{r.s >= 3600 ? `${(r.s / 3600).toFixed(1)} h` : `${Math.round(r.s / 60)} min`}</small></li>)}</ul> : <p className="empty">Nothing in the last seven days.</p>}
     <div className="buttons" style={{ marginTop: 14 }}><Link href="/reports/work-removed">How this is counted</Link>{allowed(c, 'messages.manage') && <Form act={runNow} className="plain-form"><Send kind="link">Check for new work now</Send></Form>}</div>
   </Sect>;
 }

@@ -48,7 +48,7 @@ npm install
 npm run dev
 ```
 
-Open <http://localhost:3000>. The first start takes about half a minute, because it creates three invented organisations with their books. Then choose whose day to see:
+Open <http://localhost:3000>. The first start takes about half a minute, because it creates four invented organisations with their books. Then choose whose day to see:
 
 | Person | What to look at |
 | --- | --- |
@@ -56,6 +56,7 @@ Open <http://localhost:3000>. The first start takes about half a minute, because
 | Aisha Rahman, staff | The two missing monitors. Confirm them, and the invoice releases itself. |
 | Leah Marsh, staff | A large request that needs one more quote before it goes for approval |
 | Marcus Lee, budget holder | What is left to spend, and who has asked for what |
+| Priya Nair, finance assistant | The four things that need somebody, out of a week's bills, bank lines and messages |
 | Tom Ashworth, management accountant | December's pay, worked out and waiting for one person's hours |
 | Helen Calder, chief executive | How the month went, and why |
 | Sam Whitlock, auditor | Any transaction, with its evidence |
@@ -146,6 +147,10 @@ If nobody can sign in, `npm run password -- someone@example.com` prints a new pa
 
 To show the demonstration from a database of your own, run `npm run db:migrate` and `npm run db:seed` on an empty one, and set `NEWBOOKS_DEMO=on`. Anyone who can open the page can then sign in as its people, so don't keep real records there.
 
+### Other services
+
+HMRC, Companies House, bank feeds, payments at the bank, Xero and Stripe each want to know who runs NewBooks before they let it in. [Connecting NewBooks to other services](docs/connections.md) has the steps for each. NewBooks works without any of them, and says what somebody has to do by hand instead. Before connecting one, set `NEWBOOKS_KEY`, which locks the keys that services give out.
+
 ### Sending email
 
 Set `SMTP_URL` and `MAIL_FROM`. Until both are set, nothing is sent. NewBooks says so on each order, invoice and remittance, so you can download it, send it yourself and mark it as sent. Late customers go on somebody's list to chase. Connecting email later doesn't send what was written before. The demonstration and trial copies never send email.
@@ -197,6 +202,7 @@ It is a [Next.js](https://nextjs.org) application in TypeScript. On your own com
 | `src/server/domain` | The rules: buying, paying, getting paid, bank, budgets, tax, month end and the rest |
 | `src/server/payroll` | Pay, tax and National Insurance worked out from HMRC's figures, with nothing to do with the database |
 | `src/server/filing` | Yearly accounts, the company tax return and its computation, worked out and written the same way |
+| `src/server/paying` | The files that banks take in, each to its own layout |
 | `src/server/connect` | Other services: their keys, every call to them, and a practice copy of each |
 | `src/server/db/migrations` | The tables, and what the database itself refuses |
 | `src/server/reports` | Reports, the monthly pack, and explanations of differences |
