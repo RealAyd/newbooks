@@ -29,6 +29,12 @@ export const SERVICES = {
     how: 'typed', may: 'payroll.run', module: 'payroll', id: 'HMRC_VENDOR_ID', testing: 'HMRC_ONLINE_TEST',
     live: { api: 'https://transaction-engine.tax.service.gov.uk/submission' }, test: { api: 'https://test-transaction-engine.tax.service.gov.uk/submission' },
   },
+  // The same engine as payroll, listed and permitted apart because different people do it.
+  hmrc_ct: {
+    name: 'HMRC for corporation tax', what: 'Sends a company tax return with its accounts and computation once somebody at the company has declared it, and follows the answer. You type your HMRC sign-in each time you send, and NewBooks never keeps it.',
+    how: 'typed', may: 'tax.file', module: 'tax', id: 'HMRC_VENDOR_ID', testing: 'HMRC_ONLINE_TEST',
+    live: { api: 'https://transaction-engine.tax.service.gov.uk/submission' }, test: { api: 'https://test-transaction-engine.tax.service.gov.uk/submission' },
+  },
 } as const satisfies Record<string, Service>;
 export type ServiceKey = keyof typeof SERVICES;
 export const service = (k: ServiceKey): Service => SERVICES[k];

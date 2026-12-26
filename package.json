@@ -11,7 +11,7 @@
     "build": "next build",
     "start": "next start",
     "test": "vitest run",
-    "check:hmrc": "tsx tests/hmrc/write.mts .data/hmrc && KEEP_MESSAGES=.data/hmrc vitest run tests/paye-filing.test.ts && ${PYTHON:-python3} tests/hmrc/check.py .data/hmrc 2026-12-25",
+    "check:hmrc": "tsx tests/hmrc/write.mts .data/hmrc && KEEP_MESSAGES=.data/hmrc vitest run tests/paye-filing.test.ts tests/ct-filing.test.ts && ${PYTHON:-python3} tests/hmrc/check.py .data/hmrc 2026-12-25",
     "typecheck": "tsc --noEmit",
     "db:migrate": "tsx scripts/migrate.ts",
     "db:seed": "tsx scripts/seed.ts",

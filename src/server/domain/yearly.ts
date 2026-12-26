@@ -453,4 +453,10 @@ export async function remindYearly(c: Ctx): Promise<void> {
   if (next) await raiseTask(sys, { kind: 'start_yearly', title: `Start the yearly accounts to ${showDate(next.to)}`, detail: `Companies House needs them by ${showDate(next.due.accounts)}. The corporation tax is due by ${showDate(next.due.tax[0])}, and the tax return by ${showDate(next.due.returns)}.`, entity: 'company', entityId: c.org.id, role: 'management_accountant', due: addMonths(next.to, 3) });
   else await finishTasks(sys, 'start_yearly', c.org.id);
   for (const y of over) if (y.accounts?.status === 'draft') await raiseTask(sys, { kind: 'finish_yearly', title: `Finish the yearly accounts to ${showDate(y.to)}`, detail: `The directors have to approve them, and Companies House needs them by ${showDate(y.due.accounts)}.`, entity: 'yearly_accounts', entityId: y.accounts.id, role: 'finance_manager', due: y.due.accounts });
+  // Once the accounts are approved, each return that goes with them has to reach HMRC.
+  const gone = new Set((await c.db.q<{ id: string }>("select entity_id as id from filings where org_id = $1 and kind = 'ct' and status <> 'refused'", [c.org.id])).map((f) => f.id));
+  for (const y of over) for (const r of y.accounts?.status === 'approved' ? y.returns : []) {
+    if (gone.has(r.id)) await finishTasks(sys, 'send_return', r.id);
+    else await raiseTask(sys, { kind: 'send_return', title: `Send the tax return to ${showDate(r.to)} to HMRC`, detail: `${r.status === 'final' ? 'It has been declared.' : 'Somebody at the company has to declare it first.'} HMRC needs it by ${showDate(y.due.returns)}.`, entity: 'tax_return', entityId: r.id, role: 'finance_manager', due: y.due.returns });
+  }
 }

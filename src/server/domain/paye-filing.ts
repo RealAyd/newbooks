@@ -135,7 +135,7 @@ export async function sendReports(ctx: Ctx, o: { user: string; password: string;
   CLOSED(ctx);
   const signIn = signInFor(ctx, o), e = await theEmployer(ctx), tried = new Set<string>(), ids: string[] = [];
   // Nothing goes twice: whatever was left hanging is settled first.
-  await findLost(ctx, signIn);
+  await findLost(ctx, signIn, 'paye');
   let stopped: string | null = null;
   while (!stopped) {
     const id = await inTx(ctx, (c) => next(c, tried, o.late ?? {}));
@@ -150,7 +150,7 @@ export async function sendReports(ctx: Ctx, o: { user: string; password: string;
 export async function findOut(ctx: Ctx, o: { user: string; password: string }): Promise<Online[]> {
   CLOSED(ctx);
   const lost = (await unsettled(ctx)).filter(isLost).map((f) => f.id);
-  await findLost(ctx, signInFor(ctx, o)); await chase(ctx, null, WAIT);
+  await findLost(ctx, signInFor(ctx, o), 'paye'); await chase(ctx, null, WAIT);
   return lost.length ? payeFilings(ctx, lost) : [];
 }
 

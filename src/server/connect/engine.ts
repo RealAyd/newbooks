@@ -9,7 +9,8 @@ import { ENVELOPE, type Node, Xml, at, el, every, inner, opt, readXml, words, wo
  * HMRC's Transaction Engine, which takes payroll reports and company tax returns. A message is taken first and answered later, so it is
  * followed up until the answer comes, and then cleared away there. From HMRC's Document Submission Protocol 2.0, read on 25 December 2026.
  */
-const KEY = 'hmrc_online';
+/** Which service a kind of document belongs to. Payroll and corporation tax share the engine, and are listed and permitted apart. */
+const keyOf = (cls: string): 'hmrc_online' | 'hmrc_ct' => (cls.startsWith('HMRC-CT-') ? 'hmrc_ct' : 'hmrc_online');
 /** What somebody signs in to HMRC with. It is asked for each time, used once, and never kept or logged. */
 export interface SignIn { user: string; password: string }
 export interface Message { /** HMRC's name for this kind of document. */ cls: string; keys: [type: string, value: string][]; /** What goes in the body, already marked. */ xml: string }
@@ -25,11 +26,11 @@ export const newTransaction = (): string => randomBytes(16).toString('hex').toUp
 
 interface Envelope { cls: string; qualifier: 'request' | 'poll'; fn: 'submit' | 'delete' | 'list'; transaction?: string; correlation?: string | null; signIn?: SignIn; keys?: [string, string][]; body?: Xml | Xml[] }
 export function envelope(m: Envelope): string {
-  const sends = m.fn === 'submit' && m.qualifier === 'request', vendor = sends ? process.env[service(KEY).id!] || '0000' : null;
+  const key = keyOf(m.cls), sends = m.fn === 'submit' && m.qualifier === 'request', vendor = sends ? process.env[service(key).id!] || '0000' : null;
   return `<?xml version="1.0" encoding="UTF-8"?>\n${el('GovTalkMessage', { xmlns: ENVELOPE },
     el('EnvelopeVersion', '2.0'),
     el('Header',
-      el('MessageDetails', el('Class', m.cls), el('Qualifier', m.qualifier), el('Function', m.fn), opt('TransactionID', m.transaction), el('CorrelationID', m.correlation ?? ''), el('Transformation', 'XML'), m.qualifier === 'request' && el('GatewayTest', isTest(KEY) ? '1' : '0')),
+      el('MessageDetails', el('Class', m.cls), el('Qualifier', m.qualifier), el('Function', m.fn), opt('TransactionID', m.transaction), el('CorrelationID', m.correlation ?? ''), el('Transformation', 'XML'), m.qualifier === 'request' && el('GatewayTest', isTest(key) ? '1' : '0')),
       m.signIn && el('SenderDetails', el('IDAuthentication', el('SenderID', m.signIn.user), el('Authentication', el('Method', 'clear'), el('Role', 'principal'), el('Value', m.signIn.password))))),
     el('GovTalkDetails', el('Keys', (m.keys ?? []).map(([type, v]) => el('Key', { Type: type }, v))), vendor && el('ChannelRouting', el('Channel', el('URI', vendor), el('Product', PRODUCT), el('Version', VERSION)))),
     m.body && el('Body', m.body)).text}`;
@@ -40,13 +41,13 @@ const faultsIn = (n: Node | null): Fault[] => inner(n, 'Error').map((e) => ({ by
 const wrong = (a: Answer): string | null => { try { const r = readXml(a.text), e = faultsIn(at(r, 'GovTalkDetails/GovTalkErrors'))[0]; return wordsAt(r, 'Header/MessageDetails/Qualifier') === 'error' ? `${e?.text || 'Refused'}${e?.number ? ` (${e.number})` : ''}`.slice(0, 300) : null; } catch { return 'The answer couldn\'t be read'; } };
 
 /** Only HMRC's own server is ever asked for the answer, whatever address comes back. */
-function theirs(url: string | null, practice: boolean): string | null {
-  const home = new URL(placeOf(KEY, practice).api);
+function theirs(url: string | null, practice: boolean, cls: string): string | null {
+  const home = new URL(placeOf(keyOf(cls), practice).api);
   try { const u = new URL(url ?? ''); return u.host === home.host && u.protocol === home.protocol ? u.href : null; } catch { return null; }
 }
 function hear(text: string, f: Follow, practice: boolean): Heard {
   const m = readXml(text), d = at(m, 'Header/MessageDetails'), qualifier = wordsAt(d, 'Qualifier'), correlation = wordsAt(d, 'CorrelationID') ?? f.correlation, point = at(d, 'ResponseEndPoint');
-  const follow: Follow = { ...f, correlation, url: theirs(point && words(point).trim(), practice) ?? f.url, after: new Date(Date.now() + Math.min(Math.max(Number(point?.attrs.PollInterval) || 0, 0), 3600) * 1000).toISOString() };
+  const follow: Follow = { ...f, correlation, url: theirs(point && words(point).trim(), practice, f.cls) ?? f.url, after: new Date(Date.now() + Math.min(Math.max(Number(point?.attrs.PollInterval) || 0, 0), 3600) * 1000).toISOString() };
   if (qualifier === 'acknowledgement') { if (!correlation) throw new Error('HMRC took a message without saying how to follow it.'); return { state: 'waiting', follow }; }
   if (qualifier === 'response') {
     const r = at(m, 'Body/SuccessResponse');
@@ -61,12 +62,12 @@ function hear(text: string, f: Follow, practice: boolean): Heard {
 /** Sends one message. It is sent once: if no answer comes back it may still have arrived, so HMRC has to be asked before it goes again. */
 export async function submit(ctx: Ctx, m: Message, o: { signIn: SignIn; transaction: string; practice: boolean; what: string }): Promise<Heard> {
   const f: Follow = { cls: m.cls, transaction: o.transaction, correlation: null, url: null, after: null };
-  const a = await reach(ctx, KEY, { what: o.what, url: placeOf(KEY, o.practice).api, method: 'POST', type: 'application/xml; charset=utf-8', headers: { accept: 'application/xml, text/xml' }, seconds: 90, practice: o.practice, wrong, text: envelope({ cls: m.cls, qualifier: 'request', fn: 'submit', transaction: o.transaction, signIn: o.signIn, keys: m.keys, body: new Xml(m.xml) }) });
+  const a = await reach(ctx, keyOf(m.cls), { what: o.what, url: placeOf(keyOf(m.cls), o.practice).api, method: 'POST', type: 'application/xml; charset=utf-8', headers: { accept: 'application/xml, text/xml' }, seconds: 90, practice: o.practice, wrong, text: envelope({ cls: m.cls, qualifier: 'request', fn: 'submit', transaction: o.transaction, signIn: o.signIn, keys: m.keys, body: new Xml(m.xml) }) });
   if (!a.ok) throw new Outside(a.status >= 500 ? 'HMRC\'s service isn\'t working just now, and it isn\'t known whether this arrived. NewBooks will ask before anything is sent again.' : `HMRC answered with error ${a.status}. Nothing was taken.`, a.status, null, a.status >= 500);
   try { return hear(a.text, f, o.practice); } catch { throw new Outside('HMRC\'s answer couldn\'t be read, so it isn\'t known whether this arrived. NewBooks will ask before anything is sent again.', a.status, null, true); }
 }
 const ask = async (ctx: Ctx, f: Follow, practice: boolean, what: string, m: Envelope): Promise<string> => {
-  const a = await reach(ctx, KEY, { what, url: theirs(f.url, practice) ?? placeOf(KEY, practice).api, method: 'POST', again: true, type: 'application/xml; charset=utf-8', headers: { accept: 'application/xml, text/xml' }, practice, wrong, text: envelope(m) });
+  const a = await reach(ctx, keyOf(f.cls), { what, url: theirs(f.url, practice, f.cls) ?? placeOf(keyOf(f.cls), practice).api, method: 'POST', again: true, type: 'application/xml; charset=utf-8', headers: { accept: 'application/xml, text/xml' }, practice, wrong, text: envelope(m) });
   if (!a.ok) throw new Outside('HMRC\'s service isn\'t working just now. NewBooks will ask again later.', a.status);
   return a.text;
 };

@@ -1,9 +1,9 @@
 import { type World, world } from './world';
-import { addAsset } from '@/server/domain/assets';
-import { saveCompany, saveOfficer } from '@/server/domain/company';
-import { decideJournal, submitJournal } from '@/server/domain/ledger';
-import { type Answers, blank, type Made, made } from '@/server/domain/yearly';
-import { blankTax, type TaxQuestions } from '@/server/domain/ct-return';
+import { addAsset, runDepreciation } from '@/server/domain/assets';
+import { officers, saveCompany, saveOfficer } from '@/server/domain/company';
+import { decideJournal, periodFor, submitJournal } from '@/server/domain/ledger';
+import { type Answers, approveAccounts, beginAccounts, blank, type Made, made, postTax, saveQuestions } from '@/server/domain/yearly';
+import { blankTax, finalReturn, saveTaxQuestions, type TaxQuestions } from '@/server/domain/ct-return';
 import type { Day } from '@/lib/dates';
 
 const EVERYBODY = ['assistant', 'accountant', 'manager', 'director', 'ceo', 'holder', 'staff', 'auditor', 'practice', 'system'];
@@ -42,3 +42,17 @@ export const taxAnswers = (x: Partial<TaxQuestions> = {}): TaxQuestions => { con
 export const states = (list: { key: string; state: string }[]): Record<string, string> => Object.fromEntries(list.map((c) => [c.key, c.state]));
 export const todo = (list: { key: string; state: string }[]): string[] => list.filter((c) => c.state === 'todo').map((c) => c.key);
 export const amounts = (m: Made) => m.figures.amounts;
+
+export const BANK = { bank: 'Tarnwick & District Bank', sort: '40-11-22', account: '0012 3456', name: 'Marlow Joinery Ltd' }, INES = { name: 'Ines Marlow', as: 'Director' };
+/** A first year that is over: its accounts approved on 18 April 2026 and, unless the test says otherwise, its tax return declared. Profit £29,400, tax £3,724. */
+export async function firstYear(w: World, o: { declare?: boolean } = {}): Promise<{ accounts: string; ret: string }> {
+  const acc = w.as('accountant'), mgr = w.as('manager');
+  await book(w, '2025-04-01', 'Shares issued', { 3000: -100 }); await buy(w, '2025-05-10', 'Panel saw', '0040', 12_000, 60);
+  await book(w, '2025-09-30', 'The year', { 4000: -96_400, 5000: 31_200, 6000: 24_000, 7000: 9_600 });
+  await runDepreciation(acc, (await periodFor(mgr, '2026-03-31')).id); await closeTo(w, '2026-03-31');
+  const accounts = await beginAccounts(acc, '2026-03-31'); await saveQuestions(acc, accounts, await answers(w, accounts, { told: { people: 2 } }));
+  const ret = (await made(acc, accounts)).returns[0].id; await saveTaxQuestions(acc, ret, taxAnswers({ bank: BANK }));
+  await postTax(mgr, accounts); await approveAccounts(mgr, accounts, { on: '2026-04-18', by: (await officers(acc))[0].id });
+  if (o.declare !== false) await finalReturn(mgr, ret, INES);
+  return { accounts, ret };
+}

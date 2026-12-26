@@ -81,7 +81,7 @@ const NEEDS: Record<string, Permission> = {
   approve_requisition: 'req.approve', approve_invoice: 'ap.override', price_query: 'ap.override', approve_run: 'pay.approve', verify_bank: 'suppliers.bank',
   approve_journal: 'journal.approve', approve_budget: 'budget.approve', approve_transfer: 'budget.approve', approve_bursary: 'education.approve',
   check_pay: 'payroll.run', approve_pay: 'payroll.approve', pay_people: 'payroll.run', pay_owed: 'payroll.run', pay_rates: 'payroll.run', pension_duty: 'payroll.run', give_p45: 'payroll.run', give_p60: 'payroll.run', order_left: 'payroll.run', give_ssp1: 'payroll.run', tell_hmrc: 'payroll.run', tell_hmrc_month: 'payroll.run',
-  finish_vat: 'tax.edit', file_vat: 'tax.file', start_yearly: 'tax.edit', finish_yearly: 'tax.file',
+  finish_vat: 'tax.edit', file_vat: 'tax.file', start_yearly: 'tax.edit', finish_yearly: 'tax.file', send_return: 'tax.file',
 };
 type Out = (string | null | undefined)[];
 const rolesHeld = async (ctx: Ctx, not: Out = []): Promise<Set<Role>> => new Set((await ctx.db.q<{ role: Role }>('select distinct role from memberships where org_id = $1 and active and not user_id = any($2::uuid[])', [ctx.org.id, not.filter(Boolean)])).map((m) => m.role));

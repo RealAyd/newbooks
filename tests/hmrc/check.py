@@ -31,12 +31,25 @@ def schema(name):
     return etree.XMLSchema(etree.parse(str(HERE / name), parser))
 
 
-def rules(name, day):
-    # HMRC's rules ask the computer for today's date. A fixed day gives the same answer every time.
-    text = (HERE / name).read_text('utf-8').replace('date:date()', f"'{day}'").replace('date:year()', day[:4])
-    if left := set(re.findall(r'\bdate:[a-z-]+\(\s*\)', text)):
-        raise SystemExit(f'{name} asks for the time in a way that this check does not know: {left}')
-    return isoschematron.Schematron(etree.fromstring(text.encode('utf-8')), store_report=True)
+SCH = 'http://purl.oclc.org/dsdl/schematron'
+
+
+class Rules:
+    """HMRC's business rules for one kind of message. They are made ready once, and can then be asked as if it were any day."""
+    def __init__(self, name):
+        text = (HERE / name).read_text('utf-8')
+        if left := set(re.findall(r'\bdate:[a-z-]+\(\s*\)', text)) - {'date:date()', 'date:year()'}:
+            raise SystemExit(f'{name} asks for the time in a way that this check does not know: {left}')
+        # HMRC's rules ask the computer for today's date. Here the day is handed to them instead, so the answer is the same every time.
+        root = etree.fromstring(text.replace('date:date()', '$today').replace('date:year()', 'substring($today, 1, 4)').encode('utf-8'))
+        root.find(f'{{{SCH}}}pattern').addprevious(etree.Element(f'{{{SCH}}}let', name='today', value="'1970-01-01'"))
+        made = isoschematron.Schematron(root, store_xslt=True).validator_xslt
+        if not made.xpath("/*/*[local-name() = 'param' and @name = 'today']"):
+            raise SystemExit(f'{name} could not be given the day to check as.')
+        self.ask = etree.XSLT(made)
+
+    def broken(self, doc, day):
+        return [broken(x) for x in self.ask(doc, today=etree.XSLT.strparam(day)).iter('{http://purl.oclc.org/dsdl/svrl}failed-assert')]
 
 
 def mark(body):
@@ -74,13 +87,11 @@ def main():
             else:
                 when = m.group() if (m := re.search(r'\d{4}-\d\d-\d\d', f.name)) else day
                 _, layout, kind = [v for v in known[space] if v[0] <= when][-1]
-                if (kind, when) not in held:
-                    held[kind, when] = rules(f'{kind}.sch', when)
-                business = held[kind, when]
+                if kind not in held:
+                    held[kind] = Rules(f'{kind}.sch')
                 if not layout.validate(etree.ElementTree(etree.fromstring(etree.tostring(report), SAFE))):
                     faults += [f'layout: {e.message}' for e in layout.error_log]
-                if not business.validate(doc):
-                    faults += [f'rule: {broken(x)}' for x in business.validation_report.iter('{http://purl.oclc.org/dsdl/svrl}failed-assert')]
+                faults += [f'rule: {x}' for x in held[kind].broken(doc, when)]
                 if (sent := report.findtext('.//{*}IRmark')) != (ought := mark(body)):
                     faults.append(f'the IRmark is {sent}, and ought to be {ought}')
         # A message whose name starts with "bad" is there to show that the rules are really being checked.

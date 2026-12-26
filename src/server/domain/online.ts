@@ -7,6 +7,7 @@ import { practises, service } from '../connect/services';
 import { base32 } from '../connect/xml';
 import type { Org } from '../context';
 import { systemCtx } from '../org';
+import { ctAnswered } from './ct-filing';
 import { payeAnswered, whoAt } from './paye-filing';
 import { moment } from '@/lib/dates';
 
@@ -69,7 +70,7 @@ async function keep(ctx: Ctx, id: string, h: Heard | { state: 'lost'; problem: s
   });
 }
 /** What else has to happen once an outcome changes, for each kind. */
-const settled = (c: Ctx, f: Online): Promise<void> => (f.kind === 'ct' ? Promise.resolve() : payeAnswered(c, f));
+const settled = (c: Ctx, f: Online): Promise<void> => (f.kind === 'ct' ? ctAnswered(c, f) : payeAnswered(c, f));
 
 /** Sends something that has been recorded. It is sent once: a lost answer leaves it unknown until HMRC has been asked. */
 export async function sendOnline(ctx: Ctx, id: string, keys: [string, string][], signIn: SignIn): Promise<Online> {
@@ -118,9 +119,12 @@ export async function chaseAll(d: Db): Promise<void> {
   }
 }
 
-/** Finds out what became of anything whose answer was lost, from the list HMRC keeps. It gives that list only to somebody who signs in. */
-export async function findLost(ctx: Ctx, signIn: SignIn): Promise<void> {
-  const lost = (await ctx.db.q<Online>(`select * from filings where org_id = $1 and kind in ${KINDS} and status in ('sending','unknown') and follow->>'correlation' is null order by sent_at, id`, [ctx.org.id])).filter(isLost);
+/**
+ * Finds out what became of anything whose answer was lost, from the list HMRC keeps. It gives that list only to somebody who signs in,
+ * so only the kind of thing that person is sending is asked about.
+ */
+export async function findLost(ctx: Ctx, signIn: SignIn, only: 'ct' | 'paye'): Promise<void> {
+  const lost = (await ctx.db.q<Online>(`select * from filings where org_id = $1 and kind in ${KINDS} and (kind = 'ct') = $2 and status in ('sending','unknown') and follow->>'correlation' is null order by sent_at, id`, [ctx.org.id, only === 'ct'])).filter(isLost);
   for (const [cls, list] of Map.groupBy(lost, (f) => f.follow.cls)) {
     const there = await held(ctx, cls, signIn, list[0].practice);
     if (!Array.isArray(there)) throw new UserError(there.signIn ? BAD_SIGN_IN : `HMRC couldn't say what it has. ${there.faults[0]?.text ?? 'Try again later.'}`);
