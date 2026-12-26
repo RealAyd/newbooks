@@ -12,8 +12,26 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # On the embedded database, which makes a new one in memory for every file, so they are shared out.
   rules:
-    name: Types and rules
+    name: Rules, part ${{ matrix.part }} of 3
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test -- --shard=${{ matrix.part }}/3
+
+  filing:
+    name: Types and filing layouts
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -24,7 +42,6 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
-      - run: npm test
       # HMRC's own layouts and business rules, over payroll reports that NewBooks makes.
       - run: python3 -m venv .data/python && .data/python/bin/pip install --quiet lxml==6.1.3
       - run: PYTHON=.data/python/bin/python npm run check:hmrc
