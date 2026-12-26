@@ -1,15 +1,16 @@
 import { Ctx, type Role, UserError, asSystem, can, inTx, need, allowed } from '../context';
 import { audit, automated, finishTasks, maybe, nextNumber, one, raiseTask, roleFor, second, sendMessage, signOff, turnedDown, unsend } from '../core';
-import { control, post, postingDate } from './ledger';
+import { type Line, chosen, control, post, postingDate } from './ledger';
 import { position } from './budgets';
 import { carry, quotesFor, quotesNeeded, sendOn } from './quotes';
-import { rematch } from './payables';
-import { received, stockAccount } from './stock';
+import { alreadyCredited, billedOver, rematch } from './payables';
+import { heldOf, received, repriced, stockAccount, takeOff, takingOff, type TakenOff } from './stock';
 import { addDays, Day, isDay, showDate } from '@/lib/dates';
 import { lineTotal, money, qtyText, sum } from '@/lib/money';
-import { TAX, costOf, costVatRate, isTaxCode, sellOnly } from './tax-codes';
+import { TAX, type Position, accruedOn, costOf, costVatRate, isTaxCode, sellOnly, toBill } from './tax-codes';
 import { rateOn } from './currencies';
 import { HOME, cash, foreign, inOwn, toPounds } from '@/lib/currency';
+import { full, listed } from '@/lib/words';
 
 export interface ReqLine { description: string; qty: number; unitPrice: number; taxCode: string; accountId: string; fundId?: string | null; /** An item of stock, when the line is for one. It then goes to the stock account whatever account is given. */ itemId?: string | null }
 /** Prices are in the request's own currency. What it takes from the budget is worked out in pounds, at the rate for the day it is asked. */
@@ -51,6 +52,7 @@ export async function createRequisition(ctx: Ctx, r: NewRequisition): Promise<{ 
     for (const l of r.lines) {
       if (l.itemId) { await one(c, 'select 1 from stock_items where org_id = $1 and id = $2 and active', [c.org.id, l.itemId], `${l.description} isn't an item that is kept in stock.`); l.accountId = kept!.id; }
       else if (kept && l.accountId === kept.id) throw new UserError(`${kept.code} ${kept.name} is only for items that are kept in stock. Choose the item for ${l.description}, or another account.`);
+      else await chosen(c, l.accountId, `Choose an account for ${l.description}.`);
     }
     const cur = r.currency || HOME, fx = await rateOn(c, cur, c.today), lines = r.lines.map((l) => ({ ...l, unitPrice: fx ? toPounds(l.unitPrice, fx) : l.unitPrice, own: fx ? l.unitPrice : null }));
     const checks = await checkBudget(c, r.departmentId, lines);
@@ -258,36 +260,147 @@ export async function recordReceipt(ctx: Ctx, poId: string, lines: { poLineId: s
     }
     await audit(c, 'grn', grn.id, 'recorded', `${number}: ${said.join(', ')} received on ${po.number}`, { poId });
     const sys = asSystem(c);
+    // The entry and the stock list both have it from this day, so they agree at the end of every month.
     let entry: string | null = null;
+    const on = await postingDate(c, date);
     if (total) {
       const grni = await control(c, 'grni');
-      const j = await post(sys, { date: await postingDate(c, date), description: `Goods received ${number}, ${po.supplier}, ${po.number}`, source: 'grn', sourceId: grn.id, lines: [...debits, { accountId: grni.id, credit: total, supplierId: po.supplier_id }] });
+      const j = await post(sys, { date: on, description: `Goods received ${number}, ${po.supplier}, ${po.number}`, source: 'grn', sourceId: grn.id, lines: [...debits, { accountId: grni.id, credit: total, supplierId: po.supplier_id }] });
       entry = j.id;
       await audit(sys, 'grn', grn.id, 'accrued', `${money(total)} accrued by ${j.number}. The same amount has left commitments.`);
       await automated(sys, 'accrual', 'grn', grn.id);
     }
     // What arrived for an item of stock is in stock from this moment, at what the order says it costs.
-    for (const x of stocked) await received(sys, { ...x, date, grnId: grn.id, journalId: entry });
+    for (const x of stocked) await received(sys, { ...x, date: on, grnId: grn.id, journalId: entry });
     const [{ left }] = await c.db.q<{ left: number }>('select coalesce(sum(qty - received),0) as left from po_line_position where org_id = $1 and po_id = $2', [c.org.id, poId]);
     await c.db.q('update purchase_orders set status = $2 where id = $1', [poId, left > 0 ? 'part_received' : 'received']);
     const released = await rematch(sys, poId);
+    await billedOver(sys, poId);
     await askReceiver(sys, poId);
     return { id: grn.id, number, released };
   });
 }
 
-/** Closes an order that will never be completed, releasing whatever budget it still holds. */
-export async function closeOrder(ctx: Ctx, poId: string, reason: string): Promise<void> {
+interface OrderLine extends Position { po_line_id: string; description: string; qty: number; account_id: string; fund_id: string | null; item_id: string | null }
+const linesOn = (ctx: Ctx, poId: string): Promise<OrderLine[]> => ctx.db.q<OrderLine>('select p.*, l.item_id from po_line_position p join po_lines l on l.id = p.po_line_id where p.org_id = $1 and p.po_id = $2 order by p.line_no', [ctx.org.id, poId]);
+/** What was paid, or will be, for the ones that came. Any that nobody will bill cost nothing. */
+const cameAt = (p: Position): number => costOf(p.received, p.unit_price, p.cost_vat_rate) - costOf(Math.max(0, p.not_billed), p.unit_price, p.cost_vat_rate);
+
+/**
+ * Takes something off a delivery that was recorded: it was counted wrong, or it went back. What was first recorded stays as it was, and
+ * a note of its own says what came off. A wrong count is put right on the day the goods came, and goods that went back on the day they
+ * went. Whatever the accounts kept for its bill goes, the receiver is asked about the rest again, and a bill that charged for it already
+ * waits until the supplier has credited it.
+ */
+export async function correctReceipt(ctx: Ctx, grnId: string, lines: { poLineId: string; qty: number }[], o: { why: string; /** The day it went back. Nothing when it was counted wrong. */ sentBack?: Day | null }): Promise<{ id: string; number: string; /** Bills that can't be paid until this is settled with the supplier. */ stopped: string[]; /** What came off, in words. */ said: string }> {
+  need(ctx, 'grn.record');
+  const off = lines.filter((l) => l.qty !== 0), why = o.why.trim();
+  if (!off.length) throw new UserError('Enter how many to take off for at least one item.');
+  if (!why) throw new UserError('Say what was wrong, for whoever reads this later.');
+  if (o.sentBack && (!isDay(o.sentBack) || o.sentBack > ctx.today)) throw new UserError('Choose the day it went back: today or earlier.');
+  return inTx(ctx, async (c) => {
+    const g = await one<{ id: string; number: string; po_id: string; date: Day; corrects: string | null }>(c, 'select id, number, po_id, date, corrects from grns where org_id = $1 and id = $2', [c.org.id, grnId], 'That delivery was not found.');
+    const po = await one(c, 'select o.*, s.name as supplier from purchase_orders o join suppliers s on s.id = o.supplier_id where o.org_id = $1 and o.id = $2 for update of o', [c.org.id, g.po_id]);
+    if (!allowed(c, 'ap.process') && po.receiver_id !== c.userId && po.department_id !== c.departmentId) throw new UserError('Only the named receiver, their department or finance can correct this delivery.');
+    if (g.corrects) throw new UserError(`${g.number} is a correction itself. Record what came as a new delivery.`);
+    if (o.sentBack && o.sentBack < g.date) throw new UserError(`It came on ${showDate(g.date)}, so it can't have gone back before that.`);
+    const on = new Map((await c.db.q<{ id: string; came: number; left: number }>('select l.po_line_id as id, sum(l.qty) filter (where g.id = $2) as came, sum(l.qty) as left from grn_lines l join grns g on g.id = l.grn_id where l.org_id = $1 and (g.id = $2 or g.corrects = $2) group by l.po_line_id', [c.org.id, grnId])).map((l) => [l.id, l]));
+    const was = await linesOn(c, po.id), number = await nextNumber(c, 'grn'), date = o.sentBack ?? g.date;
+    const [fix] = await c.db.q<{ id: string }>('insert into grns (org_id, number, po_id, date, received_by, note, corrects, went_back) values ($1,$2,$3,$4,$5,$6,$7,$8) returning id', [c.org.id, number, po.id, date, c.userId, why, grnId, !!o.sentBack]);
+    for (const l of off) {
+      const there = on.get(l.poLineId), p = was.find((x) => x.po_line_id === l.poLineId);
+      if (!there || !p) throw new UserError(`One of those items is not on ${g.number}.`);
+      if (!(l.qty > 0)) throw new UserError(`Enter how many of ${p.description} to take off as a number above nothing.`);
+      if (l.qty > there.left + 1e-9) throw new UserError(`${g.number} has ${qtyText(there.left)} of ${p.description} ${there.left < there.came ? 'left on it' : 'on it'}, so ${qtyText(l.qty)} can't come off.`);
+      there.left = Number((there.left - l.qty).toFixed(3));
+      await c.db.q('insert into grn_lines (org_id, grn_id, po_line_id, qty) values ($1,$2,$3,$4)', [c.org.id, fix.id, l.poLineId, -l.qty]);
+      // The ones nobody was going to bill are the first to go, because nothing is kept for them.
+      await c.db.q('update po_lines set not_billed = not_billed - least($3, greatest(0, not_billed)) where org_id = $1 and id = $2', [c.org.id, l.poLineId, l.qty]);
+    }
+    await alreadyCredited(asSystem(c), po.id);
+    const now = await linesOn(c, po.id), sys = asSystem(c), said: string[] = [], costs: Line[] = [], stocked: TakenOff[] = [];
+    let total = 0;
+    for (const p of was) {
+      const q = now.find((x) => x.po_line_id === p.po_line_id)!, gone = Number((p.received - q.received).toFixed(3)), expected = accruedOn(p) - accruedOn(q), label = `${qtyText(gone)} x ${p.description}`;
+      if (!gone) continue;
+      said.push(label); total += expected;
+      if (p.item_id) stocked.push({ itemId: p.item_id, qty: gone, cost: cameAt(p) - cameAt(q), expected, label, departmentId: po.department_id, fundId: p.fund_id });
+      else if (expected) costs.push({ accountId: p.account_id, ...(expected > 0 ? { credit: expected } : { debit: -expected }), departmentId: po.department_id, fundId: p.fund_id, supplierId: po.supplier_id, description: label });
+    }
+    const day = await postingDate(c, date), back = await takingOff(c, stocked), entry = [...(total ? [{ accountId: (await control(c, 'grni')).id, ...(total > 0 ? { debit: total } : { credit: -total }), supplierId: po.supplier_id }] : []), ...costs, ...back.lines];
+    await audit(c, 'grn', fix.id, o.sentBack ? 'sent_back' : 'corrected', `${number}: ${listed(said)} ${o.sentBack ? 'sent back from' : 'taken off'} ${g.number}, ${po.number}. ${full(why)}`, { poId: po.id, corrects: g.id });
+    let journal: string | null = null;
+    if (entry.length) {
+      const j = await post(sys, { date: day, description: `${o.sentBack ? 'Goods sent back' : 'Delivery corrected'} ${number}, ${po.supplier}, ${po.number}`, source: 'grn', sourceId: fix.id, lines: entry });
+      journal = j.id;
+      if (total) await audit(sys, 'grn', fix.id, 'accrued', `${money(Math.abs(total))} ${total > 0 ? 'taken off' : 'added to'} what is accrued, by ${j.number}`);
+    }
+    await takeOff(sys, back.moves, { date: day, grnId: fix.id, journalId: journal, note: `${o.sentBack ? 'Sent back from' : 'Taken off'} ${g.number}, ${po.number}` });
+    if (po.status !== 'closed') await c.db.q('update purchase_orders set status = $2 where id = $1', [po.id, now.every((p) => p.received >= p.qty) ? 'received' : now.some((p) => p.received > 0) ? 'part_received' : 'open']);
+    await rematch(sys, po.id);
+    const stopped = await billedOver(sys, po.id, true);
+    await askReceiver(sys, po.id);
+    return { id: fix.id, number, stopped, said: `${listed(said)} ${o.sentBack ? 'sent back from' : 'taken off'} ${g.number}` };
+  });
+}
+
+/** Whether something came on an order and hasn't been billed, or was billed and isn't here, so that a bill or a credit note is still to come. */
+export const moreToCome = async (ctx: Ctx, poId: string): Promise<{ line: OrderLine; qty: number; amount: number }[]> => (await linesOn(ctx, poId)).map((line) => ({ line, qty: toBill(line), amount: accruedOn(line) })).filter((x) => x.qty);
+async function settleFirst(c: Ctx, poId: string): Promise<void> {
+  const held = await stillHeld(c, poId);
+  if (held) throw new UserError(`${held.kind === 'credit_note' ? 'Credit note' : 'Invoice'} ${held.supplier_ref} is still on hold against this order. Resolve that first.`);
+}
+/** A bill or a credit note that an order can't be closed without settling. */
+export const stillHeld = (c: Ctx, poId: string): Promise<{ id: string; supplier_ref: string; kind: string } | null> => maybe(c, "select id, supplier_ref, kind from ap_invoices where org_id = $1 and po_id = $2 and status = 'on_hold' order by number limit 1", [c.org.id, poId]);
+/**
+ * Closes an order that will never be completed, releasing whatever budget it still holds. What came and hasn't been billed stays in the
+ * accounts until its bill comes, unless whoever closes it knows that none will.
+ */
+export async function closeOrder(ctx: Ctx, poId: string, reason: string, o: { /** No bill or credit note is coming for what is left. */ noMore?: boolean } = {}): Promise<void> {
   need(ctx, 'ap.process');
   if (!reason.trim()) throw new UserError('Say why the rest of this order is no longer needed.');
   await inTx(ctx, async (c) => {
     const po = await one(c, 'select * from purchase_orders where org_id = $1 and id = $2 for update', [c.org.id, poId]);
     if (!['open', 'part_received', 'received'].includes(po.status)) throw new UserError(`${po.number} is already ${po.status}.`);
-    const held = await maybe(c, "select supplier_ref from ap_invoices where org_id = $1 and po_id = $2 and status = 'on_hold' order by number limit 1", [c.org.id, poId]);
-    if (held) throw new UserError(`Invoice ${held.supplier_ref} is still on hold against this order. Resolve that first.`);
+    await settleFirst(c, poId);
     await c.db.q("update purchase_orders set status = 'closed' where id = $1", [poId]);
     await unsend(c, 'purchase_order', poId);
     await audit(c, 'po', poId, 'closed', `${po.number} closed: ${reason}`);
     await finishTasks(asSystem(c), 'confirm_receipt', poId, 'cancelled');
+    if (o.noMore) await neverBilled(c, po, reason);
+    await billedOver(asSystem(c), poId);
   });
+}
+/** Says that no bill, or no credit note, is coming after all for what an order that is already closed still has in the accounts. */
+export async function noMoreToCome(ctx: Ctx, poId: string, reason: string): Promise<void> {
+  need(ctx, 'ap.process');
+  if (!reason.trim()) throw new UserError('Say how you know that nothing more is coming.');
+  await inTx(ctx, async (c) => {
+    const po = await one(c, 'select * from purchase_orders where org_id = $1 and id = $2 for update', [c.org.id, poId]);
+    if (po.status !== 'closed') throw new UserError(po.status === 'cancelled' ? `${po.number} is cancelled.` : `${po.number} is still open. Close it, and say there that nothing more is coming.`);
+    await settleFirst(c, poId);
+    if (!(await neverBilled(c, po, reason))) throw new UserError(`Nothing on ${po.number} is waiting for a bill or a credit note.`);
+    await billedOver(asSystem(c), poId);
+  });
+}
+/**
+ * Takes what was kept for a bill out of the accounts, because it isn't coming, so what came turned out to cost nothing. For something
+ * billed that isn't here and won't be credited it is the other way round: it was paid for, so it is a cost. If a bill or a credit note
+ * does come later, it is taken at what it says.
+ */
+async function neverBilled(c: Ctx, po: Record<string, any>, reason: string): Promise<boolean> {
+  const left = await moreToCome(c, po.id);
+  if (!left.length) return false;
+  const grni = await control(c, 'grni'), lines: Line[] = [], items: { itemId: string; value: number; label: string; held: number }[] = [];
+  for (const { line: p, qty, amount } of left) {
+    const label = `${qtyText(Math.abs(qty))} x ${p.description}`, side = (n: number) => (n > 0 ? { debit: n } : { credit: -n });
+    if (amount) lines.push({ accountId: grni.id, ...side(amount), supplierId: po.supplier_id, description: reason.trim() }, { accountId: p.account_id, ...side(-amount), departmentId: po.department_id, fundId: p.fund_id, supplierId: po.supplier_id, description: label });
+    if (p.item_id && amount) items.push({ itemId: p.item_id, value: -amount, label, held: amount > 0 ? await heldOf(c, p.item_id, po.id) : 0 });
+    await c.db.q('update po_lines set not_billed = not_billed + $3 where org_id = $1 and id = $2', [c.org.id, p.po_line_id, qty]);
+  }
+  const said = left.map((x) => `${qtyText(Math.abs(x.qty))} x ${x.line.description}`), total = sum(left, (x) => x.amount);
+  const j = lines.length ? await post(asSystem(c), { date: await postingDate(c, c.today), description: `${po.number} closed with nothing more to come`, source: 'order_closed', sourceId: po.id, lines }) : null;
+  for (const x of items) await repriced(asSystem(c), { itemId: x.itemId, value: x.value, held: x.held, date: await postingDate(c, c.today), source: 'order_closed', sourceId: po.id, journalId: j!.id, note: `${x.label} on ${po.number} ${x.value < 0 ? 'won\'t be billed' : 'won\'t be credited'}` });
+  await audit(c, 'po', po.id, 'nothing_more', `${po.number}: no ${left.every((x) => x.qty > 0) ? 'bill' : left.every((x) => x.qty < 0) ? 'credit note' : 'bill or credit note'} is coming for ${listed(said)}${j ? `. ${money(Math.abs(total))} ${total > 0 ? 'taken out of the accounts' : 'charged as a cost'} by ${j.number}` : ''}. ${full(reason.trim())}`);
+  return true;
 }

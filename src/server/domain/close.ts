@@ -1,13 +1,13 @@
-import { Ctx, UserError, allowed, asSystem, inTx, need, still, usesCurrencies } from '../context';
+import { Ctx, UserError, allowed, asSystem, hasModule, inTx, need, still, usesCurrencies } from '../context';
 import { audit, maybe, one } from '../core';
 import { balanceOf, control, post, reverse, Period, balanceSheet, periodFor } from './ledger';
 import { bankAccounts, reconcile } from './banking';
-import { depreciationDue } from './assets';
+import { depreciationDue, registerAgrees, unlisted } from './assets';
 import { movesDue, offSchedule, suggestAdvance } from './advance';
 import { everyMonth } from './again';
 import { usedBy } from './cover';
 import { kindOf, plain } from './coding';
-import { costOf, reclaims } from './tax-codes';
+import { accruedOn, reclaims, toBill } from './tax-codes';
 import { openPurchases, openSales } from './receivables';
 import { keepsStock, stockAgrees } from './stock';
 import { payChecks } from './pay-owed';
@@ -15,14 +15,14 @@ import { revaluationDue } from './currencies';
 import { cash, nameOf } from '@/lib/currency';
 import { addDays, addMonths, Day, showDate } from '@/lib/dates';
 import { lineTotal, money, sum } from '@/lib/money';
-import { listed } from '@/lib/words';
+import { few, listed } from '@/lib/words';
 
 export interface Check { key: string; title: string; state: 'done' | 'todo' | 'note'; detail: string; href?: string; /** What the link does, when it does more than open something. */ go?: string; action?: 'depreciation' | 'accruals' | 'advance' | 'revalue' }
 
-/** Goods received and not invoiced, line by line. It must always equal the accrual account. */
+/** Goods received and not invoiced, line by line, less any that nobody will bill, and the credits owed for what was billed and isn't here. It must always equal the accrual account. */
 export async function grniSchedule(ctx: Ctx) {
-  const rows = await ctx.db.q<any>("select p.*, s.name as supplier from po_line_positions p join suppliers s on s.id = p.supplier_id where p.org_id = $1 and p.received <> p.invoiced order by p.po_number, p.line_no", [ctx.org.id]);
-  return rows.map((r) => ({ ...r, value: costOf(r.received, r.unit_price, r.cost_vat_rate) - costOf(r.invoiced, r.unit_price, r.cost_vat_rate) })) as (typeof rows[number] & { value: number })[];
+  const rows = await ctx.db.q<any>("select p.*, s.name as supplier from po_line_positions p join suppliers s on s.id = p.supplier_id where p.org_id = $1 and p.received <> p.invoiced + p.not_billed order by p.po_number, p.line_no", [ctx.org.id]);
+  return rows.map((r) => ({ ...r, left: toBill(r), value: accruedOn(r) })) as (typeof rows[number] & { left: number; value: number })[];
 }
 export async function controlChecks(ctx: Ctx, at: Day): Promise<{ name: string; ledger: number; detail: number; difference: number; href: string }[]> {
   const bal = async (c: string, d: Day | null) => (await ctx.db.q<{ b: number }>('select coalesce(sum(amount),0) as b from ledger_totals where org_id = $1 and control = $2 and ($3::date is null or date <= $3)', [ctx.org.id, c, d]))[0].b;
@@ -32,13 +32,18 @@ export async function controlChecks(ctx: Ctx, at: Day): Promise<{ name: string; 
   const gr = -(await bal('grni', null)), grl = sum(await grniSchedule(ctx), (g) => g.value);
   // What the stock list comes to on the day, against the account that holds what all of it cost. Only where stock is kept.
   const st = await keepsStock(ctx) ? await stockAgrees(ctx, at) : null;
+  // The asset register, once something is on it. Two accounts can be out and hide each other in the total, so any that differ are named.
+  const fixed = await keepsAssets(ctx) ? await registerAgrees(ctx) : [], out = fixed.filter((a) => a.ledger !== a.register), net = sum(fixed, (a) => a.ledger);
   return [
     { name: 'Trade creditors', ledger: ap, detail: apl, difference: ap - apl, href: '/reports/aged-creditors' },
     { name: 'Trade debtors', ledger: ar, detail: arl, difference: ar - arl, href: '/reports/aged-debtors' },
     { name: 'Goods received not invoiced', ledger: gr, detail: grl, difference: gr - grl, href: '/reports/grni' },
     ...(st?.account && (st.items || st.ledger) ? [{ name: 'Stock', ledger: st.ledger, detail: st.items, difference: st.ledger - st.items, href: '/stock' }] : []),
+    ...(out.length ? out.map((a) => ({ name: `${a.code} ${a.name}`, ledger: a.ledger, detail: a.register, difference: a.ledger - a.register, href: '/assets' })) : fixed.length ? [{ name: 'Fixed assets', ledger: net, detail: net, difference: 0, href: '/assets' }] : []),
   ];
 }
+/** Whether an asset register is kept here. Where nothing is on it, the accounts for fixed assets are like any others. */
+const keepsAssets = async (ctx: Ctx): Promise<boolean> => hasModule(ctx.org, 'assets') && !!(await maybe(ctx, 'select 1 from assets where org_id = $1 limit 1', [ctx.org.id]));
 
 export interface Accrual { key: string; why: string; description: string; accountId: string; account: string; departmentId: string | null; fundId: string | null; supplierId: string; supplier: string; amount: number }
 /** Costs that belong to the month but have no entry yet: invoices still waiting, and regular bills that haven't come. */
@@ -127,6 +132,12 @@ export async function closeChecks(ctx: Ctx, p: Period): Promise<Check[]> {
   out.push({ key: 'suspense', title: 'Suspense cleared', state: held ? 'todo' : 'done', detail: held ? `${money(Math.abs(held))} is in suspense and needs its proper account.` : 'Nothing is in suspense.', href: `/ledger/accounts/${sus.id}` });
   const dep = await depreciationDue(ctx, p);
   out.push({ key: 'depreciation', title: 'Depreciation posted', state: dep.length ? 'todo' : 'done', detail: dep.length ? `${money(sum(dep, (d) => d.amount))} to post on ${dep.length} asset${dep.length === 1 ? '' : 's'}.` : 'Nothing left to post.', href: '/assets', action: dep.length ? 'depreciation' : undefined });
+  if (hasModule(ctx.org, 'assets')) {
+    // Depreciation can only be charged on what is on the register, so a month can look finished while something is missing from it.
+    const waiting = await unlisted(ctx), [none] = await keepsAssets(ctx) ? [] : await ctx.db.q<{ n: number }>("select coalesce(sum(t.amount), 0) as n from ledger_totals t join accounts a on a.id = t.account_id where t.org_id = $1 and a.fs_line = 'fixed_assets'", [ctx.org.id]), held = none ? none.n - sum(waiting, (w) => w.amount) : 0;
+    const say = [waiting.length && `${money(sum(waiting, (w) => w.amount))} of what was bought isn't on the asset register yet, so no depreciation is charged on it: ${few([...new Set(waiting.map((w) => w.what))], 4)}.`, held && `The ledger has ${money(held)} of fixed assets and none of it is on the asset register, so no depreciation is worked out.`].filter(Boolean);
+    if (say.length) out.push({ key: 'register', title: 'Everything bought to keep is on the asset register', state: 'note', detail: say.join(' '), href: '/assets' });
+  }
   const acc = await suggestAccruals(ctx, p);
   out.push({ key: 'accruals', title: 'Missing costs accrued', state: acc.length ? 'note' : 'done', detail: acc.length ? `${acc.length} cost${acc.length === 1 ? '' : 's'} may be missing, about ${money(sum(acc, (a) => a.amount))}.` : 'No missing costs were found.', action: acc.length ? 'accruals' : undefined });
   const moves = await movesDue(ctx, p), later = await suggestAdvance(ctx, p), odd = (await offSchedule(ctx, at)).filter((o) => o.difference), n = moves.length;

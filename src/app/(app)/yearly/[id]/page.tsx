@@ -7,7 +7,7 @@ import { CheckList } from '@/components/yearly';
 import { allowed } from '@/server/context';
 import { type Filed, accountsSent, isLost } from '@/server/domain/accounts-filing';
 import { inOffice } from '@/server/domain/company';
-import { checks, fold, made, years } from '@/server/domain/yearly';
+import { alsoChanges, checks, fold, made, years } from '@/server/domain/yearly';
 import { ASKED, totals } from '@/server/filing/figures';
 import { HEADINGS, type Heading } from '@/server/filing/headings';
 import { found, idOf, screen } from '@/server/session';
@@ -36,6 +36,7 @@ export default async function Accounts({ params }: { params: Promise<{ id: strin
   const behind = (Object.keys(HEADINGS) as Heading[]).map((h) => ({ h, name: HEADINGS[h].name, from: m.leaves.filter((l) => l.heading === h).flatMap((l) => l.from) })).filter((l) => l.from.length);
   const cols = [{ key: 'name', label: 'Line', wide: true }, { key: 'now', label: showDate(row.ends_on), cell: (r: (typeof lines)[number]) => pounds(r.now), kind: 'money' as const }, ...(b ? [{ key: 'before', label: 'The year before', cell: (r: (typeof lines)[number]) => pounds(r.before), kind: 'money' as const }] : [])];
   const directors = m.officers.filter((o) => o.role === 'director' && inOffice(o, c.today)), wrong = t.owed + row.answers.tax_earlier * 100 - t.posted, later = a.deferred_tax ?? 0, kinds = row.framework === 'micro' ? 'micro-entity' : 'small company';
+  const opening = m.opens ? `${m.opens.month} is closed, so it is opened for this one entry and closed again.${alsoChanges(m.opens)}` : '';
   return <Page title={`Accounts to ${longDate(row.ends_on)}`} back={{ href: '/yearly', label: 'Yearly accounts' }}
     lead={draft ? (left.length ? `${left.length === 1 ? 'One thing is' : `${left.length} things are`} left before the directors can approve these. NewBooks has done the other ${done.length} checks.` : 'These are ready for the directors to approve.') : `The directors approved these on ${showDate(row.approved_on)}, and ${row.signer} signed them. They can't change now.`}
     actions={<><a className="btn" href={`/api/yearly/${id}/members?see`} target="_blank" rel="noreferrer">{draft ? 'Read the draft' : 'Read the accounts'}</a><Get plain href={`/api/yearly/${id}/members`}>Download them</Get></>}>
@@ -57,8 +58,8 @@ export default async function Accounts({ params }: { params: Promise<{ id: strin
     <Sect title="Tax in the accounts" lead="The corporation tax comes from the tax return, which is worked out from these same figures.">
       <ul className="checks close">{t.each.map((r) => <li key={r.row.id}><span><b>{`Tax return to ${showDate(r.row.ends_on)}`}</b><small>{r.row.answers.outside !== null ? `Made with other software: ${money(r.row.answers.outside)}` : r.ready ? `Comes to ${money(r.worked.payable)}` : 'Its figures aren\'t settled yet'}</small></span><Link href={`/yearly/tax/${r.row.id}`}>Open<span className="unseen">{` the tax return to ${showDate(r.row.ends_on)}`}</span></Link></li>)}</ul>
       <Facts items={[['On the tax return', money(t.owed)], ['In the accounts', money(t.posted)], row.framework === 'small' && t.deferred !== null && ['Deferred tax, as it should be', pounds(t.deferred)], row.framework === 'small' && ['Deferred tax in the ledger', pounds(later)]]} />
-      {post && t.ready && Math.abs(wrong) >= 100 && over && <Form act={tax} label="Put the tax in the accounts"><input type="hidden" name="id" value={id} /><div className="buttons"><Send>{`Put ${money(Math.abs(wrong))} ${wrong > 0 ? 'more' : 'less'} tax in the accounts`}</Send><p>It is posted on the last day of the year. If that month is closed, it is opened for this one entry and closed again.</p></div></Form>}
-      {post && row.framework === 'small' && t.deferred !== null && Math.abs(t.deferred - later) > 1 && over && <Form act={deferred} label="Put deferred tax in the accounts"><input type="hidden" name="id" value={id} /><div className="buttons"><Send kind="plain">{`Bring deferred tax to ${pounds(t.deferred)}`}</Send></div></Form>}
+      {post && t.ready && Math.abs(wrong) >= 100 && over && <Form act={tax} label="Put the tax in the accounts"><input type="hidden" name="id" value={id} /><div className="buttons"><Send>{`Put ${money(Math.abs(wrong))} ${wrong > 0 ? 'more' : 'less'} tax in the accounts`}</Send><p>{`It is posted on ${showDate(row.ends_on)}. ${opening}`}</p></div></Form>}
+      {post && row.framework === 'small' && t.deferred !== null && Math.abs(t.deferred - later) > 1 && over && <Form act={deferred} label="Put deferred tax in the accounts"><input type="hidden" name="id" value={id} /><div className="buttons"><Send kind="plain">{`Bring deferred tax to ${pounds(t.deferred)}`}</Send>{opening && <p>{opening}</p>}</div></Form>}
     </Sect>
     <Sect title="The directors' approval" id="approval" lead={draft ? 'The board approves the accounts and one director signs the balance sheet. Record that here once it has happened. From then on the accounts are kept exactly as they were.' : undefined}>
       {draft && file && (left.length ? <p>{`${left.length === 1 ? 'One thing has' : `${left.length} things have`} to be done first.`}</p> : !directors.length ? <p>Nobody is down as a director now, so nobody can sign.</p>

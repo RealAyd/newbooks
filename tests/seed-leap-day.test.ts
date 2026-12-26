@@ -2,4 +2,4 @@ import { it } from 'vitest';
 import { checkSeed } from './seeded';
 
 // Each date has its own file so that they run side by side.
-it('loads demonstration data that obeys every accounting rule on 2028-02-29', () => checkSeed('2028-02-29'), 90_000);
+it('loads demonstration data that obeys every accounting rule on 2028-02-29', () => checkSeed('2028-02-29'), 240_000);

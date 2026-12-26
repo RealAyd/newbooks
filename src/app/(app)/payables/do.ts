@@ -11,7 +11,7 @@ import { isId, me } from '@/server/session';
 import { HOME, cash } from '@/lib/currency';
 import { money } from '@/lib/money';
 
-const landed = (r: { number: string; status: string }) => `${r.number} entered. ${r.status === 'posted' ? 'It matched its order and is ready to pay.' : r.status === 'on_hold' ? 'It is on hold until it matches its order.' : r.status === 'approval' ? 'It has gone to be approved, because there is no order.' : ''}`.trim();
+const landed = (r: { number: string; status: string }, credit = false) => `${r.number} entered. ${r.status === 'posted' && credit ? 'It comes off what they are paid next.' : r.status === 'posted' ? 'It matched its order and is ready to pay.' : r.status === 'on_hold' ? 'It is on hold until it matches its order.' : r.status === 'approval' ? 'It has gone to be approved, because there is no order.' : ''}`.trim();
 export async function readFiles(f: FormData): Promise<{ error?: string; read?: Taken[] }> {
   const c = await me();
   try { return { read: (await upload(c, await new Fields(f).files())).map((r) => ({ name: r.name, said: r.said, tone: r.had ? 'quiet' : r.invoiceId ? 'good' : r.documentId ? 'hold' : 'bad', href: r.invoiceId ? `/payables/${r.invoiceId}` : r.documentId && `/documents/${r.documentId}` })) }; } catch (e) { return { error: inWords(e) }; }
@@ -25,7 +25,7 @@ const typed = (v: Fields, cur = v.text('currency') || HOME): Omit<InvoiceIn, 'do
 export async function enter(f: FormData): Promise<Said> {
   return act(f, async (c, v) => {
     const doc = v.idOrNone('document'), r = doc ? await enterChecked(c, doc, typed(v)) : await captureInvoice(c, { ...typed(v), source: 'manual' });
-    return { go: `/payables/${r.id}`, said: landed(r) };
+    return { go: `/payables/${r.id}`, said: landed(r, v.text('kind') === 'credit_note') };
   });
 }
 export async function putAside(f: FormData): Promise<Said> { return act(f, async (c, v) => { await setAside(c, v.id(), v.text('why')); return { go: '/work', said: 'Set aside. The file is still on record.' }; }); }

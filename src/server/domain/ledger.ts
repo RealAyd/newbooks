@@ -120,33 +120,60 @@ export async function madeFor(c: Ctx, kind: string, [from, name, type, line]: [c
 }
 export const control = (ctx: Ctx, c: string): Promise<Account> => one<Account>(ctx, 'select * from accounts where org_id = $1 and control = $2 order by code limit 1', [ctx.org.id, c], `This organisation has no "${c}" control account.`);
 
+/** Accounts that NewBooks keeps in step with a list of its own: what is owed each way, deliveries, the bank, VAT and stock. */
+const KEPT = ['ap', 'ar', 'grni', 'bank', 'vat_in', 'vat_out', 'stock', 'ap_exchange', 'ar_exchange'];
+/** An account somebody chose for a line of a bill, a sale or pay. One that is kept in step with a list is refused, because the two would stop agreeing. */
+export async function chosen(ctx: Ctx, id: string | null | undefined, missing = 'Choose an account.', instead = 'a cost or asset account'): Promise<Account> {
+  const a = await one<Account>(ctx, 'select * from accounts where org_id = $1 and id = $2 and active', [ctx.org.id, id || null], missing);
+  if (a.control && KEPT.includes(a.control)) throw new UserError(`${a.code} ${a.name} is kept up to date by NewBooks. Choose ${instead}.`);
+  return a;
+}
+
 export interface Period { id: string; fy: number; number: number; name: string; start_date: Day; end_date: Day; status: 'open' | 'closed' }
-export async function periodFor(ctx: Ctx, date: Day): Promise<Period> {
+/** The month a date is in, or null when the books have no month for it yet. A date many years away is a slip, like 2062, so it is refused. */
+async function monthOf(ctx: Ctx, date: Day): Promise<Period | null> {
   if (!isDay(date)) throw new UserError('Enter a valid date.');
-  let p = await maybe<Period>(ctx, 'select * from periods where org_id = $1 and $2::date between start_date and end_date', [ctx.org.id, date]);
-  if (!p) {
-    const fy = fyOf(date, ctx.org.year_start_month), now = fyOf(ctx.today, ctx.org.year_start_month);
-    // Years are opened as they are needed, but a typo like 2062 should not create one.
-    if (fy < now - 7 || fy > now + 1) throw new UserError(`${showDate(date)} is too far from today to post to.`);
-    await createYear(ctx, fy);
-    p = await one<Period>(ctx, 'select * from periods where org_id = $1 and $2::date between start_date and end_date', [ctx.org.id, date]);
-  }
+  const p = await maybe<Period>(ctx, 'select * from periods where org_id = $1 and $2::date between start_date and end_date', [ctx.org.id, date]);
+  const fy = fyOf(date, ctx.org.year_start_month), now = fyOf(ctx.today, ctx.org.year_start_month);
+  if (!p && (fy < now - 7 || fy > now + 1)) throw new UserError(`${showDate(date)} is too far from today to post to.`);
   return p;
 }
+/** The last month that has been closed, if it ends on or after a day. Whatever was added before it would change every balance sheet since. */
+const closedSince = (ctx: Ctx, date: Day) => maybe<{ name: string; end_date: Day }>(ctx, "select name, end_date from periods where org_id = $1 and status = 'closed' and end_date >= $2 order by end_date desc limit 1", [ctx.org.id, date]);
+/** The month a date is in. Its year is added when it is first needed, unless a later month has been closed. */
+export async function periodFor(ctx: Ctx, date: Day): Promise<Period> {
+  const p = await monthOf(ctx, date);
+  if (p) return p;
+  const shut = await closedSince(ctx, date);
+  if (shut) throw new UserError(`The books have no month for ${showDate(date)}, and one can't be added now that ${shut.name} is closed. Use a date in an open month.`);
+  await createYear(ctx, fyOf(date, ctx.org.year_start_month));
+  return one<Period>(ctx, 'select * from periods where org_id = $1 and $2::date between start_date and end_date', [ctx.org.id, date]);
+}
 export const periods = (ctx: Ctx): Promise<Period[]> => ctx.db.q<Period>('select * from periods where org_id = $1 order by start_date', [ctx.org.id]);
-/** If a date falls in a closed period, the transaction belongs in the first open one after it. */
+/** Once a month has been closed, whatever is dated in it or before it belongs in the first open month after it, even when the date is from before the books began. */
 export async function postingDate(ctx: Ctx, date: Day): Promise<Day> {
-  const p = await periodFor(ctx, date);
-  if (p.status === 'open') return date;
-  const n = await maybe<{ start_date: Day }>(ctx, "select start_date from periods where org_id = $1 and status = 'open' and start_date > $2 order by start_date limit 1", [ctx.org.id, date]);
+  const p = await monthOf(ctx, date), shut = await closedSince(ctx, date);
+  if (!shut) { if (!p) await periodFor(ctx, date); return date; }
+  const n = await maybe<{ start_date: Day }>(ctx, "select start_date from periods where org_id = $1 and status = 'open' and start_date > $2 order by start_date limit 1", [ctx.org.id, shut.end_date]);
   if (n) return n.start_date;
-  throw new UserError(`${p.name} is closed and no later period is open.`);
+  throw new UserError(`${shut.name} is closed and no later period is open.`);
 }
 
 /** VAT that comes without an invoice, for the VAT return: which box the amount before VAT goes in (6 for a sale, 7 for a purchase), and both amounts. Money going back is negative. */
 export interface VatEntry { box: 6 | 7; code: string; net: number; vat: number }
+/** Everything that makes an entry, by the name people know it by. */
+export const SOURCES = {
+  manual: 'Journal', opening: 'Opening balances', opening_item: 'Opening balances', reversal: 'Reversal',
+  grn: 'Goods received', order_closed: 'Order closed', ap_invoice: 'Supplier invoice', ap_credit: 'Supplier credit note', payment: 'Payment', payment_run: 'Payment run',
+  ar_invoice: 'Sales invoice', ar_credit: 'Credit note', receipt: 'Customer receipt', refund: 'Refund', write_off: 'Write-off', bank: 'Bank',
+  accrual: 'Accrual', prepayment: 'Paid in advance', depreciation: 'Depreciation', disposal: 'Disposal', revaluation: 'Month end exchange rates', exchange: 'Exchange difference',
+  stock_issue: 'Cost of stock sold', stock_adjust: 'Stock written off or found', stock_count: 'Stock count', stock_opening: 'Stock already held', stock_price: 'Change in what stock cost',
+  payroll: 'Pay run', pay_payment: 'Pay and deductions paid', vat_return: 'VAT return', import_vat: 'VAT on goods from abroad', bursary: 'Bursary',
+} as const;
+export type Source = keyof typeof SOURCES;
+export const sourceName = (s: string): string => SOURCES[s as Source] ?? s;
 export interface NewJournal {
-  date: Day; description: string; source: string; sourceId?: string | null; lines: Line[]; reversalOf?: string; vat?: VatEntry;
+  date: Day; description: string; source: Source; sourceId?: string | null; lines: Line[]; reversalOf?: string; vat?: VatEntry;
   /** The day it comes out again. The entry that takes it out is posted when this one is. */
   autoReverseOn?: Day | null;
   /** The one this corrects, which was turned down, withdrawn or taken out, or is the person's own and still waiting. */
@@ -155,8 +182,8 @@ export interface NewJournal {
   startedFrom?: string | null;
 }
 
-/** What can change the stock account: a delivery, a supplier's invoice, the opening balances, and stock's own movements. */
-const STOCK_MOVES = ['grn', 'ap_invoice', 'ap_credit', 'opening', 'stock_issue', 'stock_adjust', 'stock_count', 'stock_opening', 'stock_price'];
+/** What can change the stock account: a delivery, a supplier's invoice, an order closed without one, the opening balances, and stock's own movements. */
+const STOCK_MOVES = ['grn', 'ap_invoice', 'ap_credit', 'order_closed', 'opening', 'stock_issue', 'stock_adjust', 'stock_count', 'stock_opening', 'stock_price'];
 /** Writes the header and lines without posting. */
 export async function draft(ctx: Ctx, j: NewJournal, status: 'draft' | 'pending' = 'draft'): Promise<{ id: string; number: string }> {
   const lines = j.lines.filter((l) => (l.debit ?? 0) !== 0 || (l.credit ?? 0) !== 0);

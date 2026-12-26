@@ -1,8 +1,8 @@
 'use server';
-import { act, linesFrom, type Said } from '@/server/act';
-import { UserError, need } from '@/server/context';
+import { act, linesFrom, type Fields, type Said } from '@/server/act';
+import { LookAgain, UserError, need } from '@/server/context';
 import { heard } from '@/server/core';
-import { BudgetCheck, checkBudget, closeOrder, createRequisition, decideRequisition, recordReceipt, withdraw } from '@/server/domain/purchasing';
+import { BudgetCheck, checkBudget, closeOrder, correctReceipt, createRequisition, decideRequisition, moreToCome, noMoreToCome, recordReceipt, withdraw } from '@/server/domain/purchasing';
 import { suggestAccount } from '@/server/domain/coding';
 import { addQuote, askForQuotes, goWithout, noQuote, removeQuote } from '@/server/domain/quotes';
 import { unsent } from '@/server/domain/mail';
@@ -64,13 +64,30 @@ export async function decide(f: FormData): Promise<Said> {
 export async function takeBack(f: FormData): Promise<Said> {
   return act(f, async (c, v) => { await withdraw(c, v.id()); return 'Withdrawn. The budget it held is free again.'; });
 }
+const counted = (v: Fields, what: string) => v.all('line').filter(isId).map((id) => { const t = v.text(`qty:${id}`), qty = t ? Number(t.replace(/,/g, '')) : 0; if (!Number.isFinite(qty) || qty < 0) throw new UserError(`Enter how many ${what} as a number.`); return { poLineId: id, qty }; });
 export async function confirm(f: FormData): Promise<Said> {
   return act(f, async (c, v) => {
-    const lines = v.all('line').filter(isId).map((id) => { const t = v.text(`qty:${id}`), qty = t ? Number(t.replace(/,/g, '')) : 0; if (!Number.isFinite(qty) || qty < 0) throw new UserError('Enter how many arrived as a number.'); return { poLineId: id, qty }; });
-    const r = await recordReceipt(c, v.id(), lines, v.day('date', 'The day it arrived'), v.text('note'));
+    const r = await recordReceipt(c, v.id(), counted(v, 'arrived'), v.day('date', 'The day it arrived'), v.text('note'));
     return `${r.number} recorded.${r.released.length ? ` ${r.released.length === 1 ? 'An invoice that was' : `${r.released.length} invoices that were`} on hold now ${r.released.length === 1 ? 'matches' : 'match'} and can be paid.` : ' The cost has been accrued.'}`;
   });
 }
+export async function correct(f: FormData): Promise<Said> {
+  return act(f, async (c, v) => {
+    const what = v.text('what');
+    if (what !== 'count' && what !== 'back') throw new UserError('Say whether they were never here or went back.');
+    const r = await correctReceipt(c, v.id(), counted(v, 'to take off'), { why: v.text('why'), sentBack: what === 'back' ? v.day('went', 'The day they went back') : null }), held = r.stopped;
+    return `${r.number} recorded: ${r.said}.${held.length ? ` ${listed(held)} can't be paid until the supplier sends a credit note or the rest.` : ''}`;
+  });
+}
 export async function close(f: FormData): Promise<Said> {
-  return act(f, async (c, v) => { await closeOrder(c, v.id(), v.text('reason')); return 'Order closed. Any budget it still held is free again.'; });
+  return act(f, async (c, v) => {
+    const id = v.id(), coming = v.text('coming');
+    // The question is only on the page when something is waiting, and something can have come since it was opened.
+    if (coming !== 'yes' && coming !== 'no' && (await moreToCome(c, id)).length) throw new LookAgain('Something on this order is waiting for a bill or a credit note. Say whether one is still to come.');
+    await closeOrder(c, id, v.text('reason'), { noMore: coming === 'no' });
+    return `Order closed. Any budget it still held is free again.${coming === 'yes' ? ' What came stays in the accounts until the bill is here.' : ''}`;
+  });
+}
+export async function noMore(f: FormData): Promise<Said> {
+  return act(f, async (c, v) => { await noMoreToCome(c, v.id(), v.text('how')); return 'Noted. Nothing is kept in the accounts for it any more.'; });
 }

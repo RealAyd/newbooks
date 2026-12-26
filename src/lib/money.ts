@@ -12,6 +12,11 @@ export function money(p: Pence, opts: { symbol?: boolean; round?: boolean } = {}
   return `${neg ? '-' : ''}${symbol ? '£' : ''}${body}`;
 }
 
+/** What a customer owes. After a credit note it can be the other way round. */
+export const owes = (customer: string, p: Pence): string => (p < 0 ? `${customer} is owed ${money(-p)}` : `${customer} owes ${p ? money(p) : 'nothing'}`);
+/** What a supplier is owed, or owes. */
+export const isOwed = (supplier: string, p: Pence): string => (p < 0 ? `${supplier} owes you ${money(-p)}` : `${supplier} is owed ${p ? money(p) : 'nothing'}`);
+
 /** Accounting style: brackets for negatives, no symbol. Used in statements and tables. */
 export function acc(p: Pence, r = false): string {
   if (p === 0) return '–';

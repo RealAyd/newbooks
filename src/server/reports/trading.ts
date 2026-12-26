@@ -1,4 +1,4 @@
-import { UserError, currenciesOf } from '../context';
+import { type Ctx, UserError, currenciesOf } from '../context';
 import { one } from '../core';
 import { grniSchedule } from '../domain/close';
 import { kindOf, plain } from '../domain/coding';
@@ -9,7 +9,7 @@ import { SHORT, quotesOf } from '../domain/quotes';
 import { Report, Row, col, make } from './types';
 import { daysBetween, showDate, showDay } from '@/lib/dates';
 import { HOME, cash, nameOf, rateText, toPounds } from '@/lib/currency';
-import { lineTotal, money, sum } from '@/lib/money';
+import { isOwed, lineTotal, money, owes, sum } from '@/lib/money';
 import { full } from '@/lib/words';
 
 /** An item bought more than once, with its first and latest price. Prices come from orders and from bills without one. */
@@ -39,6 +39,27 @@ const statement = (rows: { date: string; ref: string; what: string; amount: numb
   for (const r of rows) { run += r.amount; out.push({ cells: { ...r, balance: run }, href: r.href }); }
   return { cols: [col('date', 'Date', 'date'), col('ref', 'Reference'), col('what', 'What'), col('amount', 'Amount', 'money'), col('balance', 'Balance', 'money')], rows: out, total: { date: to, what: 'Carried forward', balance: run } };
 };
+const RATE = 'Change in exchange rate';
+/** Money that went back, as it moves the account of whoever gave it or got it. */
+const givenBack = (who: 'customer' | 'supplier'): string => {
+  const from = `from refunds f cross join lateral (select sum(l.amount)::bigint as settled from refund_lines l where l.refund_id = f.id) x where f.org_id = $1 and f.${who}_id = $2`, at = "'/refunds/' || f.id", undone = 'and f.cancelled_on is not null';
+  return `select f.date, f.number, 'Paid back', f.amount, ${at} ${from} union all select f.date, f.number, '${RATE}', x.settled - f.amount, ${at} ${from}
+    union all select f.cancelled_on, f.number, 'Paying back undone', -f.amount, ${at} ${from} ${undone} union all select f.cancelled_on, f.number, '${RATE}', f.amount - x.settled, ${at} ${from} ${undone}`;
+};
+/** Everything that moved what one supplier is owed, and by how much. */
+const SUPPLIER = `select i.invoice_date as date, i.supplier_ref as ref, case when i.kind = 'invoice' then 'Invoice' else 'Credit note' end as what, case when i.kind = 'invoice' then i.gross else -i.gross end as amount, '/payables/' || i.id as href from ap_invoices i where i.org_id = $1 and i.supplier_id = $2 and i.status in ('posted','paid')
+  union all select p.date, p.number, 'Payment', -p.amount, '/trail/payment/' || p.id from payments p where p.org_id = $1 and p.supplier_id = $2
+  union all select p.cancelled_on, p.number, 'Payment undone', p.amount, '/trail/payment/' || p.id from payments p where p.org_id = $1 and p.supplier_id = $2 and p.cancelled_on is not null
+  union all select d.day, p.number, '${RATE}', d.sign * (p.amount - x.cleared), '/trail/payment/' || p.id from payments p cross join lateral (select sum(a.amount)::bigint as cleared from payment_allocations a where a.payment_id = p.id) x cross join lateral (values (p.date, 1), (p.cancelled_on, -1)) d(day, sign) where p.org_id = $1 and p.supplier_id = $2 and p.fx_amount is not null and d.day is not null
+  union all ${givenBack('supplier')}`;
+/** The same for one customer. What the rate did to an invoice was posted when it was paid, and comes out if that was undone. */
+const CUSTOMER = `select i.invoice_date as date, i.number as ref, case when i.kind = 'invoice' then 'Invoice' else 'Credit note' end as what, case when i.kind = 'invoice' then i.gross else -i.gross end as amount, '/receivables/' || i.id as href from ar_invoices i where i.org_id = $1 and i.customer_id = $2 and i.status <> 'draft'
+  union all select r.date, r.number, 'Received', -r.amount, '/receivables/receipts/' || r.id from receipts r where r.org_id = $1 and r.customer_id = $2
+  union all select r.cancelled_on, r.number, 'Receipt undone', r.amount, '/receivables/receipts/' || r.id from receipts r where r.org_id = $1 and r.customer_id = $2 and r.cancelled_on is not null
+  union all select a.date, i.number, 'Written off', -a.amount, '/receivables/' || i.id from ar_allocations a join ar_invoices i on i.id = a.invoice_id where a.org_id = $1 and i.customer_id = $2 and a.write_off_journal_id is not null
+  union all select j.date, coalesce(r.number, k.number), '${RATE}', case when j.id = a.journal_id then a.from_amount - a.amount else a.amount - a.from_amount end, '/ledger/journals/' || j.id from ar_allocations a join ar_invoices i on i.id = a.invoice_id left join receipts r on r.id = a.receipt_id left join ar_invoices k on k.id = a.credit_id join journals j on a.journal_id in (j.id, j.reversal_of) where a.org_id = $1 and i.customer_id = $2
+  union all ${givenBack('customer')}`;
+const movements = (ctx: Ctx, who: 'customer' | 'supplier', id: string): Promise<{ date: string; ref: string; what: string; amount: number; href: string }[]> => ctx.db.q(`select * from (${who === 'supplier' ? SUPPLIER : CUSTOMER}) x where x.amount <> 0 or x.what <> '${RATE}' order by x.date, x.ref, x.what = '${RATE}', x.what, x.amount`, [ctx.org.id, id]);
 const buckets = BUCKETS.map((b, i) => col(`b${i}`, i ? `${b} days late` : b, 'money'));
 const aged = (xs: ReturnType<typeof age>, base: string) => make(xs.map((x) => ({ ...x, ...Object.fromEntries(x.buckets.map((v, i) => [`b${i}`, v])) })), [col('party', base === 'suppliers' ? 'Supplier' : 'Customer'), ...buckets, col('total', 'Total', 'money')], { total: [...buckets.map((b) => b.key), 'total'], href: (r) => (base === 'suppliers' ? `/payables/suppliers/${r.party_id}` : `/receivables/customers/${r.party_id}`) });
 
@@ -73,8 +94,8 @@ export const TRADING: Report[] = [
     return make(rows, [col('supplier_ref', 'Invoice'), col('supplier', 'Supplier'), col('invoice_date', 'Dated', 'date'), col('due_date', 'Due', 'date'), col('gross', 'Amount', 'money'), col('po', 'Order'), col('receiver', 'Waiting for'), col('reminders', 'Reminders', 'count'), col('note', 'What is missing')], { href: (r) => `/payables/${r.id}`, total: ['gross'] });
   } },
   { id: 'grni', area: 'Purchasing', title: 'Received but not invoiced', what: 'Goods that have arrived and are accrued because no invoice has been matched to them', needs: [], allow: 'ledger.view', module: 'purchasing', async run(ctx) {
-    const rows = (await grniSchedule(ctx)).map((r) => ({ ...r, order: r.po_number, left: r.received - r.invoiced, vat: r.value - lineTotal(r.received, r.unit_price) + lineTotal(r.invoiced, r.unit_price) }));
-    return make(rows, [col('order', 'Order'), col('supplier', 'Supplier'), col('description', 'Item'), col('received', 'Received', 'qty'), col('invoiced', 'Invoiced', 'qty'), col('unit_price', 'Unit price', 'money'), ...(rows.some((r) => r.vat) ? [col('vat', 'VAT kept in the cost', 'money')] : []), col('value', 'Accrued', 'money')], { href: (r) => `/purchasing/orders/${r.po_id}`, total: ['value'] });
+    const rows = (await grniSchedule(ctx)).map((r) => ({ ...r, order: r.po_number, free: r.not_billed || null, vat: r.value - lineTotal(r.received, r.unit_price) + lineTotal(r.invoiced + r.not_billed, r.unit_price) }));
+    return make(rows, [col('order', 'Order'), col('supplier', 'Supplier'), col('description', 'Item'), col('received', 'Received', 'qty'), col('invoiced', 'Invoiced', 'qty'), ...(rows.some((r) => r.free) ? [col('free', 'Settled without', 'qty')] : []), col('unit_price', 'Unit price', 'money'), ...(rows.some((r) => r.vat) ? [col('vat', 'VAT kept in the cost', 'money')] : []), col('value', 'Accrued', 'money')], { href: (r) => `/purchasing/orders/${r.po_id}`, total: ['value'], notes: rows.some((r) => r.value < 0) ? ['An amount below nothing is a credit that the supplier owes, for something billed that isn\'t here.'] : undefined });
   } },
   { id: 'price-changes', area: 'Purchasing', title: 'Prices that have changed', what: 'Suppliers who now charge a different price for the same thing, and what it has cost', needs: ['range'], allow: 'ap.view', module: 'purchasing', async run(ctx, p) {
     const rows = await priceChanges(ctx, p.from, p.to), up = rows.filter((r) => r.change > 0);
@@ -94,8 +115,8 @@ export const TRADING: Report[] = [
   { id: 'supplier-account', area: 'Suppliers', title: 'Supplier account', what: 'Invoices, credits and payments for one supplier, to compare with their statement', needs: ['range', 'supplier'], allow: 'ap.view', async run(ctx, p) {
     if (!p.supplier) throw new UserError('Choose a supplier.');
     const s = await one<{ name: string }>(ctx, 'select name from suppliers where org_id = $1 and id = $2', [ctx.org.id, p.supplier], 'Choose a supplier.');
-    const all = await ctx.db.q<any>("select i.invoice_date as date, i.supplier_ref as ref, case when i.kind = 'invoice' then 'Invoice' else 'Credit note' end as what, case when i.kind = 'invoice' then i.gross else -i.gross end as amount, '/payables/' || i.id as href from ap_invoices i where i.org_id = $1 and i.supplier_id = $2 and i.status in ('posted','paid') union all select p.date, p.number, 'Payment', -p.amount, '/trail/payment/' || p.id from payments p where p.org_id = $1 and p.supplier_id = $2 union all select p.cancelled_on, p.number, 'Payment undone', p.amount, '/trail/payment/' || p.id from payments p where p.org_id = $1 and p.supplier_id = $2 and p.cancelled_on is not null order by 1, 2, 3", [ctx.org.id, p.supplier]);
-    return { ...statement(all.filter((r) => r.date >= p.from && r.date <= p.to), sum(all.filter((r) => r.date < p.from), (r) => r.amount), p.from, p.to), headline: `${s.name} is owed ${money(sum(all.filter((r) => r.date <= p.to), (r) => r.amount))} at ${showDate(p.to)}` };
+    const all = await movements(ctx, 'supplier', p.supplier);
+    return { ...statement(all.filter((r) => r.date >= p.from && r.date <= p.to), sum(all.filter((r) => r.date < p.from), (r) => r.amount), p.from, p.to), headline: `${isOwed(s.name, sum(all.filter((r) => r.date <= p.to), (r) => r.amount))} at ${showDate(p.to)}` };
   } },
   { id: 'invoices-on-hold', area: 'Suppliers', title: 'Invoices on hold', what: 'Every invoice that is not being paid, and why', needs: [], allow: 'ap.view', async run(ctx) {
     const rows = await ctx.db.q<any>("select i.id, i.number, i.supplier_ref, i.gross - i.paid as amount, i.received_date, i.due_date, i.status, i.disputed, i.hold_reason, s.name as supplier from ap_invoices i join suppliers s on s.id = i.supplier_id where i.org_id = $1 and (i.status in ('on_hold','approval','captured') or (i.disputed and i.status = 'posted')) order by i.due_date, i.number", [ctx.org.id]);
@@ -123,8 +144,8 @@ export const TRADING: Report[] = [
   { id: 'customer-account', area: 'Customers', title: 'Customer account', what: 'Invoices, credits and receipts for one customer', needs: ['range', 'customer'], allow: 'ar.view', module: 'receivables', async run(ctx, p) {
     if (!p.customer) throw new UserError('Choose a customer.');
     const c = await one<{ name: string }>(ctx, 'select name from customers where org_id = $1 and id = $2', [ctx.org.id, p.customer], 'Choose a customer.');
-    const all = await ctx.db.q<any>("select i.invoice_date as date, i.number as ref, case when i.kind = 'invoice' then 'Invoice' else 'Credit note' end as what, case when i.kind = 'invoice' then i.gross else -i.gross end as amount, '/receivables/' || i.id as href from ar_invoices i where i.org_id = $1 and i.customer_id = $2 and i.status <> 'draft' union all select r.date, r.number, 'Received', -r.amount, '/receivables/receipts/' || r.id from receipts r where r.org_id = $1 and r.customer_id = $2 union all select r.cancelled_on, r.number, 'Receipt undone', r.amount, '/receivables/receipts/' || r.id from receipts r where r.org_id = $1 and r.customer_id = $2 and r.cancelled_on is not null union all select a.date, i.number, 'Written off', -a.amount, '/receivables/' || i.id from ar_allocations a join ar_invoices i on i.id = a.invoice_id where a.org_id = $1 and i.customer_id = $2 and a.write_off_journal_id is not null order by 1, 2, 3, 4", [ctx.org.id, p.customer]);
-    return { ...statement(all.filter((r) => r.date >= p.from && r.date <= p.to), sum(all.filter((r) => r.date < p.from), (r) => r.amount), p.from, p.to), headline: `${c.name} owes ${money(sum(all.filter((r) => r.date <= p.to), (r) => r.amount))} at ${showDate(p.to)}` };
+    const all = await movements(ctx, 'customer', p.customer);
+    return { ...statement(all.filter((r) => r.date >= p.from && r.date <= p.to), sum(all.filter((r) => r.date < p.from), (r) => r.amount), p.from, p.to), headline: `${owes(c.name, sum(all.filter((r) => r.date <= p.to), (r) => r.amount))} at ${showDate(p.to)}` };
   } },
   { id: 'sales-by-customer', area: 'Customers', title: 'Sales by customer', what: 'Who the income comes from, before VAT', needs: ['range'], allow: 'ar.view', module: 'receivables', async run(ctx, p) {
     const rows = await ctx.db.q<any>("select c.id, c.name, count(*) filter (where i.kind = 'invoice') as n, sum(case when i.kind = 'invoice' then i.net else -i.net end) as net from ar_invoices i join customers c on c.id = i.customer_id where i.org_id = $1 and i.status <> 'draft' and not i.opening and i.invoice_date between $2 and $3 group by c.id order by net desc, c.name", [ctx.org.id, p.from, p.to]), all = sum(rows, (r) => r.net);

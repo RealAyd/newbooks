@@ -1,7 +1,7 @@
 import { Ctx } from '../context';
 import { one } from '../core';
 import { kindOf, plain } from '../domain/coding';
-import { yearOf } from '../domain/ledger';
+import { type Source, yearOf } from '../domain/ledger';
 import { Result, Row, col } from './types';
 import { addDays, addMonths, Day, monthsBetween, showDate, showMonth, startOfMonth } from '@/lib/dates';
 import { money, qtyText, sum } from '@/lib/money';
@@ -28,12 +28,12 @@ export interface Explained { account: { id: string; code: string; name: string; 
 interface Entry { id: string; journal_id: string; number: string; date: Day; amount: number; source: string; source_id: string | null; supplier: string | null; supplier_id: string | null; customer?: string | null; customer_id?: string | null; description: string; journal_description: string; po_id: string | null; po_number: string | null; ref?: string | null }
 
 /** The document behind a ledger entry, named by the number printed on it. */
-export const DOC = "g.po_id, p.number as po_number, coalesce(bill.supplier_ref, sale.number) as ref";
-export const DOC_FROM = "left join grns g on l.source = 'grn' and g.id = l.source_id left join purchase_orders p on p.id = g.po_id left join ap_invoices bill on l.source in ('ap_invoice','ap_credit') and bill.id = l.source_id left join ar_invoices sale on l.source in ('ar_invoice','ar_credit') and sale.id = l.source_id";
+export const DOC = "p.id as po_id, p.number as po_number, coalesce(bill.supplier_ref, sale.number) as ref";
+export const DOC_FROM = "left join grns g on l.source = 'grn' and g.id = l.source_id left join purchase_orders p on p.id = case when l.source = 'order_closed' then l.source_id else g.po_id end left join ap_invoices bill on l.source in ('ap_invoice','ap_credit') and bill.id = l.source_id left join ar_invoices sale on l.source in ('ar_invoice','ar_credit') and sale.id = l.source_id";
 export function linkFor(e: Pick<Entry, 'source' | 'source_id' | 'journal_id' | 'number' | 'po_id' | 'po_number' | 'ref'>): Link {
   if (['ap_invoice', 'ap_credit'].includes(e.source) && e.source_id) return { label: e.ref ?? e.number, href: `/payables/${e.source_id}` };
   if (['ar_invoice', 'ar_credit'].includes(e.source) && e.source_id) return { label: e.ref ?? e.number, href: `/receivables/${e.source_id}` };
-  if (e.source === 'grn' && e.po_id) return { label: e.po_number!, href: `/purchasing/orders/${e.po_id}` };
+  if (['grn', 'order_closed'].includes(e.source) && e.po_id) return { label: e.po_number!, href: `/purchasing/orders/${e.po_id}` };
   return { label: e.number, href: `/ledger/journals/${e.journal_id}` };
 }
 
@@ -76,7 +76,8 @@ export async function explainAccount(ctx: Ctx, accountId: string, from: Day, to:
     for (const it of items.filter((i) => i.supplier_id === k)) {
       const n = it.lines.filter((x) => x.date >= from), p = it.lines.filter((x) => x.date < from);
       const q1 = sum(n, (x) => x.qty), q0 = sum(p, (x) => x.qty);
-      if (!q1 || !q0 || !months || q0 / months < 2) continue;
+      // More can go back in a month than came in it, and then there is nothing to compare.
+      if (q1 <= 0 || q0 <= 0 || !months || q0 / months < 2) continue;
       const v1 = sum(n, (x) => Math.round(x.qty * x.price)), p0 = sum(p, (x) => x.qty * x.price) / q0, p1 = v1 / q1, usualQty = (q0 * span) / months;
       const price = Math.round(v1 - q1 * p0), volume = Math.round((q1 - usualQty) * p0);
       const at = uniq(n.map((x) => ({ label: x.number, href: `/purchasing/orders/${x.po_id}` }))).slice(0, 3);
@@ -88,6 +89,7 @@ export async function explainAccount(ctx: Ctx, accountId: string, from: Day, to:
     const text = !g.now.length ? (g.party ? `Nothing from ${g.name}, usually about ${money(usual, { round: true })}` : `${g.name.toLowerCase() === account.name.toLowerCase() ? 'None' : `${g.name}: none`} this time, usually about ${money(usual, { round: true })}`)
       : !g.then.length && months ? `${g.name}: ${what || 'a new cost'}, which is not a regular ${account.type === 'income' ? 'item' : 'cost'}`
       : left !== now - usual ? `Other changes with ${g.name}`
+      : now < 0 && usual > 0 ? `${g.name}: ${money(-now, { round: true })} came back, against a usual ${money(usual, { round: true })} ${unit}`
       : `${g.name}: ${money(now, { round: true })} ${unit} against a usual ${money(usual, { round: true })}${what && !what.startsWith(g.name) ? `. ${what}` : ''}`;
     reasons.push({ text, amount: left, links });
   }
@@ -151,7 +153,16 @@ export function accountTable(e: Explained): Result {
 }
 
 export interface Movement { account: { id: string; code: string; name: string; type: string }; from: Day; to: Day; opening: number; closing: number; rows: { what: string; amount: number; count: number; links: Link[] }[] }
-const SOURCE: Record<string, string> = { accrual: 'Accruals posted', reversal: 'Reversed', grn: 'Goods received', ap_invoice: 'Supplier invoices', ap_credit: 'Supplier credit notes', payment: 'Payments to suppliers', payment_run: 'Payments to suppliers', ar_invoice: 'Sales invoices', ar_credit: 'Credit notes to customers', receipt: 'Received from customers', bank: 'Bank entries', depreciation: 'Depreciation', disposal: 'Disposals', prepayment: 'Moved to the months they cover', manual: 'Journals', vat_return: 'VAT returns', bursary: 'Bursaries approved', write_off: 'Written off', opening: 'Brought forward', opening_item: 'Brought forward' };
+/** The same as SOURCES, for many entries at once. */
+const SEVERAL: Record<Source, string> = {
+  manual: 'Journals', opening: 'Brought forward', opening_item: 'Brought forward', reversal: 'Reversed',
+  grn: 'Goods received', order_closed: 'Orders closed with nothing more to come', ap_invoice: 'Supplier invoices', ap_credit: 'Supplier credit notes', payment: 'Payments to suppliers', payment_run: 'Payments to suppliers',
+  ar_invoice: 'Sales invoices', ar_credit: 'Credit notes to customers', receipt: 'Received from customers', refund: 'Paid back', write_off: 'Written off', bank: 'Bank entries',
+  accrual: 'Accruals posted', prepayment: 'Moved to the months they cover', depreciation: 'Depreciation', disposal: 'Disposals', revaluation: 'Month end exchange rates', exchange: 'Exchange differences',
+  stock_issue: 'Cost of stock sold', stock_adjust: 'Stock written off or found', stock_count: 'Stock counts', stock_opening: 'Stock already held', stock_price: 'Changes in what stock cost',
+  payroll: 'Pay runs', pay_payment: 'Pay and deductions paid', vat_return: 'VAT returns', import_vat: 'VAT on goods from abroad', bursary: 'Bursaries approved',
+};
+const several = (s: string): string => SEVERAL[s as Source] ?? s;
 /** Everything that moved a balance between two dates, grouped by what it was. Opening plus the rows is always closing. */
 export async function explainMovement(ctx: Ctx, accountId: string, from: Day, to: Day): Promise<Movement> {
   const account = await one<{ id: string; code: string; name: string; type: string }>(ctx, 'select id, code, name, type from accounts where org_id = $1 and id = $2', [ctx.org.id, accountId], 'Choose an account.');
@@ -163,7 +174,7 @@ export async function explainMovement(ctx: Ctx, accountId: string, from: Day, to
      where l.org_id = $1 and l.account_id = $2 and l.date between $3 and $4 order by l.date, l.number, l.line_no`, [ctx.org.id, accountId, from, to]);
   const by = new Map<string, { what: string; amount: number; count: number; all: Entry[] }>();
   for (const e of es) {
-    const kind = e.source === 'reversal' ? `${SOURCE[e.reversed ?? ''] ?? 'Entries'}, reversed` : SOURCE[e.source] ?? e.source;
+    const kind = e.source === 'reversal' ? `${e.reversed ? several(e.reversed) : 'Entries'}, reversed` : several(e.source);
     const who = ['manual', 'bank', 'accrual', 'reversal'].includes(e.source) ? (e.supplier ?? plain(e.source === 'bank' ? e.journal_description : e.journal_description.replace(/^Reversal of [A-Z]+-\d+[:,]?\s*/i, ''))) : e.supplier;
     const what = who ? `${kind}: ${who}` : kind, v = by.get(what) ?? { what, amount: 0, count: 0, all: [] };
     v.amount += sign * e.amount; v.count++; v.all.push(e); by.set(what, v);

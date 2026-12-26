@@ -1,10 +1,10 @@
 import { type Ctx, UserError, asSystem, inTx, need, usesCurrencies } from '../context';
 import { audit, automated, finishTasks, maybe, one, raiseTask } from '../core';
-import type { Check } from './close';
+import { type Check, closeChecks } from './close';
 import { company, type Details, inOffice, missing, named, type OfficerRow, officers } from './company';
 import { remind as remindHouse } from './accounts-filing';
 import { type ForAccounts, forAccounts, startReturn } from './ct-return';
-import { type Account, control, isDirectors, post } from './ledger';
+import { type Account, control, isDirectors, type Period, post } from './ledger';
 import { type AccountsIn, accountsPage, type Officer, type Small, type Told } from '../filing/accounts';
 import { payBy, taxPeriods } from '../filing/computation';
 import { type Amounts, ASKED, counts, type Figures, firstEnd, type Framework, type Size, sizeOf, spanOf, totals, whole, yearOf } from '../filing/figures';
@@ -194,6 +194,7 @@ export interface Made {
   /** What each kind of equipment began with is known, and agrees with last year's accounts. */
   assets: { known: boolean; off: number };
   told: Told; tax: ForAccounts; returns: ReturnRef[]; overdrawn: Overdrawn[]; people: number | null; /** Something happened that company law counts. */ busy: boolean;
+  /** The last month, when it is closed and has to be opened for the tax, and the months closed since. */ opens: { month: string; later: string[] } | null;
 }
 /** Rounding, kept up for years, can take the ledger this many pounds away from the figures that were signed. */
 const NEAR = 5;
@@ -221,7 +222,7 @@ async function startOf(ctx: Ctx, row: Row, first: boolean, before: Figures | nul
 export async function made(ctx: Ctx, id: string): Promise<Made> {
   const row = await rowOf(ctx, id), c = await company(ctx), all = await officers(ctx), last = await rowEnding(ctx, addDays(row.starts_on, -1)), first = !last && c.formed_on === row.starts_on;
   const s = { from: row.starts_on, to: row.ends_on }, returns = await returnsOf(ctx, id), a = row.answers;
-  const about = { row, company: c, officers: all, first, last, returns, overdrawn: await overdrawn(ctx, s.from, s.to), people: await peopleIn(ctx, s.from, s.to), busy: await busy(ctx, s.from, s.to) };
+  const about = { row, company: c, officers: all, first, last, returns, overdrawn: await overdrawn(ctx, s.from, s.to), people: await peopleIn(ctx, s.from, s.to), busy: await busy(ctx, s.from, s.to), opens: await opensFor(ctx, s.to) };
   if (row.kept) return { ...about, figures: row.kept.now, leaves: row.kept.leaves, before: row.kept.before, told: row.kept.told, off: null, assets: { known: true, off: 0 }, tax: await forAccounts(ctx, row, row.kept.now, returns) };
   const before = last ? last.kept?.now ?? (await made(ctx, last.id)).figures : a.before ? typedFigures(a.before, spanBefore(row, c.formed_on)) : null;
   const held = await heldFor(ctx, s.from, s.to), start = await startOf(ctx, row, first, before, held), sold = await soldFrom(ctx, s.from, s.to);
@@ -233,6 +234,15 @@ export async function made(ctx: Ctx, id: string): Promise<Made> {
   const small = row.framework === 'small' && { small: { ...a.small, tax: tax.note, tax_before: last?.kept?.told.small?.tax ?? null } };
   return { ...about, figures, leaves, before, off: signed === null || near ? null : { ledger: plain.figures.opening, signed }, assets: { known: start.known, off: start.off }, told: { ...a.told, ...small }, tax };
 }
+async function opensFor(ctx: Ctx, day: Day): Promise<Made['opens']> {
+  const [last, ...since] = await ctx.db.q<{ name: string; start_date: Day }>("select name, start_date from periods where org_id = $1 and status = 'closed' and end_date >= $2 order by start_date", [ctx.org.id, day]);
+  return last && last.start_date <= day ? { month: last.name, later: since.map((p) => p.name) } : null;
+}
+/** What opening a closed month for the tax does to the months closed since. Nothing when it is the last one that is closed. */
+export const alsoChanges = (o: Made['opens']): string => {
+  const n = o?.later.length;
+  return n ? ` What is owed at the end of ${n === 1 ? `${o.later[0]}, which is` : `${o.later[0]} to ${o.later[n - 1]}, which are`} closed as well, changes by the same amount.` : '';
+};
 async function otherEquity(ctx: Ctx, s: Span, held: Held[]): Promise<number> {
   const mine = held.filter((h) => h.type === 'equity' && !['retained', 'dividends'].includes(headingOf(h))), moved = await ctx.db.q<{ n: number }>("select coalesce(sum(amount), 0) as n from ledger_lines where org_id = $1 and account_id = any($2::uuid[]) and date between $3 and $4 and source <> 'opening'", [ctx.org.id, mine.map((m) => m.id), s.from, s.to]);
   return Math.round((moved[0].n - sum(mine, (m) => m.amount)) / 100);
@@ -263,9 +273,10 @@ export async function checks(ctx: Ctx, m: Made): Promise<Check[]> {
   add('company', 'The company\'s details', lacks.length ? `Still to fill in: ${listed(lacks)}.` : '', `${c.name}, number ${c.number}.`, { href: '/yearly/company' });
   const directors = m.officers.filter((o) => o.role === 'director'), during = directors.filter((o) => o.starts_on <= row.ends_on && (!o.ends_on || o.ends_on >= row.starts_on));
   add('directors', 'Everybody who was a director', !during.length ? `Nobody is down as a director in this ${span}.` : !directors.some((o) => inOffice(o, ctx.today)) && 'Nobody is down as a director now, so nobody can sign.', `${few(during.map((o) => o.name), 4)}.`, { href: '/yearly/company' });
-  // A month that nothing was ever entered in needs nobody's checks. Those are closed when the accounts are approved.
+  // A month that nothing was ever entered in needs nobody's checks. Those are closed when the accounts are approved. Months before the
+  // year count too, because whatever goes into one of them changes what this year began with.
   const open = await ctx.db.q<{ name: string; used: boolean }>(`select p.name, exists (select 1 from journals j where j.org_id = p.org_id and j.period_id = p.id and j.status <> 'rejected') as used
-    from periods p where p.org_id = $1 and p.status = 'open' and p.start_date <= $2 and p.end_date >= $3 order by p.start_date`, [ctx.org.id, row.ends_on, row.starts_on]), busy = open.filter((p) => p.used);
+    from periods p where p.org_id = $1 and p.status = 'open' and p.start_date <= $2 order by p.start_date`, [ctx.org.id, row.ends_on]), busy = open.filter((p) => p.used);
   add('months', 'Every month closed', row.ends_on >= ctx.today ? `The ${span} ends on ${showDate(row.ends_on)}. These figures are only what has happened so far.` : busy.length > 0 && `${few(busy.map((p) => p.name), 3)} ${busy.length === 1 ? 'is' : 'are'} still open.`,
     open.length ? `Every month with something in it is closed. NewBooks closes the ${open.length === 1 ? 'one' : open.length} that nothing was posted to when the accounts are approved.` : `Nothing can change in the ${span} any more.`, { href: '/close' });
   const held = await heldFor(ctx, row.starts_on, row.ends_on), waiting = held.find((h) => h.control === 'suspense');
@@ -424,14 +435,21 @@ export async function postDeferred(ctx: Ctx, id: string): Promise<{ number: stri
     return { number: j.number, amount: diff };
   });
 }
+/**
+ * The one entry that goes into a month after it has been closed, because the tax is worked out from the figures for the year. The month
+ * is checked before and after, as it is whenever it is closed, so the entry can't leave something wrong in it that wasn't there.
+ */
 async function yearEndEntry(c: Ctx, row: Row, j: { description: string; lines: { accountId: string; debit?: number; credit?: number }[] }): Promise<{ id: string; number: string }> {
-  const p = await one<{ id: string; name: string; status: 'open' | 'closed' }>(c, 'select id, name, status from periods where org_id = $1 and $2::date between start_date and end_date for update', [c.org.id, row.ends_on]);
+  const p = await one<Period>(c, 'select * from periods where org_id = $1 and $2::date between start_date and end_date for update', [c.org.id, row.ends_on]);
   if (p.status === 'open') return post(c, { date: row.ends_on, source: 'manual', ...j });
   need(c, 'period.close');
+  const wrong = async () => (await closeChecks(c, p)).filter((k) => k.state === 'todo'), before = new Set((await wrong()).map((k) => k.key)), more = alsoChanges(await opensFor(c, row.ends_on));
   await c.db.q("update periods set status = 'open' where id = $1", [p.id]);
   const done = await post(c, { date: row.ends_on, source: 'manual', ...j });
   await c.db.q("update periods set status = 'closed' where id = $1", [p.id]);
-  await audit(c, 'period', p.id, 'reopened', `${p.name} was opened to post ${done.number}, ${j.description.charAt(0).toLowerCase()}${j.description.slice(1)}, and closed again`);
+  const now = (await wrong()).filter((k) => !before.has(k.key));
+  if (now.length) throw new UserError(`${p.name} couldn't be closed again with this entry in it. ${now.map((k) => `${k.title}: ${k.detail}`).join(' ')}`);
+  await audit(c, 'period', p.id, 'reopened', `${p.name} was opened to post ${done.number}, ${j.description.charAt(0).toLowerCase()}${j.description.slice(1)}, and closed again${more && `.${more}`}`);
   return done;
 }
 
@@ -447,7 +465,7 @@ export async function approveAccounts(ctx: Ctx, id: string, x: { on: Day; by: st
     if (!who || who.role !== 'director' || !inOffice(who, x.on)) throw new UserError(`Choose somebody who was a director on ${showDate(x.on)}.`);
     const all = accountsIn(m, x, c.today), kept: Kept = { now: m.figures, before: m.before, told: m.told, leaves: m.leaves };
     // Whatever is still open has nothing in it, or the checks would have said so. Closing it keeps anything from being posted into the year later.
-    const shut = await c.db.q<{ name: string }>("update periods set status = 'closed', closed_at = nb_now(), closed_by = $4 where org_id = $1 and status = 'open' and start_date <= $2 and end_date >= $3 returning name", [c.org.id, row.ends_on, row.starts_on, c.userId]);
+    const shut = await c.db.q<{ name: string }>("update periods set status = 'closed', closed_at = nb_now(), closed_by = $3 where org_id = $1 and status = 'open' and start_date <= $2 returning name", [c.org.id, row.ends_on, c.userId]);
     if (shut.length) await audit(c, 'yearly_accounts', id, 'months closed', `${shut.length === 1 ? `${shut[0].name}, which had nothing in it, was` : `${shut.length} months with nothing in them were`} closed with the accounts to ${showDate(row.ends_on)}`);
     await c.db.q("update yearly_accounts set status = 'approved', figures = $2, document = $3, public_document = $4, approved_on = $5, signed_by = $6, approved_by = $7, approved_at = nb_now() where id = $1",
       [id, JSON.stringify(kept), accountsPage(all, 'members'), forCompaniesHouse(accountsPage(all, 'public')), x.on, x.by, c.userId]);

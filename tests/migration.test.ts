@@ -13,7 +13,7 @@ import { recordReceipt as receiveGoods } from '@/server/domain/purchasing';
 import { importStatement, reconcile } from '@/server/domain/banking';
 import { recordReceipt } from '@/server/domain/receivables';
 import { movesDue, offSchedule, schedule } from '@/server/domain/advance';
-import { depreciationDue } from '@/server/domain/assets';
+import { addAsset, depreciationDue } from '@/server/domain/assets';
 import { periodFor } from '@/server/domain/ledger';
 import { search } from '@/server/domain/documents';
 import { trail } from '@/server/domain/trail';
@@ -243,5 +243,31 @@ describe('stock that comes with a move', () => {
     // Twenty pounds of the glue was in the ledger. The other ten wasn't, so that goes in against suspense.
     expect(await openStock(on, { itemId: glue, qty: 6, value: 30_00, date: on.today })).toBe(10_00);
     expect(await stockAgrees(on)).toMatchObject({ items: 410_00, ledger: 410_00 });
+  });
+});
+
+describe('moving what is kept for years', () => {
+  const OWNED = `Account code,Account name,Debit,Credit
+10,Leasehold Improvements,"20,000.00",
+11,Leasehold Improvements Depreciation,,5000.00
+20,Computer Equipment,3600.00,
+21,Computer Equipment Depreciation,,1200.00
+1200,Business Current Account,"1,000.00",
+3000,Ordinary Share Capital,,100.00
+3200,Profit and Loss Account,,"18,300.00"
+`;
+  it('goes on when the file leaves something out, says what, and month end asks until it is on the register', async () => {
+    const w = await world({ today: '2026-10-05' }), c = (await ctxFor(w.db, w.org.id, w.as('manager').userId!, '2026-10-05'))!, id = await createProject(c, { name: '', source: 'LedgerPro', cutover: '2026-09-30' });
+    await addFile(c, id, 'trial_balance', 'tb.csv', OWNED); await addFile(c, id, 'assets', 'assets.csv', 'Name,Account,Acquired,Cost,Depreciation,Life months\nServer,20,01/10/2025,3600.00,1200.00,36');
+    await saveMapping(c, id, { ...(await getProject(c, id)).mapping, '10': '0010', '11': '0011', '20': '0020', '21': '0021', '3200': '3100' });
+    const r = await rehearse(c, id); expect(r.checks.filter((k) => k.state === 'fail')).toEqual([]);
+    expect(r.checks.find((k) => k.key === 'assets')).toMatchObject({ state: 'pass', detail: '1 asset agrees to the ledger.' });
+    expect(r.checks.find((k) => k.key === 'unregistered')).toMatchObject({ state: 'note', rows: ['0010 Leasehold improvements: cost: £20,000.00', '0011 Leasehold improvements: depreciation: £5,000.00'] });
+    // Depreciation can't be worked out for what isn't on the register, so nobody is told that everything agrees.
+    expect(r.checks.find((k) => k.key === 'controls')!.detail).not.toContain('Fixed assets');
+    expect((await commitMigration(c, id)).passed).toBe(true);
+    const off = async () => (await controlChecks(c, c.today)).filter((k) => k.difference).map((k) => [k.name, k.ledger, k.detail]);
+    expect(await off()).toEqual([['0010 Leasehold improvements: cost', 20_000_00, 0], ['0011 Leasehold improvements: depreciation', -5_000_00, 0]]);
+    await addAsset(c, { name: 'Workshop floor', costAccountId: w.acc('0010'), acquired: '2024-10-01', cost: 20_000_00, lifeMonths: 96, accumulated: 5_000_00 }); expect(await off()).toEqual([]);
   });
 });

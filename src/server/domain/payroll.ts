@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Ctx, UserError, asSystem, inTx, need } from '../context';
 import { audit, automated, finishTasks, insertAll, knowsFiles, maybe, nextNumber, one, raiseTask, signOff, turnedDown, unsend } from '../core';
-import { NewJournal, post, postingDate, reverse } from './ledger';
+import { NewJournal, chosen, post, postingDate, reverse } from './ledger';
 import { onPaper, paperwork, sendSlips, takeBack } from './pay-papers';
 import { remindHmrc } from './paye-filing';
 import { EmployeeRow, EmployerRow, STANDS, ScheduleRow, asEmployer, cameWithPay, decideAll, employer, fullName, load, payAccounts, schedules, theEmployer, yearFor } from './pay-records';
@@ -229,6 +229,7 @@ export async function typeLine(ctx: Ctx, l: LineIn): Promise<void> {
     const amount = minus ? -Math.abs(worked) : old?.kind === 'away' ? -worked : worked, name = (l.name ?? '').trim() || old?.name || k.name, note = l.note?.trim() || null;
     if (old && !old.key.startsWith('own:') && kind !== 'hours' && !note) throw new UserError('Say why it should be different from what NewBooks worked out.');
     if (kind === 'expenses' && !(l.accountId ?? old?.account_id)) throw new UserError('Choose the account the expenses belong to.');
+    if (l.accountId) await chosen(c, l.accountId);
     if (old) await c.db.q('update payslip_lines set amount = $2, quantity = $3, rate = $4, name = $5, note = $6, was = case when by_hand is null then amount else was end, by_hand = $7, account_id = coalesce($8, account_id) where id = $1', [old.id, amount, quantity ?? old.quantity, rate, name, note, c.userId, l.accountId ?? null]);
     else await c.db.q('insert into payslip_lines (org_id, payslip_id, line_no, key, kind, name, amount, quantity, rate, account_id, by_hand, note) select $1, $2, coalesce(max(line_no), 0) + 1, $3, $4, $5, $6, $7, $8, $9, $10, $11 from payslip_lines where payslip_id = $2', [c.org.id, s.id, `own:${randomUUID()}`, kind, name, amount, quantity, rate, l.accountId ?? null, c.userId, note]);
     await refresh(c, r.id);

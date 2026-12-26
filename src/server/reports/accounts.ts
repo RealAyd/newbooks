@@ -1,6 +1,6 @@
 import { Ctx, UserError } from '../context';
 import { one } from '../core';
-import { Account, FS, FsLine, Statement, activity, balanceSheet, lineLabel, periods, profitAndLoss, trialBalance, yearOf } from '../domain/ledger';
+import { Account, FS, FsLine, Statement, activity, balanceSheet, lineLabel, periods, profitAndLoss, sourceName, trialBalance, yearOf } from '../domain/ledger';
 import { advanceMovement, offSchedule, says } from '../domain/advance';
 import { controlChecks } from '../domain/close';
 import { MOST, Report, Result, Row, Value, col, cutOff, make } from './types';
@@ -125,7 +125,6 @@ export const ACCOUNTS: Report[] = [
   } },
   { id: 'journals', area: 'Accounts', title: 'Journals posted', what: 'Every entry in the ledger, who prepared it and who approved it', needs: ['range'], allow: 'ledger.view', async run(ctx, p) {
     const rows = await ctx.db.q<any>(`select j.id, j.number, j.date, j.description, j.source, c.name as prepared, a.name as approved, (select sum(debit) from journal_lines l where l.journal_id = j.id) as amount from journals j left join users c on c.id = j.created_by left join users a on a.id = j.posted_by where j.org_id = $1 and j.status = 'posted' and j.date between $2 and $3 order by j.date desc, j.number desc limit ${MOST}`, [ctx.org.id, p.from, p.to]);
-    return make(rows.map((r) => ({ ...r, source: SOURCES[r.source] ?? r.source, prepared: r.prepared ?? 'NewBooks', approved: r.source === 'Journal' || r.source === 'manual' ? r.approved : null })), [col('number', 'Number'), col('date', 'Date', 'date'), col('description', 'Description'), col('source', 'From'), col('prepared', 'Prepared by'), col('approved', 'Approved by'), col('amount', 'Amount', 'money')], { href: (r) => `/ledger/journals/${r.id}`, notes: cutOff(rows) });
+    return make(rows.map((r) => ({ ...r, source: sourceName(r.source), prepared: r.prepared ?? 'NewBooks', approved: r.source === 'Journal' || r.source === 'manual' ? r.approved : null })), [col('number', 'Number'), col('date', 'Date', 'date'), col('description', 'Description'), col('source', 'From'), col('prepared', 'Prepared by'), col('approved', 'Approved by'), col('amount', 'Amount', 'money')], { href: (r) => `/ledger/journals/${r.id}`, notes: cutOff(rows) });
   } },
 ];
-export const SOURCES: Record<string, string> = { manual: 'Journal', grn: 'Goods received', ap_invoice: 'Supplier invoice', ap_credit: 'Supplier credit note', payment: 'Payment', payment_run: 'Payment run', ar_invoice: 'Sales invoice', ar_credit: 'Credit note', receipt: 'Customer receipt', write_off: 'Write-off', reversal: 'Reversal', bank: 'Bank', depreciation: 'Depreciation', disposal: 'Disposal', accrual: 'Accrual', prepayment: 'Paid in advance', vat_return: 'VAT return', bursary: 'Bursary', opening: 'Opening balances', opening_item: 'Opening balances', payroll: 'Pay run', pay_payment: 'Pay and deductions paid' };

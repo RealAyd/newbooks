@@ -3,7 +3,7 @@ import { limitOf, linkTo, More } from '@/components/list';
 import { Table } from '@/components/table';
 import { Go, Page, Status, Tabs } from '@/components/ui';
 import { allowed, byOnePerson } from '@/server/context';
-import { SOURCES } from '@/server/reports/accounts';
+import { sourceName } from '@/server/domain/ledger';
 import { Query, query, screen } from '@/server/session';
 
 const PATH = '/ledger/journals';
@@ -18,7 +18,7 @@ export default async function Journals({ searchParams }: { searchParams: Query }
     <form className="filters" action={PATH}><label className="field search"><span>Find by number or description</span><input type="search" name="q" defaultValue={q.q} /></label>{q.view && <input type="hidden" name="view" value={view} />}<button className="btn" type="submit">Find</button></form>
     <Tabs label="Views" on={view} items={Object.entries(VIEWS).map(([key, [label]]) => ({ key, label, count: t[key], href: linkTo(PATH, { q: q.q, view: key }) }))} />
     <Table caption="Journals" rows={rows.slice(0, n)} href={(j) => `/ledger/journals/${j.id}`} empty={q.q ? 'No journal matches that.' : view === 'waiting' ? 'Nothing is waiting for approval.' : 'No journals yet.'}
-      cols={[{ key: 'number', label: 'Journal' }, { key: 'date', label: 'Date', kind: 'date' }, { key: 'description', label: 'What it is for', wide: true }, { key: 'source', label: 'From', cell: (j) => SOURCES[j.source] ?? j.source }, { key: 'who', label: 'Prepared by', cell: (j) => (j.source === 'manual' ? <>{j.prepared}{j.status === 'posted' && j.posted && <span className="sub">{`Approved by ${j.posted}`}</span>}</> : 'NewBooks') }, { key: 'amount', label: 'Amount', kind: 'money' }, { key: 'status', label: 'Status', cell: (j) => <Status of="journal" is={j.status} /> }]} />
+      cols={[{ key: 'number', label: 'Journal' }, { key: 'date', label: 'Date', kind: 'date' }, { key: 'description', label: 'What it is for', wide: true }, { key: 'source', label: 'From', cell: (j) => sourceName(j.source) }, { key: 'who', label: 'Prepared by', cell: (j) => (j.source === 'manual' ? <>{j.prepared}{j.status === 'posted' && j.posted && <span className="sub">{`Approved by ${j.posted}`}</span>}</> : 'NewBooks') }, { key: 'amount', label: 'Amount', kind: 'money' }, { key: 'status', label: 'Status', cell: (j) => <Status of="journal" is={j.status} /> }]} />
     <More rows={rows} n={n} q={{ ...q, view }} path={PATH} />
     {allowed(c, 'reports.view') && <p className="more"><Link href="/reports/manual-journals">Every journal entered by a person this year</Link></p>}
   </Page>;

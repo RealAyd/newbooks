@@ -51,8 +51,8 @@ export async function checkSeed(day: Day, twice = false): Promise<void> {
       }
     }
     expect(await totalsOff(db)).toEqual([]);
-    const one = await db.q('select po_line_id, received, invoiced from po_line_position order by 1'); expect(one.length).toBeGreaterThan(40);
-    expect(await db.q('select po_line_id, received, invoiced from po_line_positions order by 1')).toEqual(one);
+    const one = await db.q('select po_line_id, received, invoiced, not_billed from po_line_position order by 1'); expect(one.length).toBeGreaterThan(40);
+    expect(await db.q('select po_line_id, received, invoiced, not_billed from po_line_positions order by 1')).toEqual(one);
     const late = await db.q("select summary from audit_log where at >= $1::date", [day]);
     expect(late, 'nothing is recorded as happening today or later').toEqual([]);
     expect((await db.q("select count(*) as n from messages where direction = 'out' and status in ('queued','failed')"))[0].n).toBe(0);

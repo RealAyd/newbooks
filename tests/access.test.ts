@@ -52,8 +52,10 @@ describe('keeping organisations and roles apart', () => {
     expect(await search(a.as('manager'), 'private work')).toHaveLength(1); expect(await search(b.as('manager'), 'private work')).toEqual([]);
     await expect(trail(b.as('manager'), 'ap_invoice', i.id)).rejects.toThrow(/not found/);
     await expect(captureInvoice(b.as('assistant'), { supplierId: a.supplier.small, supplierRef: 'X', invoiceDate: '2026-10-01', lines: [{ description: 'x', qty: 1, unitPrice: 1, taxCode: 'O', accountId: b.acc('7300') }] })).rejects.toThrow(/Choose a supplier/);
+    const theirs = (accountId: string) => captureInvoice(b.as('assistant'), { supplierId: b.supplier.small, supplierRef: 'X', invoiceDate: '2026-10-01', lines: [{ description: 'x', qty: 1, unitPrice: 100, taxCode: 'O', accountId }] });
+    await expect(theirs(a.acc('7300'))).rejects.toThrow('Choose an account for x.');
     // Even a query that forgot to check would be stopped by the foreign key.
-    await expect(captureInvoice(b.as('assistant'), { supplierId: b.supplier.small, supplierRef: 'X', invoiceDate: '2026-10-01', lines: [{ description: 'x', qty: 1, unitPrice: 100, taxCode: 'O', accountId: a.acc('7300') }] })).rejects.toThrow(/foreign key/);
+    const own = await theirs(b.acc('7300')); await expect(b.db.q('update ap_invoice_lines set account_id = $2 where invoice_id = $1', [own.id, a.acc('7300')])).rejects.toThrow(/foreign key/);
     expect(await ctxFor(a.db, b.org.id, a.as('manager').userId!)).toBeNull();
   });
   it('gives each role only its own work', () => {

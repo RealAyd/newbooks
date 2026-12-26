@@ -9,12 +9,12 @@ import { Facts, Go, Head, Note, Sect, Status } from '@/components/ui';
 import { allowed, UserError } from '@/server/context';
 import { one, second, whose } from '@/server/core';
 import { background } from '@/server/domain/again';
-import { FATE, OUT_BY, correctable } from '@/server/domain/ledger';
+import { FATE, OUT_BY, correctable, sourceName } from '@/server/domain/ledger';
 import { eventsFor, trail } from '@/server/domain/trail';
-import { SOURCES } from '@/server/reports/accounts';
 import { found, idOf, screen } from '@/server/session';
 import { showDate } from '@/lib/dates';
 import { money, sum } from '@/lib/money';
+import { lower } from '@/lib/words';
 
 export default async function JournalPage({ params }: { params: Promise<{ id: string }> }) {
   const c = await screen('ledger.view'), id = await idOf(params);
@@ -34,7 +34,7 @@ export default async function JournalPage({ params }: { params: Promise<{ id: st
   const ends = j.undone && !j.taken_out, own = j.status === 'pending' && j.created_by === c.userId, fix = draft && correctable(c, j as never), correct = `/ledger/journals/new?instead=${id}`, closed = j.period_status === 'closed';
   const Correct = () => (fix ? <div className="buttons"><Go href={correct}>Correct it and send it again</Go></div> : null);
   return <div className="page">
-    <Head part="journal" kind={manual ? 'Journal' : `Journal, ${(SOURCES[j.source] ?? j.source).toLowerCase()}`} number={j.number} title={j.description} back={{ href: '/ledger/journals', label: 'Journals' }} status={<Status of="journal" is={j.status} />} lead={`${money(total)} on ${showDate(j.date)}.`}
+    <Head part="journal" kind={manual ? 'Journal' : `Journal, ${lower(sourceName(j.source))}`} number={j.number} title={j.description} back={{ href: '/ledger/journals', label: 'Journals' }} status={<Status of="journal" is={j.status} />} lead={`${money(total)} on ${showDate(j.date)}.`}
       actions={<>{own && fix && <><Go plain href={correct}>Correct it</Go><Form act={takeBack} className="plain-form" sure={`Withdraw ${j.number}?`}><input type="hidden" name="id" value={id} /><Send kind="plain">Withdraw</Send></Form></>}{manual && draft && j.status === 'posted' && !j.taken_out && <Go plain href={`/ledger/journals/new?from=${id}`}>Use this journal again</Go>}</>} />
     {from && <Slips slips={from.slips} />}
     <div className="main-side sect">

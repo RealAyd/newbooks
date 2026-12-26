@@ -1,6 +1,7 @@
 import { Ctx, UserError, asSystem, inTx, need } from '../context';
 import { audit, finishTasks, maybe, nextNumber, one, raiseTask } from '../core';
 import { AbsenceRow, EmployeeRow, STANDS, ScheduleRow, TOLD, absencesOf, cameWithPay, decideAll, employer, fullName, load, payAccounts, schedules, theEmployer } from './pay-records';
+import { chosen } from './ledger';
 import { redraft } from './payroll';
 import { paperwork } from './pay-papers';
 import { FREQUENCIES, Frequency, Period, periodOn, taxYear, taxYearName, taxYearStart } from '../payroll/calendar';
@@ -349,7 +350,7 @@ export async function addItem(ctx: Ctx, id: string, i: ItemIn): Promise<void> {
   if (i.kind === 'expenses' && !i.accountId) throw new UserError('Choose the account the expenses belong to.');
   await inTx(ctx, async (c) => {
     const p = await getPerson(c, id);
-    if (i.accountId) await one(c, 'select id from accounts where org_id = $1 and id = $2', [c.org.id, i.accountId], 'Choose an account.');
+    if (i.accountId) await chosen(c, i.accountId);
     await c.db.q('insert into employee_items (org_id, employee_id, kind, name, amount, starts_on, ends_on, stop_at, account_id, created_by) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)', [c.org.id, id, i.kind, clean(i.name), i.amount, i.from, i.to ?? null, i.stopAt ?? null, i.accountId ?? null, c.userId]);
     await audit(c, 'employee', id, 'updated', `${fullName(p)}: ${clean(i.name)} added from ${showDate(i.from)}`);
     await redraft(c);

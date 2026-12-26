@@ -27,6 +27,10 @@ describe('names in bank text', () => {
   it('needs a short name to be a word of its own', () => {
     expect(naming('Arts Ltd')('PARTSCENTRE 22')).toBe(false); expect(naming('Arts Ltd')('BGC ARTS 22')).toBe(true); expect(naming('B and Q plc')('B AND Q LEEDS')).toBe(true);
     expect(naming('A1 Ltd')('A1 MOTORWAY')).toBe(false);
+    // Banks write "&" as "and", or leave it out, and so do the people who type names in.
+    for (const said of ['FASTER PAYMENT LINDEN AND ROWE REFUND', 'LINDEN & ROWE SOL', 'LINDEN&ROWE', 'BGC LINDEN ROWE 22']) expect(naming('Linden & Rowe Solicitors LLP')(said), said).toBe(true);
+    for (const said of ['MARKS&SPENCER LEEDS', 'MARKS AND SPENCER', 'MARKS SPENCER PLC']) expect(naming('Marks and Spencer plc')(said), said).toBe(true);
+    expect(naming('B & Q plc')('B&Q LEEDS')).toBe(true); expect(naming('B & Q plc')('B AND Q LEEDS')).toBe(true); expect(naming('B & Q plc')('BQ 22')).toBe(false); expect(naming('Linden & Rowe')('LINDEN HOMES')).toBe(false);
   });
 });
 

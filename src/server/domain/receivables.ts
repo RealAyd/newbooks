@@ -1,10 +1,11 @@
 import { Ctx, UserError, asSystem, inTx, need } from '../context';
 import { audit, automated, finishTasks, maybe, nextNumber, noEmail, one, raiseTask, readdress, sendMessage } from '../core';
-import { control, post, postingDate, reverse, Line } from './ledger';
+import { chosen, control, post, postingDate, reverse, Line } from './ledger';
 import { afterCredit } from './advance';
 import { coverOf, schoolYear } from './cover';
 import { sold } from './stock';
 import { exchangeLine, linesInPounds, mayUse, rateOn } from './currencies';
+import { refundOn, toAllocate } from './refunds';
 import { TAX, buyOnly, isTaxCode, registered, vatOn } from './tax-codes';
 import { HOME, cash, foreign, inOwn, own, partOf, rateFrom, rateText, toPounds, totals } from '@/lib/currency';
 import { addDays, Day, daysBetween, isDay, showDate } from '@/lib/dates';
@@ -36,11 +37,13 @@ export async function createSale(ctx: Ctx, s: NewSale, issue = true): Promise<{ 
     const cust = await one(c, 'select * from customers where org_id = $1 and id = $2', [c.org.id, s.customerId], 'Choose a customer.');
     const net = sum(lines, (l) => l.net), vat = sum(lines, (l) => l.vat), gross = net + vat;
     if (gross <= 0) throw new UserError('The total must be more than zero.');
+    for (const l of lines) await chosen(c, l.accountId, `Choose an income account for ${l.description}.`, 'an income account');
     if (vat && kind === 'invoice' && !registered(c.org, s.date)) throw new UserError(`${c.org.name} ${c.org.vat_number ? `wasn't registered for VAT on ${showDate(s.date)}` : 'has no VAT number'}, so it can't charge VAT. ${c.org.vat_number ? 'Choose Outside VAT.' : 'Choose No VAT, or add the number in Settings.'}`);
     let rate: number | null = null;
     if (kind === 'credit_note') {
       if (!s.creditsInvoiceId) throw new UserError('Choose the invoice this credit note is for.');
       const i = await one(c, "select * from ar_invoices where org_id = $1 and id = $2 and customer_id = $3 and kind = 'invoice'", [c.org.id, s.creditsInvoiceId, s.customerId], 'That invoice belongs to a different customer.');
+      if (i.status === 'draft') throw new UserError(`${i.number} hasn't been issued, so there is nothing to credit. Discard it instead.`);
       const [{ credited }] = await c.db.q<{ credited: number }>("select coalesce(sum(coalesce(fx_gross, gross)),0) as credited from ar_invoices where org_id = $1 and credits_invoice_id = $2 and kind = 'credit_note'", [c.org.id, i.id]);
       if (vat && !i.vat) throw new UserError(`${i.number} had no VAT on it, so the credit note can't have any either.`);
       if (i.currency !== cur) throw new UserError(`${i.number} is in ${i.currency}, so its credit note has to be too.`);
@@ -166,18 +169,21 @@ export async function recordReceipt(ctx: Ctx, r: NewReceipt): Promise<{ id: stri
     let plan = r.allocate === 'auto' || !r.allocate ? await planAllocation(c, r.customerId, r.amount, r.reference ?? '', cur) : r.allocate;
     plan = plan.filter((p) => p.amount > 0);
     if (sum(plan, (p) => p.amount) > r.amount) throw new UserError('You have allocated more than was received.');
-    for (const p of plan) { await sameMoney(c, p.invoiceId, cur, number); await settle(c, p.invoiceId, p.amount, r.date, { receipt: row.id }); }
+    for (const p of plan) { await mayPay(c, p.invoiceId, { customer_id: r.customerId, currency: cur, number }); await settle(c, p.invoiceId, p.amount, r.date, { receipt: row.id }); }
     const allocated = sum(plan, (p) => p.amount);
     await audit(c, 'receipt', row.id, 'recorded', `${number}: ${cash(r.amount, cur)} from ${cust.name}${fx ? `, worth ${money(worth)}` : ''}${allocated < r.amount ? `, ${cash(r.amount - allocated, cur)} not yet allocated` : ''}`);
-    if (allocated < r.amount) await raiseTask(asSystem(c), { kind: 'allocate_receipt', title: `Allocate ${cash(r.amount - allocated, cur)} from ${cust.name}`, detail: `Receipt ${number}${r.reference ? `, reference "${r.reference}"` : ''}. No invoice clearly matches it.`, entity: 'receipt', entityId: row.id, role: 'finance_assistant', due: addDays(c.today, 3) });
+    if (allocated < r.amount) await toAllocate(c, row.id);
     return { id: row.id, number, journalId: j.id, allocated };
   });
 }
 
-/** Money only settles an invoice in its own currency. Anything else would need a rate that nobody agreed. */
-async function sameMoney(ctx: Ctx, invoiceId: string, currency: string, receipt: string): Promise<void> {
-  const i = await one(ctx, 'select number, currency from ar_invoices where org_id = $1 and id = $2', [ctx.org.id, invoiceId]);
-  if (i.currency !== currency) throw new UserError(`${i.number} is in ${i.currency} and ${receipt} is in ${currency}, so one can't settle the other.`);
+/** What a customer paid can only go against an invoice of theirs that has been issued, and only in its own currency. Anything else would need a rate that nobody agreed. */
+async function mayPay(ctx: Ctx, invoiceId: string, r: { customer_id: string; currency: string; number: string }): Promise<void> {
+  const i = await one(ctx, 'select number, kind, status, customer_id, currency from ar_invoices where org_id = $1 and id = $2', [ctx.org.id, invoiceId], 'That invoice was not found.');
+  if (i.customer_id !== r.customer_id) throw new UserError(`${i.number} belongs to a different customer.`);
+  if (i.kind !== 'invoice') throw new UserError(`${i.number} is a credit note, so it can't be paid.`);
+  if (i.status === 'draft') throw new UserError(`${i.number} hasn't been issued, so nothing can be paid against it.`);
+  if (i.currency !== r.currency) throw new UserError(`${i.number} is in ${i.currency} and ${r.number} is in ${r.currency}, so one can't settle the other.`);
 }
 /** Invoice numbers quoted first, then an exact amount, then an exact total. If none fits, a person decides. */
 export async function planAllocation(ctx: Ctx, customerId: string, amount: number, text: string, currency: string = HOME): Promise<{ invoiceId: string; amount: number }[]> {
@@ -201,13 +207,30 @@ export async function allocate(ctx: Ctx, receiptId: string, parts: { invoiceId: 
     const free = inOwn(r, 'amount') - inOwn(r, 'allocated');
     if (sum(use, (p) => p.amount) > free) throw new UserError(`Only ${cash(free, r.currency)} of this receipt is left to allocate.`);
     for (const p of use) {
-      const i = await one(c, "select customer_id, number from ar_invoices where org_id = $1 and id = $2 and kind = 'invoice'", [c.org.id, p.invoiceId]);
-      if (i.customer_id !== r.customer_id) throw new UserError(`${i.number} belongs to a different customer.`);
-      await sameMoney(c, p.invoiceId, r.currency, r.number);
+      await mayPay(c, p.invoiceId, r as { customer_id: string; currency: string; number: string });
       await settle(c, p.invoiceId, p.amount, c.today, { receipt: receiptId });
     }
     await audit(c, 'receipt', receiptId, 'allocated', `${cash(sum(use, (p) => p.amount), r.currency)} of ${r.number} allocated`);
-    if (sum(use, (p) => p.amount) === free) await finishTasks(c, 'allocate_receipt', receiptId);
+    await toAllocate(c, receiptId);
+  });
+}
+/** Uses what is left on a credit note against something else the same customer owes. */
+export async function useCredit(ctx: Ctx, creditId: string, parts: { invoiceId: string; amount: number }[]): Promise<void> {
+  need(ctx, 'ar.process');
+  await inTx(ctx, async (c) => {
+    const k = await one(c, 'select * from ar_invoices where org_id = $1 and id = $2 for update', [c.org.id, creditId], 'That credit note was not found.');
+    if (k.kind !== 'credit_note') throw new UserError(`${k.number} isn't a credit note.`);
+    if (k.status === 'draft') throw new UserError(`${k.number} hasn't been issued, so it can't be used yet.`);
+    const use = parts.filter((p) => p.amount > 0), free = leftOf(k);
+    if (!use.length) throw new UserError('Enter an amount against at least one invoice.');
+    if (sum(use, (p) => p.amount) > free) throw new UserError(free ? `Only ${cash(free, k.currency)} of ${k.number} is left to use.` : `Nothing of ${k.number} is left to use.`);
+    for (const p of use) {
+      await mayPay(c, p.invoiceId, k as { customer_id: string; currency: string; number: string });
+      await settle(c, p.invoiceId, p.amount, c.today, { credit: creditId });
+      const i = await one<{ number: string }>(c, 'select number from ar_invoices where org_id = $1 and id = $2', [c.org.id, p.invoiceId]);
+      await audit(c, 'ar_invoice', p.invoiceId, 'credited', `${cash(p.amount, k.currency)} of ${k.number} used against ${i.number}`);
+      await audit(c, 'ar_invoice', creditId, 'used', `${cash(p.amount, k.currency)} of ${k.number} used against ${i.number}`);
+    }
   });
 }
 
@@ -223,6 +246,8 @@ export async function undoReceipt(ctx: Ctx, id: string, o: { reason: string; dat
     const r = await one(c, 'select r.*, u.name as customer, j.source, j.date as posted from receipts r join customers u on u.id = r.customer_id left join journals j on j.id = r.journal_id where r.org_id = $1 and r.id = $2 for update of r', [c.org.id, id], 'That receipt was not found.');
     if (r.cancelled_on) throw new UserError(`${r.number} has already been undone.`);
     if (r.source !== 'receipt') throw new UserError(`${r.number} came in with the opening balances, so it can't be undone here. Correct it with a journal.`);
+    const gone = await refundOn(c, id);
+    if (gone) throw new UserError(`Some of ${r.number} was paid back by ${gone.number}. Undo that first.`);
     const want: Day = o.date ?? r.posted;
     if (!isDay(want) || want < r.posted || want > c.today) throw new UserError(`Enter a date between ${showDate(r.posted)}, when it was recorded, and today.`);
     const date = await postingDate(c, want), j = await reverse(c, r.journal_id, date, why);
@@ -329,6 +354,12 @@ export async function chaseOverdue(ctx: Ctx): Promise<number> {
 
 // Open items at any date -------------------------------------------------------------------------
 
+/** What a refund has settled by a day, of the document whose row goes by the given name. */
+const givenBack = (kind: 'receipt' | 'sale' | 'bill', d: string): string => `(select coalesce(sum(l.amount),0)::bigint as gone, coalesce(sum(coalesce(l.fx_amount, l.amount)),0)::bigint as fx_gone from refund_lines l join refunds f on f.id = l.refund_id where l.${kind}_id = ${d}.id and l.date <= $2 and (f.cancelled_on is null or f.cancelled_on > $2))`;
+/** Money given back before what it settles was in the books. Until then whoever has it owes it. */
+const paidEarly = (side: 'customer' | 'supplier'): string => `select f.id, f.number, coalesce(f.reference, f.number), u.id, u.name, f.date, f.date, f.amount, 'refund', false, f.currency, sum(l.amount)::bigint, sum(coalesce(l.fx_amount, l.amount))::bigint
+       from refund_lines l join refunds f on f.id = l.refund_id join ${side}s u on u.id = f.${side}_id join journals j on j.id = f.journal_id
+       where l.org_id = $1 and l.date > $2 and j.date <= $2 and (f.cancelled_on is null or f.cancelled_on > $2) group by f.id, u.id`;
 /** `outstanding` is in pounds, as the ledger has it. `left` is what is owed in the document's own currency. */
 export interface OpenItem { id: string; number: string; ref: string; party_id: string; party: string; date: Day; due: Day; gross: number; outstanding: number; currency: string; left: number; disputed: boolean; kind: string }
 /**
@@ -340,21 +371,24 @@ export async function openSales(ctx: Ctx, at: Day): Promise<OpenItem[]> {
     `with later as (
        select a.invoice_id, a.credit_id, a.receipt_id from ar_allocations a where a.org_id = $1 and a.date > $2
        union all select a.invoice_id, a.credit_id, a.receipt_id from receipts r join ar_allocations a on a.receipt_id = r.id where r.org_id = $1 and r.cancelled_on > $2
+       union all select null, l.sale_id, l.receipt_id from refund_lines l where l.org_id = $1 and l.date > $2 and l.bill_id is null
+       union all select null, l.sale_id, l.receipt_id from refunds f join refund_lines l on l.refund_id = f.id where f.org_id = $1 and f.cancelled_on > $2 and l.bill_id is null
      ), look as (
        select id from ar_invoices where org_id = $1 and paid < gross union select id from receipts where org_id = $1 and allocated < amount
-       union select invoice_id from later union select credit_id from later where credit_id is not null union select receipt_id from later where receipt_id is not null
+       union select invoice_id from later where invoice_id is not null union select credit_id from later where credit_id is not null union select receipt_id from later where receipt_id is not null
      )
      select * from (
        select i.id, i.number, i.number as ref, u.id as party_id, u.name as party, i.invoice_date as date, i.due_date as due, i.gross, i.kind, i.disputed, i.currency,
-         (case when i.kind = 'credit_note' then -1 else 1 end) * (i.gross - t.used) as outstanding, (case when i.kind = 'credit_note' then -1 else 1 end) * (coalesce(i.fx_gross, i.gross) - t.fx_used) as left
-       from look k join ar_invoices i on i.id = k.id
+         (case when i.kind = 'credit_note' then -1 else 1 end) * (i.gross - t.used - b.gone) as outstanding, (case when i.kind = 'credit_note' then -1 else 1 end) * (coalesce(i.fx_gross, i.gross) - t.fx_used - b.fx_gone) as left
+       from look k join ar_invoices i on i.id = k.id cross join lateral ${givenBack('sale', 'i')} b
          cross join lateral (select coalesce(sum(case when a.invoice_id = i.id then a.amount else a.from_amount end),0)::bigint as used, coalesce(sum(coalesce(a.fx_amount, a.amount)),0)::bigint as fx_used from ar_allocations a left join receipts x on x.id = a.receipt_id where (a.invoice_id = i.id or a.credit_id = i.id) and a.date <= $2 and (x.cancelled_on is null or x.cancelled_on > $2)) t
          join customers u on u.id = i.customer_id join journals j on j.id = i.journal_id where i.org_id = $1 and j.date <= $2
        union all
-       select r.id, r.number, coalesce(r.reference, r.number), u.id, u.name, r.date, r.date, r.amount, 'receipt', false, r.currency, -(r.amount - t.used), -(coalesce(r.fx_amount, r.amount) - t.fx_used)
-       from look k join receipts r on r.id = k.id
+       select r.id, r.number, coalesce(r.reference, r.number), u.id, u.name, r.date, r.date, r.amount, 'receipt', false, r.currency, -(r.amount - t.used - b.gone), -(coalesce(r.fx_amount, r.amount) - t.fx_used - b.fx_gone)
+       from look k join receipts r on r.id = k.id cross join lateral ${givenBack('receipt', 'r')} b
          cross join lateral (select coalesce(sum(a.from_amount),0)::bigint as used, coalesce(sum(coalesce(a.fx_amount, a.amount)),0)::bigint as fx_used from ar_allocations a where a.receipt_id = r.id and a.date <= $2) t
-         join customers u on u.id = r.customer_id join journals j on j.id = r.journal_id where r.org_id = $1 and j.date <= $2 and (r.cancelled_on is null or r.cancelled_on > $2)) x
+         join customers u on u.id = r.customer_id join journals j on j.id = r.journal_id where r.org_id = $1 and j.date <= $2 and (r.cancelled_on is null or r.cancelled_on > $2)
+       union all ${paidEarly('customer')}) x
      where outstanding <> 0 order by party, due, number`, [ctx.org.id, at]);
 }
 export async function openPurchases(ctx: Ctx, at: Day): Promise<OpenItem[]> {
@@ -363,13 +397,16 @@ export async function openPurchases(ctx: Ctx, at: Day): Promise<OpenItem[]> {
        select id from ap_invoices where org_id = $1 and paid < gross
        union select a.invoice_id from payments p join journals pj on pj.id = p.journal_id join payment_allocations a on a.payment_id = p.id where p.org_id = $1 and pj.org_id = $1 and pj.date > $2
        union select a.invoice_id from payments p join payment_allocations a on a.payment_id = p.id where p.org_id = $1 and p.cancelled_on > $2
+       union select l.bill_id from refund_lines l where l.org_id = $1 and l.date > $2 and l.bill_id is not null
+       union select l.bill_id from refunds f join refund_lines l on l.refund_id = f.id where f.org_id = $1 and f.cancelled_on > $2 and l.bill_id is not null
      )
      select * from (
        select i.id, i.number, i.supplier_ref as ref, s.id as party_id, s.name as party, i.invoice_date as date, i.due_date as due, i.gross, i.kind, i.disputed, i.currency,
-         (case when i.kind = 'credit_note' then -1 else 1 end) * i.gross - t.used as outstanding, (case when i.kind = 'credit_note' then -1 else 1 end) * coalesce(i.fx_gross, i.gross) - t.fx_used as left
-       from look k join ap_invoices i on i.id = k.id
+         (case when i.kind = 'credit_note' then -1 else 1 end) * i.gross - t.used + b.gone as outstanding, (case when i.kind = 'credit_note' then -1 else 1 end) * coalesce(i.fx_gross, i.gross) - t.fx_used + b.fx_gone as left
+       from look k join ap_invoices i on i.id = k.id cross join lateral ${givenBack('bill', 'i')} b
          cross join lateral (select coalesce(sum(a.amount),0)::bigint as used, coalesce(sum(coalesce(a.fx_amount, a.amount)),0)::bigint as fx_used from payment_allocations a join payments p on p.id = a.payment_id join journals pj on pj.id = p.journal_id where a.invoice_id = i.id and pj.date <= $2 and (p.cancelled_on is null or p.cancelled_on > $2)) t
-         join suppliers s on s.id = i.supplier_id join journals j on j.id = i.journal_id where i.org_id = $1 and j.date <= $2) x
+         join suppliers s on s.id = i.supplier_id join journals j on j.id = i.journal_id where i.org_id = $1 and j.date <= $2
+       union all ${paidEarly('supplier')}) x
      where outstanding <> 0 order by party, due, number`, [ctx.org.id, at]);
 }
 export const BUCKETS = ['Not due', '1 to 30', '31 to 60', '61 to 90', 'Over 90'] as const;

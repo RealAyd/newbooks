@@ -1,8 +1,9 @@
 'use server';
-import { act, linesFrom, type Said } from '@/server/act';
+import { type Fields, act, linesFrom, type Said } from '@/server/act';
 import { type Ctx, UserError } from '@/server/context';
 import { unsent } from '@/server/domain/mail';
-import { allocate, chasedByHand, createSale, discardSale, issueSale, recordReceipt, saveCustomer, setSaleDispute, writeOff } from '@/server/domain/receivables';
+import { onStatement } from '@/server/domain/banking';
+import { allocate, chasedByHand, createSale, discardSale, issueSale, recordReceipt, saveCustomer, setSaleDispute, useCredit, writeOff } from '@/server/domain/receivables';
 import { isId } from '@/server/session';
 import { HOME, amountIn, cash } from '@/lib/currency';
 import { upper } from '@/lib/words';
@@ -21,18 +22,15 @@ export async function issue(f: FormData): Promise<Said> {
 export async function received(f: FormData): Promise<Said> {
   return act(f, async (c, v) => {
     const currency = v.text('currency') || HOME, amount = v.money('amount', 'The amount', currency), invoice = v.idOrNone('invoice');
-    const r = await recordReceipt(c, { customerId: v.id('customer', 'a customer'), date: v.day('date', 'The date it arrived'), amount, currency, banked: v.text('banked') ? v.money('banked', 'What reached the bank') : null, bankAccountId: v.id('bank', 'the bank account'), reference: v.text('reference'), allocate: invoice ? [{ invoiceId: invoice, amount: Math.min(amount, v.money('left', 'The balance', currency)) }] : 'auto' });
-    if (r.allocated < amount) return { go: `/receivables/receipts/${r.id}`, said: `${r.number} recorded. ${cash(amount - r.allocated, currency)} still needs matching to an invoice.` };
-    return `${r.number} recorded and matched.`;
+    const bank = v.id('bank', 'the bank account'), r = await recordReceipt(c, { customerId: v.id('customer', 'a customer'), date: v.day('date', 'The date it arrived'), amount, currency, banked: v.text('banked') ? v.money('banked', 'What reached the bank') : null, bankAccountId: bank, reference: v.text('reference'), allocate: invoice ? [{ invoiceId: invoice, amount: Math.min(amount, v.money('left', 'The balance', currency)) }] : 'auto' });
+    const seen = (await onStatement(c, bank, r.journalId)) ? ' The line on the bank statement is matched to it.' : '';
+    if (r.allocated < amount) return { go: `/receivables/receipts/${r.id}`, said: `${r.number} recorded. ${cash(amount - r.allocated, currency)} still needs matching to an invoice.${seen}` };
+    return `${r.number} recorded and matched.${seen}`;
   });
 }
-export async function match(f: FormData): Promise<Said> {
-  return act(f, async (c, v) => {
-    const parts = v.all('invoice').filter(isId).map((id) => { const t = v.text(`amount:${id}`), n = t ? amountIn(t, v.text('currency') || HOME) : 0; if (n === null || n < 0) throw new UserError('Each amount should look like 1,250.00.'); return { invoiceId: id, amount: n }; });
-    await allocate(c, v.id(), parts);
-    return 'Matched. The invoices are up to date.';
-  });
-}
+const spread = (v: Fields) => v.all('invoice').filter(isId).map((id) => { const t = v.text(`amount:${id}`), n = t ? amountIn(t, v.text('currency') || HOME) : 0; if (n === null || n < 0) throw new UserError('Each amount should look like 1,250.00.'); return { invoiceId: id, amount: n }; });
+export async function match(f: FormData): Promise<Said> { return act(f, async (c, v) => { await allocate(c, v.id(), spread(v)); return 'Matched. The invoices are up to date.'; }); }
+export async function useNote(f: FormData): Promise<Said> { return act(f, async (c, v) => { await useCredit(c, v.id(), spread(v)); return 'Used. The invoices are up to date.'; }); }
 export async function dispute(f: FormData): Promise<Said> { return act(f, async (c, v) => { const on = v.text('on') === 'yes'; await setSaleDispute(c, v.id(), on, v.text('reason')); return on ? 'Marked as in dispute. Reminders have stopped.' : 'Settled. Reminders will start again if it stays unpaid.'; }); }
 export async function chased(f: FormData): Promise<Said> { return act(f, async (c, v) => { await chasedByHand(c, v.id(), v.text('how')); return 'Recorded against everything they owe that is late.'; }); }
 export async function lose(f: FormData): Promise<Said> { return act(f, async (c, v) => { await writeOff(c, v.id(), v.text('reason')); return 'Written off to bad debts.'; }); }

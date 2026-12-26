@@ -28,7 +28,7 @@ export async function findRecords(ctx: Ctx, ref: string, pay = false): Promise<H
   const hits = await ctx.db.q<Hit & { fits: string }>(
     `select 'ap_invoice' as type, i.id, s.name || ' ' || i.supplier_ref as label, s.name as party, i.number, k.fits from ap_invoices i join suppliers s on s.id = i.supplier_id cross join lateral (values (${plain('i.supplier_ref')}), (${plain('i.number')})) k(fits) where i.org_id = $1 and i.status <> 'rejected' and k.fits = any($2::text[])
      union select 'ar_invoice', i.id, i.number, c.name, i.number, ${plain('i.number')} from ar_invoices i join customers c on c.id = i.customer_id where i.org_id = $1 and ${plain('i.number')} = any($2::text[])
-     union ${[['po', 'purchase_orders'], ['requisition', 'requisitions'], ['payment', 'payments'], ['grn', 'grns'], ['receipt', 'receipts'], ['journal', 'journals']].map(([type, table]) => ours(type, table)).join(' union ')}
+     union ${[['po', 'purchase_orders'], ['requisition', 'requisitions'], ['payment', 'payments'], ['grn', 'grns'], ['receipt', 'receipts'], ['refund', 'refunds'], ['journal', 'journals']].map(([type, table]) => ours(type, table)).join(' union ')}
      ${pay && seesPay(ctx) ? `union ${ours('pay_run', 'pay_runs')} union select 'payslip', s.id, r.number || ' ' || e.number, e.first_names || ' ' || e.last_name, r.number || ' ' || e.number, ${plain('r.number || e.number')} from payslips s join pay_runs r on r.id = s.run_id join employees e on e.id = s.employee_id where s.org_id = $1 and ${plain('r.number || e.number')} = any($2::text[])` : ''} order by 1, 5`, [ctx.org.id, tries.map((t) => t.r)]);
   for (const { r, who } of tries) {
     const its = hits.filter((h) => h.fits === r && who.every((w) => h.party?.toLowerCase().includes(w)));

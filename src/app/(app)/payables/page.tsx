@@ -1,6 +1,6 @@
 import { More, limitOf, linkTo } from '@/components/list';
 import { Table } from '@/components/table';
-import { Amount, Go, Page, Status, Tabs } from '@/components/ui';
+import { Amount, Go, Page, Status, Tabs, billState } from '@/components/ui';
 import { allowed } from '@/server/context';
 import { Query, query, screen } from '@/server/session';
 import { showDate } from '@/lib/dates';
@@ -19,7 +19,7 @@ export default async function Invoices({ searchParams }: { searchParams: Query }
     <form className="filters" action={PATH}><label className="field search"><span>Find by supplier, number or what was bought</span><input type="search" name="q" defaultValue={q.q} /></label><button className="btn" type="submit">Find</button></form>
     <Tabs label="Views" on={view} items={Object.entries(VIEWS).map(([key, [label]]) => ({ key, label, href: linkTo(PATH, { view: key, q: q.q }), count: t[key] }))} />
     <Table caption={VIEWS[view][0]} rows={rows.slice(0, n)} href={(r) => `${PATH}/${r.id}`} empty="There are no invoices in this view."
-      cols={[{ key: 'supplier', label: 'Supplier' }, { key: 'supplier_ref', label: 'Their number', cell: (r) => <>{r.supplier_ref}{r.kind === 'credit_note' && <span className="sub">Credit note</span>}</> }, { key: 'invoice_date', label: 'Date', kind: 'date' }, { key: 'due_date', label: 'Due', kind: 'date', cell: (r) => <span className={r.left > 0 && r.due_date < c.today ? 'bad' : undefined}>{showDate(r.due_date)}</span> }, { key: 'gross', label: 'Total', kind: 'money', cell: (r) => <Amount pounds={r.gross} own={r.fx_gross} currency={r.currency} /> }, { key: 'status', label: 'Where it is', wide: true, cell: (r) => <><Status of="ap_invoice" is={r.disputed && r.status !== 'paid' ? 'on_hold' : r.status}>{r.disputed && r.status !== 'paid' ? 'In dispute' : undefined}</Status>{['on_hold', 'approval'].includes(r.status) && r.hold_reason && <span className="sub">{r.hold_reason}</span>}</> }]} />
+      cols={[{ key: 'supplier', label: 'Supplier' }, { key: 'supplier_ref', label: 'Their number', cell: (r) => <>{r.supplier_ref}{r.kind === 'credit_note' && <span className="sub">Credit note</span>}</> }, { key: 'invoice_date', label: 'Date', kind: 'date' }, { key: 'due_date', label: 'Due', kind: 'date', cell: (r) => <span className={r.left > 0 && r.due_date < c.today ? 'bad' : undefined}>{showDate(r.due_date)}</span> }, { key: 'gross', label: 'Total', kind: 'money', cell: (r) => <Amount pounds={r.gross} own={r.fx_gross} currency={r.currency} /> }, { key: 'status', label: 'Where it is', wide: true, cell: (r) => <><Status of="ap_invoice" is={billState(r as { kind: string; status: string; disputed: boolean })} />{['on_hold', 'approval'].includes(r.status) && r.hold_reason && <span className="sub">{r.hold_reason}</span>}</> }]} />
     <More rows={rows} n={n} q={{ ...q, view }} path={PATH} />
   </Page>;
 }

@@ -17,9 +17,9 @@ type Known = Record<string, [string, Tone]>;
 const SAYS: Record<string, Known> = {
   requisition: { draft: ['Draft', 'quiet'], submitted: ['Waiting for approval', 'wait'], quotes: ['Waiting for quotes', 'hold'], approved: ['Approved', 'good'], rejected: ['Declined', 'bad'], ordered: ['Ordered', 'good'], cancelled: ['Cancelled', 'quiet'] },
   po: { open: ['Waiting for delivery', 'wait'], part_received: ['Partly delivered', 'hold'], received: ['Delivered', 'good'], closed: ['Closed', 'quiet'], cancelled: ['Cancelled', 'quiet'] },
-  ap_invoice: { captured: ['Being checked', 'wait'], on_hold: ['On hold', 'hold'], approval: ['Waiting for approval', 'wait'], posted: ['Approved', 'good'], paid: ['Paid', 'good'], rejected: ['Rejected', 'bad'] },
+  ap_invoice: { captured: ['Being checked', 'wait'], on_hold: ['On hold', 'hold'], approval: ['Waiting for approval', 'wait'], posted: ['Approved', 'good'], paid: ['Paid', 'good'], rejected: ['Rejected', 'bad'], disputed: ['In dispute', 'hold'], credit: ['Not used yet', 'wait'], used: ['Used', 'good'] },
   run: { proposed: ['Waiting for approval', 'wait'], approved: ['Approved, not paid yet', 'wait'], released: ['Paid', 'good'], cancelled: ['Cancelled', 'quiet'], declined: ['Declined', 'bad'] },
-  sale: { draft: ['Draft', 'quiet'], issued: ['Waiting to be paid', 'wait'], credit: ['Not used yet', 'wait'], paid: ['Paid', 'good'], written_off: ['Written off', 'bad'], late: ['Late', 'bad'], disputed: ['In dispute', 'hold'] },
+  sale: { draft: ['Draft', 'quiet'], issued: ['Waiting to be paid', 'wait'], credit: ['Not used yet', 'wait'], used: ['Used', 'good'], paid: ['Paid', 'good'], written_off: ['Written off', 'bad'], late: ['Late', 'bad'], disputed: ['In dispute', 'hold'] },
   journal: { draft: ['Draft', 'quiet'], pending: ['Waiting for approval', 'wait'], posted: ['Posted', 'good'], rejected: ['Declined', 'bad'], withdrawn: ['Withdrawn', 'quiet'] },
   period: { open: ['Open', 'wait'], closed: ['Closed', 'good'] },
   message: { received: ['Received', 'quiet'], draft: ['Ready to check', 'wait'], unsent: ['Not sent', 'hold'], queued: ['Waiting to send', 'wait'], sent: ['Sent', 'good'], failed: ['Couldn\'t be sent', 'bad'], discarded: ['Discarded', 'quiet'] },
@@ -35,7 +35,9 @@ export function Status({ of, is, children }: { of: keyof typeof SAYS; is: string
   return <span className={`status ${tone}`}><Mark tone={tone} />{children ?? label}</span>;
 }
 /** Where a sales invoice or credit note stands today. */
-export const saleState = (i: { kind: string; status: string; disputed: boolean; due_date: string }, left: number, today: string): string => (i.disputed ? 'disputed' : i.status !== 'issued' ? i.status : i.kind === 'credit_note' ? 'credit' : left > 0 && i.due_date < today ? 'late' : 'issued');
+export const saleState = (i: { kind: string; status: string; disputed: boolean; due_date: string }, left: number, today: string): string => (i.disputed ? 'disputed' : i.kind === 'credit_note' && i.status === 'paid' ? 'used' : i.status !== 'issued' ? i.status : i.kind === 'credit_note' ? 'credit' : left > 0 && i.due_date < today ? 'late' : 'issued');
+/** The same for a supplier's. A credit note is never paid: it comes off a payment, or they give the money back. */
+export const billState = (i: { kind: string; status: string; disputed: boolean }): string => (i.disputed && i.status !== 'paid' ? 'disputed' : i.kind !== 'credit_note' ? i.status : i.status === 'posted' ? 'credit' : i.status === 'paid' ? 'used' : i.status);
 /** A payment run that its approver turned down can't be told from one its preparer cancelled by its status alone. */
 export const runState = (r: { status: string; declined_by: string | null }): string => (r.declined_by ? 'declined' : r.status);
 /** Some messages are written for somebody to check. Anything else that is still a draft had nowhere to go. */

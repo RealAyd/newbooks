@@ -122,14 +122,19 @@ export async function totalsOff(db: Db): Promise<string[]> {
     (select 'missing' as what, x.* from (select * from long except select * from kept) x) union all (select 'extra', y.* from (select * from kept except select * from long) y) limit 20`);
   return rows.map((r) => `Daily total ${r.what} on ${r.date} for account ${r.account_id}: ${r.debit} and ${r.credit}`);
 }
+/** What refunds had settled of something by a day, and what they had given back before there was anything to settle. */
+const gone = (what: string): string => `coalesce((select sum(l.amount) from refund_lines l join refunds f on f.id = l.refund_id where ${what} and l.date <= $2 and (f.cancelled_on is null or f.cancelled_on > $2)), 0)`;
+const EARLY = (side: string): string => `select f.id, (select sum(l.amount) from refund_lines l where l.refund_id = f.id and l.date > $2) from refunds f join journals j on j.id = f.journal_id where f.org_id = $1 and f.${side}_id is not null and j.date <= $2 and (f.cancelled_on is null or f.cancelled_on > $2)`;
 const LONG_SALES = `select * from (
-  select i.id, (case when i.kind = 'credit_note' then -1 else 1 end) * (i.gross - coalesce((select sum(case when a.invoice_id = i.id then a.amount else a.from_amount end) from ar_allocations a left join receipts x on x.id = a.receipt_id where (a.invoice_id = i.id or a.credit_id = i.id) and a.date <= $2 and (x.cancelled_on is null or x.cancelled_on > $2)), 0)) as left
+  select i.id, (case when i.kind = 'credit_note' then -1 else 1 end) * (i.gross - coalesce((select sum(case when a.invoice_id = i.id then a.amount else a.from_amount end) from ar_allocations a left join receipts x on x.id = a.receipt_id where (a.invoice_id = i.id or a.credit_id = i.id) and a.date <= $2 and (x.cancelled_on is null or x.cancelled_on > $2)), 0) - ${gone('l.sale_id = i.id')}) as left
   from ar_invoices i join journals j on j.id = i.journal_id where i.org_id = $1 and j.date <= $2
-  union all select r.id, -(r.amount - coalesce((select sum(a.from_amount) from ar_allocations a where a.receipt_id = r.id and a.date <= $2), 0))
-  from receipts r join journals j on j.id = r.journal_id where r.org_id = $1 and j.date <= $2 and (r.cancelled_on is null or r.cancelled_on > $2)) x where x.left <> 0`;
+  union all select r.id, -(r.amount - coalesce((select sum(a.from_amount) from ar_allocations a where a.receipt_id = r.id and a.date <= $2), 0) - ${gone('l.receipt_id = r.id')})
+  from receipts r join journals j on j.id = r.journal_id where r.org_id = $1 and j.date <= $2 and (r.cancelled_on is null or r.cancelled_on > $2)
+  union all ${EARLY('customer')}) x where x.left <> 0`;
 const LONG_BILLS = `select * from (
-  select i.id, (case when i.kind = 'credit_note' then -1 else 1 end) * i.gross - coalesce((select sum(a.amount) from payment_allocations a join payments p on p.id = a.payment_id join journals pj on pj.id = p.journal_id where a.invoice_id = i.id and pj.date <= $2 and (p.cancelled_on is null or p.cancelled_on > $2)), 0) as left
-  from ap_invoices i join journals j on j.id = i.journal_id where i.org_id = $1 and j.date <= $2) x where x.left <> 0`;
+  select i.id, (case when i.kind = 'credit_note' then -1 else 1 end) * i.gross - coalesce((select sum(a.amount) from payment_allocations a join payments p on p.id = a.payment_id join journals pj on pj.id = p.journal_id where a.invoice_id = i.id and pj.date <= $2 and (p.cancelled_on is null or p.cancelled_on > $2)), 0) + ${gone('l.bill_id = i.id')} as left
+  from ap_invoices i join journals j on j.id = i.journal_id where i.org_id = $1 and j.date <= $2
+  union all ${EARLY('supplier')}) x where x.left <> 0`;
 /** Items owed on any of these days that the short list misses, adds or gets wrong. */
 export async function openItemsOff(ctx: Ctx, days: Day[]): Promise<string[]> {
   const out: string[] = [];

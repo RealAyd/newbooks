@@ -14,7 +14,7 @@ import { idOf, screen } from '@/server/session';
 import { showDate } from '@/lib/dates';
 import { cash } from '@/lib/currency';
 
-const WHAT: Record<string, string> = { requisition: 'Request', po: 'Order', grn: 'Delivery', ap_invoice: 'Invoice', payment: 'Payment', message: 'Email', supplier: 'Supplier', customer: 'Customer', ar_invoice: 'Sales invoice', contract: 'Contract', asset: 'Asset', journal: 'Journal', bursary: 'Bursary', audit_request: 'Audit request', receipt: 'Receipt', bank_transaction: 'Bank line', migration: 'Old records', employee: 'Person on the payroll', pay_run: 'Pay run', yearly_accounts: 'Yearly accounts', tax_return: 'Tax return' };
+const WHAT: Record<string, string> = { requisition: 'Request', po: 'Order', grn: 'Delivery', ap_invoice: 'Invoice', payment: 'Payment', message: 'Email', supplier: 'Supplier', customer: 'Customer', ar_invoice: 'Sales invoice', contract: 'Contract', asset: 'Asset', journal: 'Journal', bursary: 'Bursary', audit_request: 'Audit request', receipt: 'Receipt', refund: 'Refund', bank_transaction: 'Bank line', migration: 'Old records', employee: 'Person on the payroll', pay_run: 'Pay run', yearly_accounts: 'Yearly accounts', tax_return: 'Tax return' };
 export default async function Paper({ params }: { params: Promise<{ id: string }> }) {
   const c = await screen('documents.view'), id = await idOf(params);
   const [d] = await c.db.q(`select d.id, d.filename, d.mime, d.size, d.on_date, u.name as by from documents d left join users u on u.id = d.uploaded_by where d.org_id = $1 and d.id = $2 and ${mayFile(c)}`, [c.org.id, id]);

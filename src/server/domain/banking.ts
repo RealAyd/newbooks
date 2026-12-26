@@ -5,6 +5,7 @@ import { Bill, Contract, alike, chargedAs, contractFor, regular } from './contra
 import { rateFor, rateOn } from './currencies';
 import { type DueRun, releaseRun, runsToPay, tookInstead } from './payables';
 import { recordReceipt, openSales, openPurchases, undoReceipt } from './receivables';
+import { type OwedBack, type Side, owedBack, refund, undoRefund } from './refunds';
 import { recordPaid, undoPaid } from './payroll';
 import type { Layout } from '../paying/files';
 import { Expected, OWED_ON, expected, payCash, payOwed, undoOwed } from './pay-owed';
@@ -67,7 +68,7 @@ export async function importStatement(ctx: Ctx, bankId: string, all: StatementLi
   });
 }
 
-export interface Tx { id: string; bank_account_id: string; date: Day; description: string; /** In the currency of its account. */ amount: number; currency: string; journal_id: string | null; suggestion: { kind: 'journal' | 'customer' | 'pay' | 'abroad'; id: string; text: string } | null; by_hand: boolean }
+export interface Tx { id: string; bank_account_id: string; date: Day; description: string; /** In the currency of its account. */ amount: number; currency: string; journal_id: string | null; suggestion: { kind: 'journal' | 'customer' | 'pay' | 'abroad' | /** Its id is who, and the currency they are owed it in. */ 'refund'; id: string; text: string } | null; by_hand: boolean }
 const openTx = (ctx: Ctx, bankId: string) => ctx.db.q<Tx>('select t.*, b.currency from bank_transactions t join bank_accounts b on b.id = t.bank_account_id where t.org_id = $1 and t.bank_account_id = $2 and t.journal_id is null order by t.date, t.id', [ctx.org.id, bankId]);
 
 /** An entry that was undone, and the entry that undid it, only belong to a statement if the money really moved. */
@@ -90,7 +91,8 @@ async function pick(ctx: Ctx, text: string, cs: Entry[], named: boolean): Promis
     `select p.journal_id as id, p.number as ref, s.name from payments p join suppliers s on s.id = p.supplier_id where p.org_id = $1 and p.journal_id = any($2::uuid[])
      union all select p.journal_id, r.number, null from payments p join payment_runs r on r.id = p.run_id join journals j on j.id = p.journal_id and j.source = 'payment_run' where p.org_id = $1 and p.journal_id = any($2::uuid[])
      union all select r.journal_id, r.number, u.name from receipts r join customers u on u.id = r.customer_id where r.org_id = $1 and r.journal_id = any($2::uuid[])
-     union all select r.journal_id, i.number, null from receipts r join ar_allocations a on a.receipt_id = r.id join ar_invoices i on i.id = a.invoice_id where r.org_id = $1 and r.journal_id = any($2::uuid[])`, [ctx.org.id, cs.map((x) => x.id)]);
+     union all select r.journal_id, i.number, null from receipts r join ar_allocations a on a.receipt_id = r.id join ar_invoices i on i.id = a.invoice_id where r.org_id = $1 and r.journal_id = any($2::uuid[])
+     union all select f.journal_id, f.number, coalesce(u.name, s.name) from refunds f left join customers u on u.id = f.customer_id left join suppliers s on s.id = f.supplier_id where f.org_id = $1 and f.journal_id = any($2::uuid[])`, [ctx.org.id, cs.map((x) => x.id)]);
   for (const fits of [quoting(known, (k) => k.ref)(text), known.filter((k) => k.name && naming(k.name)(text))]) {
     const ids = new Set(fits.map((k) => k.id));
     if (ids.size) return ids.size === 1 ? cs.find((x) => ids.has(x.id))! : null;
@@ -108,6 +110,8 @@ export async function autoMatch(ctx: Ctx, bankId: string): Promise<number> {
   for (let more = await matchOnce(ctx, bankId); more; more = await matchOnce(ctx, bankId)) n += more;
   return n;
 }
+/** Something recorded by hand may be on the statement already, waiting to be explained. Says whether its line was found. */
+export const onStatement = (ctx: Ctx, bankId: string, journalId: string): Promise<boolean> => inTx(ctx, async (c) => { await autoMatch(asSystem(c), bankId); return !!(await maybe(c, 'select 1 from bank_transactions where org_id = $1 and journal_id = $2', [c.org.id, journalId])); });
 async function matchOnce(ctx: Ctx, bankId: string): Promise<number> {
   const sys = asSystem(ctx), b = await getBank(ctx, bankId), lines = (await openTx(ctx, bankId)).filter((t) => !t.by_hand);
   if (!lines.length) return 0;
@@ -134,7 +138,7 @@ async function matchOnce(ctx: Ctx, bankId: string): Promise<number> {
   // Everything the lines could belong to is read once and kept up to date here, because a statement can have hundreds of lines.
   const waiting = Map.groupBy(await unreached(ctx, b, addDays(lines[0].date, -10), addDays(lines.at(-1)!.date, 10), [...new Set(lines.map((t) => t.amount))]), (e) => e.amount);
   const rules = await ctx.db.q('select r.*, a.code, a.name, a.control from bank_rules r join accounts a on a.id = r.account_id where r.org_id = $1 order by length(r.contains) desc, r.contains, r.id', [ctx.org.id]);
-  const everyone = (await ctx.db.q<{ name: string }>('select name from suppliers where org_id = $1 union select name from customers where org_id = $1', [ctx.org.id])).map((x) => naming(x.name)), who = await payers(ctx, b.currency), away = home ? await paidAway(ctx, b) : [], due = home ? await owedAbroad(ctx) : [];
+  const everyone = (await ctx.db.q<{ name: string }>('select name from suppliers where org_id = $1 union select name from customers where org_id = $1', [ctx.org.id])).map((x) => naming(x.name)), who = await payers(ctx, b.currency), away = home ? await paidAway(ctx, b) : [], due = home ? await owedAbroad(ctx) : [], back = await givers(ctx, b.currency, lines);
   const matched = async (tx: Tx, journalId: string, note: string) => { await link(sys, tx, journalId, note); await automated(sys, 'bank_match', 'bank_transaction', tx.id); n++; };
   let n = 0, runs = home && lines.some((t) => t.amount < 0) ? await runsToPay(ctx) : [];
   for (const tx of lines) {
@@ -165,7 +169,9 @@ async function matchOnce(ctx: Ctx, bankId: string): Promise<number> {
 
     // Nothing in another currency can be entered until its day has a rate.
     if (!home && !(await rateFor(ctx, b.currency, tx.date))) continue;
-    const found = tx.amount > 0 ? who.paid(tx) : null;
+    const found = tx.amount > 0 ? who.paid(tx) : null, gave = found?.certain ? null : back(tx, everyone.some((is) => is(tx.description)));
+    // Money going back to somebody the bank names. A person always says so, because the same name can be paid for other reasons.
+    if (gave?.named && !(found?.owes && found.named)) { await suggest(ctx, tx, gave.say); continue; }
     if (found?.certain) {
       const r = await recordReceipt({ ...sys, role: 'finance_manager' }, { customerId: found.customerId, date: tx.date, amount: tx.amount, bankAccountId: bankId, reference: tx.description, allocate: 'auto' });
       await matched(tx, r.journalId, `received as ${r.number}, ${found.why}`); await who.refresh(found.customerId); continue;
@@ -179,9 +185,38 @@ async function matchOnce(ctx: Ctx, bankId: string): Promise<number> {
       const j = await post(sys, { date: await postingDate(ctx, tx.date), description: tx.description, source: 'bank', sourceId: tx.id, lines: [bankSide(b, tx.amount, worth), { accountId: rule.account_id, departmentId: rule.department_id, fundId: rule.fund_id, ...(tx.amount > 0 ? { credit: worth } : { debit: worth }) }] });
       await matched(tx, j.id, `posted to ${rule.code} ${rule.name} by the rule "${rule.contains}"`);
     } else if (cs.length) await suggest(ctx, tx, { kind: 'journal', id: cs[0].id, text: `${cs[0].number}, ${cs[0].description}, is for this amount, but the bank names someone else.` });
+    else if (gave) await suggest(ctx, tx, gave.say);
     else if (found) await suggest(ctx, tx, { kind: 'customer', id: found.customerId, text: found.why });
   }
   return n;
+}
+/**
+ * Works out whether a line gave money back: to a customer when it left, or from a supplier when it came in. The bank has to name them or
+ * quote what it was for. Without that, only the exact amount says anything, and not when the bank names somebody else.
+ */
+async function givers(ctx: Ctx, currency: string, lines: Tx[]): Promise<(tx: Tx, namesSomebody: boolean) => { named: boolean; say: NonNullable<Tx['suggestion']> } | null> {
+  const of = async (side: Side, any: boolean) => { const all = any ? (await owedBack(ctx, side)).filter((o) => !o.run) : []; return { quotes: quoting(all, (o) => o.number), each: [...Map.groupBy(all, (o) => `${o.party_id} ${o.currency}`)].map(([id, xs]) => ({ id, xs, is: naming(xs[0].party), left: sum(xs, (x) => x.left), pounds: sum(xs, (x) => x.pounds) })) }; };
+  const out = await of('customer', lines.some((t) => t.amount < 0)), into = await of('supplier', lines.some((t) => t.amount > 0));
+  return (tx, somebody) => {
+    const { quotes, each } = tx.amount < 0 ? out : into, amount = Math.abs(tx.amount), quoted = quotes(tx.description), theirs = each.filter((g) => (quoted.length ? quoted.some((q) => g.xs.includes(q)) : g.is(tx.description)));
+    // Somebody can be owed money in two currencies. The account's own is the likelier.
+    const g = theirs.find((x) => x.xs[0].currency === currency) ?? theirs[0] ?? null;
+    if (g && new Set(theirs.map((x) => x.xs[0].party_id)).size === 1) return { named: true, say: { kind: 'refund', ...saysBack(g, tx, amount, currency) } };
+    const same = somebody ? [] : each.filter((x) => x.xs[0].currency === currency && (x.left === amount || x.xs.some((o) => o.left === amount)));
+    if (same.length !== 1) return null;
+    const [x] = same, which = x.xs.filter((o) => o.left === amount), on = listed((which.length === 1 ? which : x.xs).map((o) => o.number)), name = x.xs[0].party;
+    return { named: false, say: { kind: 'refund', id: x.id, text: `The amount is what ${name} ${tx.amount < 0 ? 'is owed' : 'owes you'} back, on ${on}. NewBooks can't tell from the bank's words whether it was them.` } };
+  };
+}
+/** What to say about a line that may have given back what somebody is owed. It has no id when what is owed can't be settled by it as it stands. */
+function saysBack(g: { id: string; xs: OwedBack[]; left: number; pounds: number }, tx: Tx, amount: number, currency: string): { id: string; text: string } {
+  const [{ party, currency: cur }] = g.xs, out = tx.amount < 0, is = `${party} ${out ? 'is owed' : 'owes you'} ${cash(g.left, cur)} back, on ${listed(g.xs.map((x) => x.number))}`;
+  if (cur !== currency) {
+    if (currency === HOME && close(amount, g.pounds)) return { id: g.id, text: `${is}, which was worth ${money(g.pounds)}. If this paid all of it, say so.` };
+    return { id: '', text: `${is}. If this paid some of it, record that on the credit note, with ${cash(amount, currency)} as what ${out ? 'left' : 'reached'} the bank, and this line will be matched to it.` };
+  }
+  if (amount > g.left) return { id: '', text: `${is}, which is less than this. ${out ? 'Raise a credit note' : 'Enter their credit note'} for the rest first.` };
+  return { id: g.id, text: `${is}. If this ${out ? 'paid' : 'is'} ${amount === g.left ? 'it' : 'some of it'}, say so.` };
 }
 /** The bank's half of an entry, from what the line says and what it is worth in pounds. */
 const bankSide = (b: BankAccount, amount: number, worth: number) => ({ accountId: b.account_id, ...(amount > 0 ? { debit: worth } : { credit: worth }), fxAmount: b.currency === HOME ? null : amount });
@@ -249,7 +284,7 @@ export async function payLine(ctx: Ctx, txId: string, key: string): Promise<stri
 const suggest = async (ctx: Ctx, tx: Tx, s: NonNullable<Tx['suggestion']>) => { if (tx.suggestion?.id !== s.id || tx.suggestion.text !== s.text) await ctx.db.q('update bank_transactions set suggestion = $2 where id = $1', [tx.id, JSON.stringify(s)]); };
 
 interface Owed { id: string; number: string; left: number; customer_id: string; name: string }
-interface Payer { customerId: string; certain: boolean; owes: boolean; why: string }
+interface Payer { customerId: string; certain: boolean; owes: boolean; why: string; /** The bank names them, or quotes something of theirs. */ named: boolean }
 const owedBy = (ctx: Ctx, customer: string | null, currency: string) => ctx.db.q<Owed>("select i.id, i.number, coalesce(i.fx_gross - i.fx_paid, i.gross - i.paid) as left, i.customer_id, c.name from ar_invoices i join customers c on c.id = i.customer_id where i.org_id = $1 and i.kind = 'invoice' and i.status = 'issued' and i.gross > i.paid and i.currency = $3 and ($2::uuid is null or i.customer_id = $2) order by i.due_date, i.number", [ctx.org.id, customer, currency]);
 /** Works out who paid. Certain means a quoted invoice, or a named customer whose open invoices equal the amount. Evidence that disagrees goes to a person. */
 async function payers(ctx: Ctx, currency: string): Promise<{ paid: (tx: Tx) => Payer | null; refresh: (customer: string) => Promise<void> }> {
@@ -259,19 +294,19 @@ async function payers(ctx: Ctx, currency: string): Promise<{ paid: (tx: Tx) => P
     const quoted = quotes(tx.description).filter((q) => q.left > 0), named = people.filter((p) => p.is(tx.description)), owing = named.filter((p) => p.theirs.some((o) => o.left > 0)), numbers = quoted.map((q) => q.number).join(', '), due = sum(quoted, (q) => q.left);
     if (quoted.length && new Set(quoted.map((q) => q.customer_id)).size === 1) {
       const id = quoted[0].customer_id, sure = named.some((p) => p.id === id) || due === tx.amount || quoted.some((q) => distinctive(q.number));
-      if (named.length && !named.some((p) => p.id === id)) return { customerId: named.length === 1 ? named[0].id : id, certain: false, owes: true, why: `The bank names ${named.map((p) => p.name).join(' and ')} but quotes ${numbers}, which belongs to ${quoted[0].name}.` };
-      if (sure) return { customerId: id, certain: tx.amount <= due, owes: true, why: tx.amount <= due ? `quoting ${numbers}` : `${quoted[0].name} quoted ${numbers} but paid ${cash(tx.amount - due, currency)} more than is owed` };
+      if (named.length && !named.some((p) => p.id === id)) return { customerId: named.length === 1 ? named[0].id : id, named: true, certain: false, owes: true, why: `The bank names ${named.map((p) => p.name).join(' and ')} but quotes ${numbers}, which belongs to ${quoted[0].name}.` };
+      if (sure) return { customerId: id, named: true, certain: tx.amount <= due, owes: true, why: tx.amount <= due ? `quoting ${numbers}` : `${quoted[0].name} quoted ${numbers} but paid ${cash(tx.amount - due, currency)} more than is owed` };
     }
     const only = owing.length === 1 ? owing[0] : named.length === 1 ? named[0] : null;
     if (only) {
       const { id, name } = only, theirs = only.theirs.filter((o) => o.left > 0), exact = theirs.filter((o) => o.left === tx.amount);
-      if (!theirs.length) return { customerId: id, certain: false, owes: false, why: `This looks like ${name}, who owes nothing at the moment.` };
-      if (exact.length === 1) return { customerId: id, certain: true, owes: true, why: `the exact amount of ${exact[0].number}` };
-      if (sum(theirs, (o) => o.left) === tx.amount) return { customerId: id, certain: true, owes: true, why: `everything ${name} owes` };
-      return { customerId: id, certain: false, owes: true, why: `This looks like ${name}, but the amount doesn't match an open invoice.` };
+      if (!theirs.length) return { customerId: id, named: true, certain: false, owes: false, why: `This looks like ${name}, who owes nothing at the moment.` };
+      if (exact.length === 1) return { customerId: id, named: true, certain: true, owes: true, why: `the exact amount of ${exact[0].number}` };
+      if (sum(theirs, (o) => o.left) === tx.amount) return { customerId: id, named: true, certain: true, owes: true, why: `everything ${name} owes` };
+      return { customerId: id, named: true, certain: false, owes: true, why: `This looks like ${name}, but the amount doesn't match an open invoice.` };
     }
     const exact = all.filter((o) => o.left === tx.amount);
-    return exact.length === 1 ? { customerId: exact[0].customer_id, certain: false, owes: true, why: `The amount equals ${exact[0].number} from ${exact[0].name}, but the payer isn't named.` } : null;
+    return exact.length === 1 ? { customerId: exact[0].customer_id, named: false, certain: false, owes: true, why: `The amount equals ${exact[0].number} from ${exact[0].name}, but the payer isn't named.` } : null;
   };
   const refresh = async (customer: string) => { const now = new Map((await owedBy(ctx, customer, currency)).map((o) => [o.id, o.left])); for (const o of people.find((p) => p.id === customer)!.theirs) o.left = now.get(o.id) ?? 0; };
   return { paid, refresh };
@@ -353,6 +388,32 @@ export async function receiveLine(ctx: Ctx, txId: string, customerId: string): P
     await link(c, t, r.journalId, `received as ${r.number}`);
   });
 }
+/**
+ * Somebody says that a line gave money back, to a customer when it left or from a supplier when it came in. It settles what the bank
+ * quotes, then whatever the amount fits, then the oldest. When the bank changed the money, it can only be all that is owed in that currency.
+ */
+export async function refundLine(ctx: Ctx, txId: string, partyId: string, currency?: string): Promise<string> {
+  need(ctx, 'bank.process');
+  return inTx(ctx, async (c) => {
+    const t = await getTx(c, txId), out = t.amount < 0, side: Side = out ? 'customer' : 'supplier', cur = currency || t.currency, amount = Math.abs(t.amount);
+    const { name } = await one<{ name: string }>(c, `select name from ${side}s where org_id = $1 and id = $2`, [c.org.id, partyId], `Choose the ${side} it ${out ? 'went back to' : 'came from'}.`);
+    const all = (await owedBack(c, side, partyId)).filter((o) => o.currency === cur), open = all.filter((o) => !o.run), left = sum(open, (o) => o.left), more = out ? 'Raise a credit note' : 'Enter their credit note', is = `${name} ${out ? 'is owed' : 'owes you'}`;
+    if (!open.length) throw new UserError(all.length ? `${listed(all.map((o) => o.number))} ${all.length === 1 ? 'is' : 'are'} in ${listed([...new Set(all.map((o) => o.run!))])}, which takes ${all.length === 1 ? 'it' : 'them'} off what ${name} is paid. Take ${all.length === 1 ? 'it' : 'them'} out of there first.` : `${name} ${out ? 'isn\'t owed anything' : 'doesn\'t owe you anything'} back. ${more} first.`);
+    let of = open.map((o) => ({ kind: o.kind, id: o.id, amount: o.left }));
+    if (cur !== t.currency) {
+      const pounds = sum(open, (o) => o.pounds);
+      if (t.currency !== HOME || !close(amount, pounds)) throw new UserError(`${is} ${cash(left, cur)} back, which was worth ${money(pounds)}, and ${cash(amount, t.currency)} is too far from that. Record it on the credit note instead, with how much of it was given back.`);
+    } else {
+      if (amount > left) throw new UserError(`${is} ${cash(left, cur)} back, and this is ${cash(amount, cur)}. ${more} for the rest first.`);
+      const quoted = quoting(open, (o) => o.number)(t.description), exact = open.filter((o) => o.left === amount), order = [...new Set([...quoted, ...exact, ...open])];
+      let rest = amount;
+      of = order.flatMap((o) => { const n = Math.min(rest, o.left); rest -= n; return n ? [{ kind: o.kind, id: o.id, amount: n }] : []; });
+    }
+    const r = await refund(c, { of, date: t.date, bankAccountId: t.bank_account_id, banked: amount, reference: t.description });
+    await link(c, t, r.journalId, `given back as ${r.number}`);
+    return r.number;
+  });
+}
 
 /**
  * Undoes a match, whoever made it. Anything that was posted only because of this line is reversed as well.
@@ -367,11 +428,13 @@ export async function unmatch(ctx: Ctx, txId: string, reason: string): Promise<v
     const made = t.source === 'receipt' && String(t.match_note).startsWith('received as') ? await maybe<{ id: string }>(c, 'select id from receipts where org_id = $1 and journal_id = $2 and cancelled_on is null', [c.org.id, t.journal_id]) : null;
     if (t.source === 'bank') await reverse(c, t.journal_id, await postingDate(c, t.posted), reason.trim());
     if (made) await undoReceipt(c, made.id, { reason });
+    const gave = t.source === 'refund' && String(t.match_note).startsWith('given back as') ? await maybe<{ id: string }>(c, 'select id from refunds where org_id = $1 and journal_id = $2 and cancelled_on is null', [c.org.id, t.journal_id]) : null;
+    if (gave) await undoRefund(c, gave.id, { reason });
     const pay = t.source === 'pay_payment' && String(t.match_note).startsWith('paid as') ? await maybe<{ id: string; kind: string; run_id: string | null }>(c, 'select id, kind, run_id from pay_payments where org_id = $1 and journal_id = $2 and cancelled_on is null order by id limit 1', [c.org.id, t.journal_id]) : null, able: Ctx = { ...c, role: 'finance_manager' };
     if (pay?.run_id) await undoPaid(able, pay.run_id, reason, t.journal_id); else if (pay) await undoOwed(able, pay.id, reason);
     // A transfer between two of our accounts has a line on each statement, so both are freed.
     await c.db.q("update bank_transactions set journal_id = null, match_note = null, matched_at = null, by_hand = true where org_id = $1 and (id = $2 or (journal_id = $3 and $4 = 'bank'))", [c.org.id, txId, t.journal_id, t.source]);
-    await audit(c, 'bank_transaction', txId, 'unmatched', `${showDate(t.date)} ${t.description} ${cash(t.amount, t.currency)} is no longer matched to ${t.number}${t.source === 'bank' || made || pay ? ', which was reversed' : ''}. ${reason.trim()}`);
+    await audit(c, 'bank_transaction', txId, 'unmatched', `${showDate(t.date)} ${t.description} ${cash(t.amount, t.currency)} is no longer matched to ${t.number}${t.source === 'bank' || made || gave || pay ? ', which was reversed' : ''}. ${reason.trim()}`);
   });
 }
 export async function forgetRule(ctx: Ctx, id: string): Promise<void> {
@@ -427,13 +490,15 @@ export async function cashForecast(ctx: Ctx, from: Day, weeks = 13): Promise<For
   const soon = (d: Day) => (d <= from ? addDays(from, 7) : d);
   for (const s of await openSales(ctx, from)) {
     const lag = s.kind === 'invoice' ? late.find((l) => l.customer_id === s.party_id)?.days ?? 0 : 0;
-    if (s.disputed) continue;
-    items.push({ date: soon(addDays(s.due, lag)), what: `${s.party}, ${s.number}`, amount: s.outstanding, kind: 'Customers', href: s.kind === 'receipt' ? undefined : `/receivables/${s.id}` });
+    // What was given back before its credit note is settled by the credit note, not by any more money.
+    if (s.disputed || s.kind === 'refund') continue;
+    items.push({ date: soon(addDays(s.due, lag)), what: `${s.party}, ${s.number}`, amount: s.outstanding, kind: 'Customers', href: s.kind === 'receipt' ? `/receivables/receipts/${s.id}` : `/receivables/${s.id}` });
   }
-  for (const p of await openPurchases(ctx, from)) items.push({ date: soon(p.due), what: `${p.party}, ${p.ref}`, amount: -p.outstanding, kind: 'Suppliers', href: `/payables/${p.id}` });
-  const orders = await ctx.db.q<any>("select p.*, o.needed_by, o.number, s.name, s.terms_days from po_line_positions p join purchase_orders o on o.id = p.po_id join suppliers s on s.id = p.supplier_id where p.org_id = $1 and p.po_status in ('open','part_received','received') and p.qty > p.invoiced", [ctx.org.id]);
+  for (const p of (await openPurchases(ctx, from)).filter((x) => x.kind !== 'refund')) items.push({ date: soon(p.due), what: `${p.party}, ${p.ref}`, amount: -p.outstanding, kind: 'Suppliers', href: `/payables/${p.id}` });
+  const orders = await ctx.db.q<any>("select p.*, o.needed_by, o.number, s.name, s.terms_days from po_line_positions p join purchase_orders o on o.id = p.po_id join suppliers s on s.id = p.supplier_id where p.org_id = $1 and (p.po_status in ('open','part_received','received') and p.qty > p.invoiced or p.po_status = 'closed' and p.received > p.invoiced + p.not_billed)", [ctx.org.id]);
   for (const o of orders) {
-    const net = lineTotal(o.qty, o.unit_price) - lineTotal(o.invoiced, o.unit_price);
+    // Nothing more is coming on an order that is closed, but what came can still be billed.
+    const net = o.po_status === 'closed' ? lineTotal(o.received, o.unit_price) - lineTotal(o.invoiced + o.not_billed, o.unit_price) : lineTotal(o.qty, o.unit_price) - lineTotal(o.invoiced, o.unit_price);
     items.push({ date: soon(addDays(o.needed_by && o.needed_by > from ? o.needed_by : addDays(from, 14), o.terms_days)), what: `${o.name}, ${o.number} ${o.description}`, amount: -(net + vatOn(net, o.tax_code)), kind: 'Orders', href: `/purchasing/orders/${o.po_id}` });
   }
   // Payroll repeats: take each net pay and PAYE payment made last month and expect it on the same day of each coming month.

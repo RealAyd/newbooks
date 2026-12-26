@@ -1,14 +1,16 @@
 import { Ctx, UserError, asSystem, inTx, need, allowed, byOnePerson } from '../context';
 import { audit, automated, finishTasks, knowsFiles, maybe, nextNumber, one, raiseTask, readdress, remind, second, sendMessage, signOff, turnedDown, unsend, whose } from '../core';
-import { control, post, postingDate, reverse, withdrawAccruals, Line } from './ledger';
+import { chosen, control, post, postingDate, reverse, withdrawAccruals, Line } from './ledger';
 import { exchangeLine, linesInPounds, mayUse, rateOn } from './currencies';
 import { afterCredit } from './advance';
+import { askFor, costLess } from './assets';
 import { VAT_BACK, VAT_KEPT, similarity, suggestAccount } from './coding';
 import { coverOf, schoolYear } from './cover';
-import { TAX, costOf, isTaxCode, reclaims, reverseVat, sellOnly, vatOn } from './tax-codes';
+import { TAX, type Position, costOf, isTaxCode, reclaims, reverseVat, sellOnly, toBill, vatOn } from './tax-codes';
 import { Contract, agreedCharge, couldBe, unsettled } from './contracts';
 import { askReceiver } from './purchasing';
-import { repriced, stockAccount } from './stock';
+import { heldOf, repriced, stockAccount } from './stock';
+import { paidBack } from './refunds';
 import { dashed, inShort } from '@/lib/bank';
 import { addDays, Day, isDay, relative, showDate } from '@/lib/dates';
 import { HOME, both, cash, foreign, inOwn, nameOf, own, rateFrom, rateText, toPounds } from '@/lib/currency';
@@ -28,7 +30,7 @@ export interface InvoiceIn {
 }
 export interface ApInvoice {
   id: string; number: string; kind: 'invoice' | 'credit_note'; supplier_id: string; supplier_ref: string; invoice_date: Day; due_date: Day; received_date: Day;
-  net: number; vat: number; gross: number; paid: number; status: 'captured' | 'on_hold' | 'approval' | 'posted' | 'paid' | 'rejected'; hold_reason: string | null; disputed: boolean;
+  net: number; vat: number; gross: number; paid: number; status: 'captured' | 'on_hold' | 'approval' | 'posted' | 'paid' | 'rejected'; hold_reason: string | null; disputed: boolean; /** NewBooks stopped it by itself, because it charges for more than is here. */ short: boolean;
   po_id: string | null; credits_invoice_id: string | null; department_id: string | null; journal_id: string | null; override_reason: string | null; extraction: any;
   currency: string; rate: number | null; fx_net: number | null; fx_vat: number | null; fx_gross: number | null; fx_paid: number | null;
 }
@@ -87,12 +89,20 @@ export async function captureInvoice(ctx: Ctx, i: InvoiceIn): Promise<{ id: stri
     let po = i.poNumber ? await maybe(c, 'select * from purchase_orders where org_id = $1 and upper(number) = upper($2)', [c.org.id, i.poNumber.trim()]) : null;
     if (i.poNumber && !po) throw new UserError(`There is no purchase order ${i.poNumber}.`);
     if (po && po.supplier_id !== i.supplierId) throw new UserError(`${po.number} was raised to a different supplier.`);
-    const heldCredit = credits && ['captured', 'on_hold'].includes(credits.status);
-    if (!po && heldCredit && credits.po_id) po = await maybe(c, 'select * from purchase_orders where org_id = $1 and id = $2', [c.org.id, credits.po_id]);
     let inferred = false;
-    if (!po && kind === 'invoice') { po = await inferOrder(c, i.supplierId, lines, cur); inferred = !!po; }
-    // A credit against an invoice that is already in the ledger adjusts cost. It does not reopen the order.
-    const linkLines = !!po && (kind === 'invoice' || !!heldCredit);
+    if (!po && !credits) { po = await inferOrder(c, i.supplierId, kind, lines, cur); inferred = !!po; }
+    // Prices are compared in the bill's own currency when the order was placed in it.
+    const orderId: string | null = credits?.po_id ?? po?.id ?? null, position = orderId ? await positionOf(c, orderId, cur) : [];
+    // What a credit note is for: the bill it names, or an order.
+    const original = credits ? await linesIn(c, credits.id) : kind === 'credit_note' ? position : [], originals = pairLines(lines, original);
+    let pairs: (OnOrder | null)[] = kind === 'invoice' ? pairLines(lines, position) : lines.map(() => null);
+    // A credit for goods goes against the order when they were billed and aren't here. Beside a bill that isn't in the ledger yet, that is
+    // any of what it bills that no other credit has taken back. Anything else a credit takes off is money off what they cost.
+    const waits = !!credits && !['posted', 'paid'].includes(credits.status);
+    if (kind === 'credit_note') {
+      const taken = waits ? await waitingBeside(c, credits.id, original) : null;
+      pairs = goodsFor(lines, originals).map((o, n) => { const x = o && position.find((y) => y.po_line_id === o.po_line_id); return x && lines[n].qty <= (taken ? o.qty - (taken.on.get(o.id)?.back ?? 0) : x.invoiced - x.received) + 1e-9 ? x : null; });
+    }
 
     const number = await nextNumber(c, 'ap');
     const due = kind === 'credit_note' ? i.invoiceDate : i.dueDate ?? addDays(i.invoiceDate, s.terms_days);
@@ -100,14 +110,8 @@ export async function captureInvoice(ctx: Ctx, i: InvoiceIn): Promise<{ id: stri
     const [row] = await c.db.q(
       `insert into ap_invoices (org_id, number, kind, supplier_id, supplier_ref, invoice_date, due_date, received_date, net, vat, gross, po_id, credits_invoice_id, department_id, source, extraction, currency, rate, fx_net, fx_vat, fx_gross, fx_paid)
        values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22) returning id`,
-      [c.org.id, number, kind, i.supplierId, i.supplierRef.trim(), i.invoiceDate, due, c.today, inBooks.net, inBooks.vat, inBooks.net + inBooks.vat, po?.id ?? null, credits?.id ?? null, department, i.source ?? 'manual', JSON.stringify(i.extraction ?? {}), cur, rate, ...(rate ? [net, vat, gross, 0] : [null, null, null, null])]);
+      [c.org.id, number, kind, i.supplierId, i.supplierRef.trim(), i.invoiceDate, due, c.today, inBooks.net, inBooks.vat, inBooks.net + inBooks.vat, waits || pairs.some(Boolean) ? orderId : po?.id ?? null, credits?.id ?? null, department, i.source ?? 'manual', JSON.stringify(i.extraction ?? {}), cur, rate, ...(rate ? [net, vat, gross, 0] : [null, null, null, null])]);
 
-    // Prices are compared in the bill's own currency when the order was placed in it.
-    const priced = (l: any, currency: string) => ({ ...l, unit_price: priceIn(l, currency, cur) });
-    const position = po && linkLines ? (await c.db.q('select * from po_line_position where org_id = $1 and po_id = $2 order by line_no', [c.org.id, po.id])).map((l) => priced(l, l.currency)) : [];
-    const pairs = pairLines(lines, position);
-    const original = credits && !linkLines ? (await c.db.q('select description, unit_price, fx_unit_price, qty, account_id, department_id, fund_id from ap_invoice_lines where invoice_id = $1 order by line_no', [credits.id])).map((l) => ({ ...priced(l, credits.currency), invoiced: 0 })) : [];
-    const originals = pairLines(lines, original);
     const sys = asSystem(c);
     const usual = po || credits ? null : await usualFund(c, i.supplierId);
     const kept = await maybe<{ id: string; code: string; name: string }>(c, "select id, code, name from accounts where org_id = $1 and control = 'stock'", [c.org.id]);
@@ -116,13 +120,14 @@ export async function captureInvoice(ctx: Ctx, i: InvoiceIn): Promise<{ id: stri
       const p = pairs[idx], o = originals[idx];
       const known = p?.account_id ?? l.accountId ?? o?.account_id;
       // An unordered item on an order still has to be recorded, so it borrows the order's account until someone decides.
-      let accountId = known ?? (await suggestAccount(c, l.description, i.supplierId))?.accountId ?? (linkLines ? position[0]?.account_id : undefined);
+      let accountId = known ?? (await suggestAccount(c, l.description, i.supplierId))?.accountId ?? (kind === 'invoice' || waits ? position[0]?.account_id : undefined);
       if (!accountId) throw new UserError(`Choose an account for ${l.description}.`);
       // Only a line of an order for an item of stock reaches the stock account. Anything else that would have gone there is a cost of stock instead.
       if (kept && accountId === kept.id && !p?.po_line_id) {
-        if (l.accountId === kept.id) throw new UserError(`${kept.code} ${kept.name} is kept up to date by NewBooks. Choose a cost or asset account.`);
+        if (l.accountId === kept.id) await chosen(c, kept.id);
         accountId = (await stockAccount(c, 'stock_cost')).id;
       }
+      if (!p) await chosen(c, accountId, `Choose an account for ${l.description}.`);
       const covers = kind === 'invoice' ? coverOf(l.description, i.invoiceDate, schoolYear(c)) : null;
       await c.db.q('insert into ap_invoice_lines (org_id, invoice_id, line_no, description, qty, unit_price, net, vat, tax_code, account_id, department_id, fund_id, po_line_id, covers_from, covers_to, fx_unit_price, fx_net, fx_vat) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)',
         [c.org.id, row.id, ++n, l.description.trim(), l.qty, rate ? toPounds(l.unitPrice, rate) : l.unitPrice, worth[idx].net, worth[idx].vat, l.taxCode, accountId, l.departmentId ?? o?.department_id ?? department, l.fundId ?? p?.fund_id ?? o?.fund_id ?? usual, p?.po_line_id ?? null, covers?.from ?? null, covers?.to ?? null, ...(rate ? [l.unitPrice, l.net, l.vat] : [null, null, null])]);
@@ -130,13 +135,9 @@ export async function captureInvoice(ctx: Ctx, i: InvoiceIn): Promise<{ id: stri
     if (i.documentId) await c.db.q("insert into document_links (org_id, document_id, entity_type, entity_id) values ($1,$2,'ap_invoice',$3) on conflict do nothing", [c.org.id, i.documentId, row.id]);
     await audit(c, 'ap_invoice', row.id, 'captured', `${s.name} ${what} ${i.supplierRef} recorded as ${number}, ${say(gross)}${rate ? `, worth ${money(inBooks.net + inBooks.vat)} at ${rateText(rate)} to the pound` : ''}`, { source: i.source ?? 'manual' });
     if (i.source === 'upload' || i.source === 'email') await automated(sys, 'invoice_read', 'ap_invoice', row.id);
-    if (inferred) await audit(sys, 'ap_invoice', row.id, 'linked', `No order number was given. The items and prices match ${po!.number}, so it was linked to that order.`);
+    if (inferred) await audit(sys, 'ap_invoice', row.id, 'linked', kind === 'invoice' ? `No order number was given. The items and prices match ${po!.number}, so it was linked to that order.` : `It doesn't say which invoice it is for. More was billed on ${po!.number} than came, and the items and prices match, so it was linked to that order.`);
 
-    if (kind === 'credit_note' && heldCredit) {
-      const status = await evaluate(sys, credits!.id);
-      const mine = await getInvoice(c, row.id);
-      if (mine.status === 'captured') await hold(sys, mine, `Waiting for invoice ${credits!.supplier_ref}, which is ${status === 'on_hold' ? 'still on hold' : status}.`);
-    } else await evaluate(sys, row.id);
+    await evaluate(sys, row.id);
     return { id: row.id, number, status: (await getInvoice(c, row.id)).status };
   });
 }
@@ -167,8 +168,7 @@ export async function recodeInvoice(ctx: Ctx, id: string, lines: { id: string; a
     for (const l of lines) {
       const old = await one(c, 'select l.*, a.code from ap_invoice_lines l join accounts a on a.id = l.account_id where l.org_id = $1 and l.invoice_id = $2 and l.id = $3', [c.org.id, id, l.id]);
       if (old.po_line_id) throw new UserError(`${old.description} was bought on an order, so it keeps the order's coding.`);
-      const a = await one(c, 'select id, code, name, control from accounts where org_id = $1 and id = $2 and active', [c.org.id, l.accountId], `Choose an account for ${old.description}.`);
-      if (['ap', 'ar', 'grni', 'bank', 'vat_in', 'vat_out', 'stock', 'ap_exchange', 'ar_exchange'].includes(a.control)) throw new UserError(`${a.code} ${a.name} is kept up to date by NewBooks. Choose a cost or asset account.`);
+      const a = await chosen(c, l.accountId, `Choose an account for ${old.description}.`);
       if (old.account_id === a.id && old.department_id === (l.departmentId || null) && old.fund_id === (l.fundId || null)) continue;
       await c.db.q('update ap_invoice_lines set account_id = $2, department_id = $3, fund_id = $4 where id = $1', [l.id, a.id, l.departmentId || null, l.fundId || null]);
       said.push(`${old.description} to ${a.code} ${a.name}`);
@@ -185,11 +185,47 @@ export async function recodeInvoice(ctx: Ctx, id: string, lines: { id: string; a
 
 /** What a line of an order or a bill was priced at, in the currency of the bill it is compared with if it has that, and otherwise in pounds. */
 const priceIn = (l: { unit_price: number; fx_unit_price?: number | null }, currency: string, want: string): number => (currency === want ? l.fx_unit_price ?? l.unit_price : l.unit_price);
-/** Finds the one open order whose lines carry these items at these prices. Anything ambiguous is left to a person. */
-async function inferOrder(ctx: Ctx, supplierId: string, lines: { description: string; unitPrice: number }[], currency: string): Promise<any | null> {
-  const open = await ctx.db.q("select p.* from po_line_position p where p.org_id = $1 and p.supplier_id = $2 and p.currency = $3 and p.po_status in ('open','part_received','received') and p.invoiced < p.qty order by p.po_number, p.line_no", [ctx.org.id, supplierId, currency]);
+/** A line of an order, with how much of it has come and been billed. Its price is in the currency of the bill it is held against. */
+interface OnOrder extends Position { po_line_id: string; po_id: string; po_number: string; description: string; qty: number; account_id: string; fund_id: string | null; currency: string; department_id: string | null }
+const positionOf = async (ctx: Ctx, poId: string, currency = HOME): Promise<OnOrder[]> => (await ctx.db.q<any>('select * from po_line_position where org_id = $1 and po_id = $2 order by line_no', [ctx.org.id, poId])).map((l) => ({ ...l, unit_price: priceIn(l, l.currency, currency) }));
+/** The lines of a bill or a credit note, priced in its own currency. */
+const linesIn = async (ctx: Ctx, id: string): Promise<any[]> => (await ctx.db.q<any>('select * from ap_invoice_lines where org_id = $1 and invoice_id = $2 order by line_no', [ctx.org.id, id])).map((l) => ({ ...l, unit_price: l.fx_unit_price ?? l.unit_price, invoiced: 0 }));
+/**
+ * For each line of a credit note, the line of the bill or the order that it takes goods back from. One at a small part of the price is
+ * money off, and those goods are still here. One at most of the price is for the goods, even if the supplier keeps some of it back.
+ */
+const goodsFor = <P extends { unit_price: number; po_line_id: string | null }>(lines: { unitPrice: number }[], from: (P | null)[]): (P | null)[] => from.map((b, n) => (b?.po_line_id && lines[n].unitPrice <= b.unit_price && lines[n].unitPrice * 2 >= b.unit_price ? b : null));
+interface Beside { /** By line of the bill: how many go back, and how much comes off in all, in the bill's own money and in pounds. */ on: Map<string, { back: number; own: number; pounds: number }>; /** What comes off without being for one line in particular. */ loose: number }
+/** What the credit notes waiting beside a bill take off it. */
+async function waitingBeside(ctx: Ctx, billId: string, billed: any[]): Promise<Beside> {
+  const out: Beside = { on: new Map(), loose: 0 };
+  for (const { id } of await ctx.db.q<{ id: string }>("select id from ap_invoices where org_id = $1 and credits_invoice_id = $2 and kind = 'credit_note' and status in ('captured','on_hold') and not disputed order by invoice_date, number", [ctx.org.id, billId])) {
+    const all = await linesIn(ctx, id), rest = all.filter((l) => !l.po_line_id);
+    const pairs = pairLines(rest.map((l) => ({ ...l, unitPrice: l.unit_price })), billed.filter((b) => !all.some((l) => l.po_line_id && l.po_line_id === b.po_line_id)));
+    for (const l of all) {
+      const b = l.po_line_id ? billed.find((x) => x.po_line_id === l.po_line_id) : pairs[rest.indexOf(l)], own = l.fx_net ?? l.net;
+      if (!b) { out.loose += own; continue; }
+      const t = out.on.get(b.id) ?? { back: 0, own: 0, pounds: 0 };
+      out.on.set(b.id, { back: t.back + (l.po_line_id ? l.qty : 0), own: t.own + own, pounds: t.pounds + l.net });
+    }
+  }
+  return out;
+}
+/** The order a credit note is for, and the line of it that each line of the credit takes goods back from, when it isn't matched to that already. */
+async function goodsOn(ctx: Ctx, note: Pick<ApInvoice, 'id' | 'po_id' | 'credits_invoice_id' | 'currency'>): Promise<{ order: string | null; lines: Map<string, string> }> {
+  const order = note.credits_invoice_id ? (await getInvoice(ctx, note.credits_invoice_id)).po_id : note.po_id, out = new Map<string, string>();
+  if (!order) return { order, lines: out };
+  const rest = (await linesIn(ctx, note.id)).filter((l) => !l.po_line_id).map((l) => ({ ...l, unitPrice: l.unit_price }));
+  const from = goodsFor<{ unit_price: number; po_line_id: string | null }>(rest, pairLines(rest, note.credits_invoice_id ? await linesIn(ctx, note.credits_invoice_id) : await positionOf(ctx, order, note.currency)));
+  rest.forEach((l, n) => { if (from[n]) out.set(l.id, from[n].po_line_id!); });
+  return { order, lines: out };
+}
+/** Finds the one order still to be billed, or billed for more than came, whose lines carry these items at these prices. Anything ambiguous is left to a person. */
+async function inferOrder(ctx: Ctx, supplierId: string, kind: 'invoice' | 'credit_note', lines: { description: string; unitPrice: number; qty: number }[], currency: string): Promise<any | null> {
+  const open = await ctx.db.q(`select p.* from po_line_position p where p.org_id = $1 and p.supplier_id = $2 and p.currency = $3 and (${kind === 'invoice' ? "p.po_status in ('open','part_received','received') and p.invoiced < p.qty or p.po_status = 'closed' and p.invoiced < p.received" : 'p.invoiced > p.received'}) order by p.po_number, p.line_no`, [ctx.org.id, supplierId, currency]);
   const orders = [...new Set(open.map((l) => l.po_id))];
-  const fits = orders.filter((o) => lines.every((l) => open.some((p) => p.po_id === o && priceIn(p, p.currency, currency) === l.unitPrice && similarity(p.description, l.description) >= 0.6)));
+  const suits = (p: any, l: { unitPrice: number; qty: number }) => { const at = priceIn(p, p.currency, currency); return kind === 'invoice' ? at === l.unitPrice : goodsFor([l], [{ ...p, unit_price: at }])[0] && l.qty <= p.invoiced - p.received + 1e-9; };
+  const fits = orders.filter((o) => lines.every((l) => open.some((p) => p.po_id === o && suits(p, l) && similarity(p.description, l.description) >= 0.6)));
   if (fits.length !== 1) return null;
   return one(ctx, 'select * from purchase_orders where org_id = $1 and id = $2', [ctx.org.id, fits[0]]);
 }
@@ -227,35 +263,44 @@ export async function evaluate(ctx: Ctx, invoiceId: string): Promise<ApInvoice['
   if (!['captured', 'on_hold'].includes(inv.status)) return inv.status;
   if (inv.disputed) { await hold(ctx, inv, inv.hold_reason ?? 'Disputed with the supplier.'); return 'on_hold'; }
   const lines = await ctx.db.q('select * from ap_invoice_lines where invoice_id = $1 order by line_no', [invoiceId]);
-  const linked = inv.po_id && (inv.kind === 'invoice' || lines.some((l) => l.po_line_id));
-  if (!linked) return route(ctx, inv, lines);
-  if (inv.kind === 'credit_note') { if (inv.credits_invoice_id) await evaluate(ctx, inv.credits_invoice_id); return (await getInvoice(ctx, invoiceId)).status; }
+  if (inv.kind === 'credit_note') {
+    const bill = inv.credits_invoice_id ? await getInvoice(ctx, inv.credits_invoice_id) : null;
+    if (!bill || ['posted', 'paid'].includes(bill.status)) return route(ctx, inv, lines);
+    // It goes into the ledger with its bill, and may be all that was holding that up.
+    const became = await evaluate(ctx, bill.id), now = await getInvoice(ctx, invoiceId);
+    if (['captured', 'on_hold'].includes(now.status)) await hold(ctx, now, `Waiting for invoice ${bill.supplier_ref}, which is ${became === 'approval' ? 'waiting for approval' : became === 'rejected' ? 'rejected' : 'still on hold'}.`);
+    return (await getInvoice(ctx, invoiceId)).status;
+  }
+  if (!inv.po_id) return route(ctx, inv, lines);
 
   const po = await one(ctx, 'select o.*, u.name as receiver from purchase_orders o left join users u on u.id = o.receiver_id where o.org_id = $1 and o.id = $2', [ctx.org.id, inv.po_id]);
   const pos = await ctx.db.q('select * from po_line_position where org_id = $1 and po_id = $2', [ctx.org.id, inv.po_id]);
-  const credits = await ctx.db.q<{ id: string; po_line_id: string; qty: number }>(
-    "select i.id, l.po_line_id, l.qty from ap_invoices i join ap_invoice_lines l on l.invoice_id = i.id where i.org_id = $1 and i.credits_invoice_id = $2 and i.kind = 'credit_note' and i.status in ('captured','on_hold') and l.po_line_id is not null", [ctx.org.id, invoiceId]);
+  const beside = await waitingBeside(ctx, invoiceId, await linesIn(ctx, invoiceId));
   const tol = tolerance(ctx);
   const problems: { status: string; note: string }[] = [];
   for (const l of lines) {
-    const p = pos.find((x) => x.po_line_id === l.po_line_id);
+    const p = pos.find((x) => x.po_line_id === l.po_line_id), its = beside.on.get(l.id) ?? { back: 0, own: 0, pounds: 0 };
+    /** Takes what a credit note says without saying which line it is for off what is too much on this one. */
+    const less = (over: number): number => { const n = Math.min(Math.max(0, over), beside.loose); beside.loose -= n; return over - n; };
     let status = 'matched', note = '';
-    if (!p) { status = 'no_line'; note = `"${l.description}" is not on ${po.number}`; }
-    else {
-      const credited = sum(credits.filter((k) => k.po_line_id === p.po_line_id), (k) => k.qty);
-      const charged = l.qty - credited, free = p.received - p.invoiced;
+    if (!p) {
+      if (less(inOwn(l, 'net') - its.own) > 0) { status = 'no_line'; note = `"${l.description}" is not on ${po.number}`; } else note = 'Credited in full';
+    } else {
+      const credited = its.back, charged = l.qty - credited, free = p.received - p.invoiced;
       // An order in the bill's own currency is held to its price. In any other, what each is worth in pounds is all there is to compare.
       const alike = p.currency === inv.currency, cur = alike ? inv.currency : HOME, was = priceIn(p, p.currency, inv.currency), now = alike ? inOwn(l, 'unit_price') : l.unit_price;
-      const diff = now - was;
-      const total = Math.abs(lineTotal(l.qty, diff));
-      const within = diff <= 0 || ((alike && inv.rate ? toPounds(total, inv.rate) : total) <= tol.pence && diff * 100 <= was * tol.percent);
-      const priceNote = `${p.description} was ordered at ${cash(was, cur)} and invoiced at ${cash(now, cur)}, ${cash(total, cur)} more in total${alike ? '' : `. The order is in ${nameOf(p.currency)} and the invoice in ${nameOf(inv.currency)}, so these are what each was worth in pounds`}`;
+      // How much more there is to pay than the ones that aren't credited were ordered at, once everything that is credited is taken off.
+      const agreed = charged * was, all = l.qty * now - (alike ? its.own : its.pounds) - agreed, over = alike ? less(all) : all, off = its.own > 0 || over !== all;
+      const total = Math.round(Math.abs(over));
+      const within = over < 0.5 || ((alike && inv.rate ? toPounds(total, inv.rate) : total) <= tol.pence && over * 100 <= agreed * tol.percent + 1e-6);
+      const priceNote = now <= was ? `What was credited for ${p.description} leaves ${cash(total, cur)} more to pay than the ones received were ordered at` : `${p.description} was ordered at ${cash(was, cur)} and invoiced at ${cash(now, cur)}, ${cash(total, cur)} more in total${off ? ' after what has been credited' : ''}${alike ? '' : `. The order is in ${nameOf(p.currency)} and the invoice in ${nameOf(inv.currency)}, so these are what each was worth in pounds`}`;
       if (charged > free + 1e-9) {
         status = p.received === 0 ? 'no_receipt' : 'qty';
         note = p.received === 0 ? `Nothing has been confirmed as received for ${qtyText(l.qty)} x ${p.description}` : `Invoiced for ${qtyText(l.qty)} x ${p.description}, ${qtyText(p.received)} received${p.invoiced > 0 ? `, ${qtyText(p.invoiced)} already invoiced` : ''}${credited > 0 ? `, ${qtyText(credited)} credited` : ''}`;
         if (!within) { note += `. ${priceNote}`; problems.push({ status: 'price', note: priceNote }); }
       } else if (!within) { status = 'price'; note = priceNote; }
-      else note = `${qtyText(charged)} received at ${cash(was, cur)}${diff ? `, small price difference of ${cash(total, cur)} accepted` : ''}`;
+      else if (!charged) note = 'Credited in full';
+      else note = `${qtyText(charged)} received at ${cash(was, cur)}${total ? `, small price difference of ${cash(total, cur)} accepted` : ''}`;
     }
     await ctx.db.q('update ap_invoice_lines set match_status = $2, match_note = $3 where id = $1', [l.id, status, note]);
     if (status !== 'matched') problems.push({ status, note });
@@ -265,7 +310,6 @@ export async function evaluate(ctx: Ctx, invoiceId: string): Promise<ApInvoice['
   if (!problems.length) {
     await audit(ctx, 'ap_invoice', invoiceId, 'matched', `${inv.number} matched to ${po.number}: every line received at the ordered price`);
     await postInvoice(ctx, invoiceId);
-    for (const id of new Set(credits.map((k) => k.id))) await postInvoice(ctx, id);
     await finishTasks(ctx, ['price_query', 'line_query'], invoiceId);
     await askReceiver(ctx, inv.po_id!);
     return 'posted';
@@ -336,6 +380,7 @@ export async function decideInvoice(ctx: Ctx, id: string, approve: boolean, comm
     if (!approve) {
       await c.db.q("update ap_invoices set status = 'rejected', hold_reason = $2 where id = $1", [id, comment]);
       await audit(c, 'ap_invoice', id, 'rejected', `${inv.number} rejected: ${comment}`);
+      await turnDownWith(asSystem(c), inv);
       await writeAbout(asSystem(c), inv, 'rejected', comment);
       return;
     }
@@ -345,13 +390,14 @@ export async function decideInvoice(ctx: Ctx, id: string, approve: boolean, comm
 }
 
 /** A bill that won't be paid as it stands needs explaining to whoever sent it. The message is a draft, because the reason was written for colleagues. */
-async function writeAbout(ctx: Ctx, inv: ApInvoice, what: 'rejected' | 'disputed', reason: string): Promise<void> {
+async function writeAbout(ctx: Ctx, inv: ApInvoice, what: 'rejected' | 'disputed' | 'short', reason: string): Promise<void> {
   const s = await one<{ email: string | null }>(ctx, 'select email from suppliers where org_id = $1 and id = $2', [ctx.org.id, inv.supplier_id]);
   const it = inv.kind === 'credit_note' ? 'credit note' : 'invoice', about = `${it} ${inv.supplier_ref}, dated ${showDate(inv.invoice_date)}, for ${own(inv, 'gross')}`;
+  const again = await maybe(ctx, "select 1 from messages where org_id = $1 and kind = 'about_bill' and entity_id = $2 and status in ('draft','queued','failed')", [ctx.org.id, inv.id]);
   await unsend(ctx, 'about_bill', inv.id);
   await sendMessage(ctx, { kind: 'about_bill', to: s.email, status: 'draft', entity: 'ap_invoice', entityId: inv.id, supplierId: inv.supplier_id, subject: `Your ${it} ${inv.supplier_ref}`,
-    body: `${what === 'rejected' ? `We can't accept ${about}.` : `We have a question about ${about}, and can't ${inv.kind === 'credit_note' ? 'use' : 'pay'} it until it is settled.`}\n\n${full(upper(reason.trim()))}\n\n${what === 'rejected' ? `If there is a corrected ${it}, please send it to this address. If you think this is a mistake, please reply to this message.` : 'Please reply to this message.'}\n\nAccounts payable\n${ctx.org.name}` });
-  await automated(ctx, 'about_bill', 'ap_invoice', inv.id);
+    body: `${what === 'rejected' ? `We can't accept ${about}.` : what === 'short' ? `This is about ${about}${inv.status === 'paid' ? ', which we have paid' : '. We can\'t pay it as it is'}.` : `We have a question about ${about}, and can't ${inv.kind === 'credit_note' ? 'use' : 'pay'} it until it is settled.`}\n\n${full(upper(reason.trim()))}\n\n${what === 'rejected' ? `If there is a corrected ${it}, please send it to this address. If you think this is a mistake, please reply to this message.` : 'Please reply to this message.'}\n\nAccounts payable\n${ctx.org.name}` });
+  if (!again) await automated(ctx, 'about_bill', 'ap_invoice', inv.id);
 }
 /** What a supplier can be told about hearing from us: only what has happened, or is about to. */
 export async function hearing(ctx: Ctx, id: string, about: string): Promise<string> {
@@ -366,6 +412,7 @@ export async function acceptDifference(ctx: Ctx, id: string, reason: string, acc
   await inTx(ctx, async (c) => {
     const inv = await getInvoice(c, id, true);
     if (inv.status !== 'on_hold') throw new UserError(`${inv.number} is not on hold.`);
+    if (inv.kind === 'credit_note') throw new UserError(`${inv.number} goes in with the invoice it is for. Settle that one first.`);
     if (inv.disputed) throw new UserError('Settle the dispute first.');
     const lines = await c.db.q('select id, description, net, fx_net, match_status, match_note from ap_invoice_lines where invoice_id = $1 order by line_no', [id]);
     const bad = lines.find((l) => !['matched', 'price', 'no_line'].includes(l.match_status));
@@ -373,7 +420,7 @@ export async function acceptDifference(ctx: Ctx, id: string, reason: string, acc
     const alone = await signOff(c, 'ap.override', await enteredBy(c, id), 'You entered this invoice, so someone else needs to accept the difference.');
     const extra = lines.filter((l) => l.match_status === 'no_line');
     for (const l of extra) if (accounts[l.id]) {
-      await one(c, 'select id from accounts where org_id = $1 and id = $2 and active', [c.org.id, accounts[l.id]], 'Choose an account for the unordered item.');
+      await chosen(c, accounts[l.id], `Choose an account for ${l.description}.`);
       await c.db.q('update ap_invoice_lines set account_id = $2 where id = $1', [l.id, accounts[l.id]]);
     }
     await c.db.q('update ap_invoices set override_reason = $2, override_by = $3 where id = $1', [id, reason, c.userId]);
@@ -381,6 +428,17 @@ export async function acceptDifference(ctx: Ctx, id: string, reason: string, acc
     await finishTasks(c, ['price_query', 'line_query'], id);
     await postInvoice(asSystem(c), id);
   });
+}
+/** Credit notes that are waiting for a bill to go into the ledger. */
+const waitingFor = (ctx: Ctx, billId: string): Promise<ApInvoice[]> => ctx.db.q<ApInvoice>("select * from ap_invoices where org_id = $1 and credits_invoice_id = $2 and kind = 'credit_note' and status in ('captured','on_hold') order by invoice_date, number", [ctx.org.id, billId]);
+/** A bill that is turned down never reaches the ledger, so a credit note for it has nothing to take off. */
+async function turnDownWith(ctx: Ctx, bill: ApInvoice): Promise<void> {
+  for (const x of await waitingFor(ctx, bill.id)) {
+    const why = `Invoice ${bill.supplier_ref} was rejected, so there is nothing for it to credit.`;
+    await ctx.db.q("update ap_invoices set status = 'rejected', hold_reason = $2 where id = $1", [x.id, why]);
+    await unsend(ctx, 'about_bill', x.id);
+    await audit(ctx, 'ap_invoice', x.id, 'rejected', `${x.number} rejected: ${why}`);
+  }
 }
 
 /** Says what became of it if it was in a payment run, because the money may be on its way already. */
@@ -391,18 +449,97 @@ export async function setDispute(ctx: Ctx, id: string, disputed: boolean, reason
     const inv = await getInvoice(c, id, true);
     // One that was paid all the same can still be settled.
     if (inv.status === 'rejected' || (inv.status === 'paid' && (disputed || !inv.disputed))) throw new UserError(`${inv.number} is already ${inv.status}.`);
-    await c.db.q('update ap_invoices set disputed = $2, hold_reason = $3 where id = $1', [id, disputed, disputed ? `In dispute: ${reason}` : null]);
+    await c.db.q('update ap_invoices set disputed = $2, short = false, hold_reason = $3 where id = $1', [id, disputed, disputed ? `In dispute: ${reason}` : null]);
     await audit(c, 'ap_invoice', id, disputed ? 'disputed' : 'dispute_settled', `${inv.number} ${disputed ? `marked as disputed: ${reason}` : 'is no longer disputed'}`);
     if (disputed && tell) await writeAbout(asSystem(c), inv, 'disputed', reason);
     if (!disputed) { await unsend(c, 'about_bill', id); await evaluate(asSystem(c), id); return ''; }
-    const x = await maybe<{ item: string; run_id: string }>(c, "select x.id as item, x.run_id from payment_run_items x join payment_runs r on r.id = x.run_id where x.org_id = $1 and x.invoice_id = $2 and x.included and r.status in ('proposed','approved') limit 1", [c.org.id, id]);
-    if (!x) return '';
-    const run = await lockRun(c, x.run_id);
-    try { return await takeOut(asSystem(c), run, x.item, { why: 'it is in dispute' }); } catch (e) {
-      if (!(e instanceof UserError)) throw e;
-      return `${run.files ? `${run.files === 1 ? 'A file has' : `${run.files} files have`} been made for ${run.number} with it in. If one is at the bank already, it will still be paid.` : e.message} Nothing more can be sent to the bank from ${run.number} until this is settled or taken out.`;
-    }
+    return (await outOfRun(c, id)).said;
   });
+}
+/** Takes a bill in dispute out of the payment run it is in. Says so, or why it couldn't be and is `stuck` in it. */
+async function outOfRun(c: Ctx, id: string): Promise<{ said: string; stuck: boolean }> {
+  const x = await maybe<{ item: string; run_id: string }>(c, "select x.id as item, x.run_id from payment_run_items x join payment_runs r on r.id = x.run_id where x.org_id = $1 and x.invoice_id = $2 and x.included and r.status in ('proposed','approved') limit 1", [c.org.id, id]);
+  if (!x) return { said: '', stuck: false };
+  const run = await lockRun(c, x.run_id);
+  try { return { said: await takeOut(asSystem(c), run, x.item, { why: 'it is in dispute' }), stuck: false }; } catch (e) {
+    if (!(e instanceof UserError)) throw e;
+    return { stuck: true, said: `${run.files ? `${run.files === 1 ? 'A file has' : `${run.files} files have`} been made for ${run.number} with it in. If one is at the bank already, it will still be paid.` : e.message} Nothing more can be sent to the bank from ${run.number} until this is settled or taken out.` };
+  }
+}
+
+// Billed for what isn't here -----------------------------------------------------------------------
+
+/** Something on an order that was billed and isn't here, once what has been credited, or never will be, is left out. */
+interface Extra { id: string; description: string; billed: number; here: number; over: number; /** How many of those we sent back. */ returned: number }
+export const extraOn = async (ctx: Ctx, poId: string): Promise<Extra[]> => (await ctx.db.q<any>("select p.*, coalesce((select -sum(l.qty) from grn_lines l join grns g on g.id = l.grn_id where l.po_line_id = p.po_line_id and g.went_back), 0) as returned from po_line_position p where p.org_id = $1 and p.po_id = $2 order by p.line_no", [ctx.org.id, poId]))
+  .filter((p) => toBill(p) < 0).map((p) => ({ id: p.po_line_id, description: p.description, billed: Number((p.invoiced + p.not_billed).toFixed(3)), here: p.received, over: -toBill(p), returned: Math.min(-toBill(p), p.returned) }));
+/** What to ask the supplier for, in words fit to send. */
+async function askingFor(ctx: Ctx, poId: string): Promise<string> {
+  const po = await one<{ number: string; status: string }>(ctx, 'select number, status from purchase_orders where org_id = $1 and id = $2', [ctx.org.id, poId]), all = await extraOn(ctx, poId), open = po.status !== 'closed';
+  if (all.length && all.every((x) => x.returned === x.over)) return `We sent back ${listed(all.map((x) => `${qtyText(x.over)} x ${x.description}`))} from order ${po.number}. Please send a credit note${open ? ', or tell us when replacements will arrive' : ''}.`;
+  return `Our records for order ${po.number} show ${listed(all.map((x) => `${qtyText(x.here)} received out of the ${qtyText(x.billed)} you have invoiced (${x.description})`))}. Please send a credit note for the difference${open ? ', or tell us when the rest will arrive' : ''}.`;
+}
+/**
+ * Keeps bills in step with what is here. One already in the ledger for more than that isn't paid until the supplier credits the
+ * difference or sends the rest, and goes on by itself once either has happened. `stop` is for when something has just come off a
+ * delivery. At any other time somebody may have said to pay it all the same, and that stands. A dispute that a person raised is theirs.
+ */
+export async function billedOver(c: Ctx, poId: string, stop = false): Promise<string[]> {
+  const extra = await extraOn(c, poId), stopped: string[] = [], notes: string[] = [];
+  const bills = await c.db.q<ApInvoice & { each: { line: string; qty: number; price: number }[] }>(`select i.*, x.each from ap_invoices i join (select l.invoice_id, json_agg(json_build_object('line', l.po_line_id, 'price', coalesce(l.fx_unit_price, l.unit_price),
+      'qty', l.qty - coalesce((select sum(k.qty) from ap_invoice_lines k join ap_invoices n on n.id = k.invoice_id where n.credits_invoice_id = l.invoice_id and n.status in ('posted','paid') and k.po_line_id = l.po_line_id), 0)) order by l.line_no) as each from ap_invoice_lines l where l.org_id = $1 and l.po_line_id is not null group by l.invoice_id) x on x.invoice_id = i.id
+    where i.org_id = $1 and i.po_id = $2 and i.kind = 'invoice' and i.status in ('posted','paid') order by i.invoice_date desc, i.number desc`, [c.org.id, poId]);
+  // The latest bills are the ones to stop, and no more of them than it takes. What has been credited on a bill no longer counts.
+  const need = new Map(extra.map((x) => [x.id, x.over])), cover = new Set<string>();
+  for (const b of bills) if (b.gross > b.paid) for (const l of b.each) if (l.qty > 1e-9 && (need.get(l.line) ?? 0) > 1e-9) { need.set(l.line, need.get(l.line)! - l.qty); cover.add(b.id); }
+  if (extra.length) {
+    const po = await one<{ number: string; status: string; supplier: string }>(c, 'select o.number, o.status, s.name as supplier from purchase_orders o join suppliers s on s.id = o.supplier_id where o.org_id = $1 and o.id = $2', [c.org.id, poId]);
+    for (const b of bills.filter((x) => cover.has(x.id) && (x.short || (stop && !x.disputed)))) {
+      const why = `${extra.filter((x) => b.each.some((l) => l.line === x.id)).map((x) => `${qtyText(x.billed)} x ${x.description} billed for ${po.number}, and ${qtyText(x.here)} received`).join('. ')}.`;
+      if (b.hold_reason !== `In dispute: ${why}`) await c.db.q('update ap_invoices set disputed = true, short = true, hold_reason = $2 where id = $1', [b.id, `In dispute: ${why}`]);
+      if (!b.short) { stopped.push(b.supplier_ref); await audit(c, 'ap_invoice', b.id, 'disputed', `${b.number} can't be paid as it is: ${why}`); }
+      const run = await outOfRun(c, b.id);
+      if (run.stuck) notes.push(`${b.supplier_ref}: ${run.said}`);
+    }
+    // One of them is enough to write about, and it may have been paid already.
+    const about = bills.find((b) => cover.has(b.id)) ?? bills.find((b) => b.each.some((l) => l.qty > 1e-9 && extra.some((x) => x.id === l.line)));
+    const drafted = about && !!(await maybe(c, "select 1 from messages where org_id = $1 and kind = 'about_bill' and entity_id = $2 and status in ('draft','failed')", [c.org.id, about.id]));
+    if (about && (!about.disputed || about.short) && (stop || drafted)) await writeAbout(c, about, 'short', await askingFor(c, poId));
+    const worth = about ? sum(extra, (x) => { const l = bills.flatMap((b) => b.each).find((y) => y.line === x.id); return l ? lineTotal(x.over, l.price) : 0; }) : 0, only = extra.length === 1 ? extra[0] : null;
+    await raiseTask(c, { kind: 'credit_due', entity: 'po', entityId: poId, role: 'finance_assistant', due: addDays(c.today, 7), title: `Ask ${po.supplier} for a credit note`,
+      detail: [only ? `They have billed ${qtyText(only.billed)} x ${only.description} on ${po.number} and ${only.here ? `${qtyText(only.here)} ${only.here === 1 ? 'is' : 'are'}` : 'none are'} here. ${only.here ? `The other ${qtyText(only.over)}` : 'They'} came to ${cash(worth, about?.currency)} before VAT.` : `They have billed more on ${po.number} than is here: ${listed(extra.map((x) => `${qtyText(x.billed)} x ${x.description} with ${qtyText(x.here)} here`))}. The rest came to ${cash(worth, about?.currency)} before VAT.`,
+        `This closes by itself when the credit note is entered${po.status === 'closed' ? '' : ' or the rest comes'}. If none is coming, ${po.status === 'closed' ? 'say so on the order' : 'close the order and say so there'}.`, ...notes].join(' ') });
+  } else await finishTasks(c, 'credit_due', poId);
+  for (const b of bills.filter((x) => (x.short && !cover.has(x.id)) || !extra.length)) {
+    if (b.disputed && !b.short) continue;
+    await unsend(c, 'about_bill', b.id);
+    if (!b.short) continue;
+    await c.db.q('update ap_invoices set disputed = false, short = false, hold_reason = null where id = $1', [b.id]);
+    await audit(c, 'ap_invoice', b.id, 'dispute_settled', `${b.number} is no longer in dispute: what it charges for is here, or has been settled with the supplier`);
+  }
+  return stopped;
+}
+/**
+ * A credit note for goods can come before anybody here says that they have gone, and then it went to cost. Once they are off the order it
+ * is what settles them, so it goes against the order, or as much of it as they need, and nobody is asked for another.
+ */
+export async function alreadyCredited(c: Ctx, poId: string): Promise<void> {
+  const notes = await c.db.q<ApInvoice>("select i.* from ap_invoices i left join ap_invoices b on b.id = i.credits_invoice_id where i.org_id = $1 and coalesce(b.po_id, i.po_id) = $2 and i.kind = 'credit_note' and i.status in ('posted','paid') and exists (select 1 from ap_invoice_lines l where l.invoice_id = i.id and l.po_line_id is null) order by i.invoice_date, i.number", [c.org.id, poId]);
+  const free = new Map<string, { id: string; note: string; qty: number }[]>();
+  for (const n of notes) for (const [id, line] of (await goodsOn(c, n)).lines) free.set(line, [...(free.get(line) ?? []), { id, note: n.id, qty: (await one<{ qty: number }>(c, 'select qty from ap_invoice_lines where org_id = $1 and id = $2', [c.org.id, id])).qty }]);
+  if (!free.size) return;
+  for (const p of await positionOf(c, poId)) {
+    let invoiced = p.invoiced, without = p.not_billed, spare = 0;
+    for (const l of free.get(p.po_line_id) ?? []) {
+      if (invoiced - p.received < l.qty - 1e-9) { spare += l.qty; continue; }
+      await c.db.q('update ap_invoice_lines set po_line_id = $2 where id = $1', [l.id, p.po_line_id]);
+      await c.db.q('update ap_invoices set po_id = coalesce(po_id, $2) where id = $1', [l.note, poId]);
+      invoiced -= l.qty; without += Math.min(l.qty, Math.max(0, -without));
+    }
+    // A credit for more than has gone so far: only what has gone is settled by it.
+    without -= Math.max(0, Math.min(invoiced + without - p.received, spare - Math.max(0, -without)));
+    if (without !== p.not_billed) await c.db.q('update po_lines set not_billed = $3 where org_id = $1 and id = $2', [c.org.id, p.po_line_id, Number(without.toFixed(3))]);
+  }
 }
 
 export async function rejectInvoice(ctx: Ctx, id: string, reason: string, tell = true): Promise<void> {
@@ -415,6 +552,7 @@ export async function rejectInvoice(ctx: Ctx, id: string, reason: string, tell =
     await c.db.q("update ap_invoices set status = 'rejected', hold_reason = $2 where id = $1", [id, reason]);
     await finishTasks(c, ['price_query', 'line_query', 'approve_invoice'], id, 'cancelled');
     await audit(c, 'ap_invoice', id, 'rejected', `${inv.number} rejected: ${reason}`);
+    await turnDownWith(asSystem(c), inv);
     // Anything already written about a dispute no longer says how things stand.
     if (tell) await writeAbout(asSystem(c), inv, 'rejected', reason); else await unsend(c, 'about_bill', id);
     if (inv.po_id) { await askReceiver(asSystem(c), inv.po_id); }
@@ -427,28 +565,45 @@ async function postInvoice(ctx: Ctx, id: string): Promise<void> {
   if (inv.journal_id) return;
   const sup = await one(ctx, 'select name from suppliers where id = $1', [inv.supplier_id]);
   const lines = await ctx.db.q('select l.*, a.ct_treatment, a.vat_blocked from ap_invoice_lines l join accounts a on a.id = l.account_id where l.invoice_id = $1 order by l.line_no', [id]);
-  const credit = inv.kind === 'credit_note';
-  const pos = inv.po_id ? await ctx.db.q('select * from po_line_position where org_id = $1 and po_id = $2', [ctx.org.id, inv.po_id]) : [];
+  const credit = inv.kind === 'credit_note', goods = credit ? await goodsOn(ctx, inv) : null, order = goods?.order ?? inv.po_id;
+  const pos = order ? await positionOf(ctx, order) : [];
   const out: Line[] = [];
   const add = (accountId: string, amount: number, extra: Partial<Line>) => { const v = credit ? -amount : amount; if (v) out.push({ accountId, ...(v > 0 ? { debit: v } : { credit: -v }), ...extra }); };
   const grni = await control(ctx, 'grni'), back = reclaims(ctx.org, inv.invoice_date);
   // Lines for an item of stock: whatever the invoice adds to or takes from the order's price changes what the item cost.
-  const items = new Map(inv.po_id ? (await ctx.db.q<{ id: string; item_id: string | null }>('select id, item_id from po_lines where org_id = $1 and po_id = $2', [ctx.org.id, inv.po_id])).map((x) => [x.id, x.item_id]) : []), repricing: { itemId: string; value: number; note: string }[] = [];
+  const items = new Map(order ? (await ctx.db.q<{ id: string; item_id: string | null }>('select id, item_id from po_lines where org_id = $1 and po_id = $2', [ctx.org.id, order])).map((x) => [x.id, x.item_id]) : []), repricing: { itemId: string; value: number; note: string; held?: number }[] = [];
   const vatIn = await control(ctx, 'vat_in'), swing = foreign(inv) ? 'Price and exchange rate difference' : 'Price difference';
   let kept = 0, own20 = 0, own20kept = 0;
   for (const l of lines) {
     const common = { departmentId: l.department_id, fundId: l.fund_id, supplierId: inv.supplier_id, description: l.description };
     const p = pos.find((x) => x.po_line_id === l.po_line_id), vat = back && !l.vat_blocked ? 0 : l.vat;
-    let vatAccrued = 0, more = 0;
+    let vatAccrued = 0, more = 0, late = 0;
     if (p) {
+      // Something that was never going to be billed, or credited, has nothing kept for it, so what the supplier says now is all cost.
+      const freed = credit ? -Math.min(l.qty, Math.max(0, -p.not_billed)) : Math.min(l.qty, Math.max(0, p.not_billed)), its = lineTotal(Math.abs(freed), p.unit_price);
       // Clears exactly what the receipts accrued, to the penny, however the order was split up.
-      const before = p.invoiced, after = credit ? before - l.qty : before + l.qty;
+      const before = p.invoiced + p.not_billed, after = (credit ? before - l.qty : before + l.qty) - freed;
       const net = Math.abs(lineTotal(after, p.unit_price) - lineTotal(before, p.unit_price)), cleared = Math.abs(costOf(after, p.unit_price, p.cost_vat_rate) - costOf(before, p.unit_price, p.cost_vat_rate));
       vatAccrued = cleared - net;
       add(grni.id, cleared, { ...common, departmentId: null, fundId: null });
-      add(l.account_id, l.net - net, { ...common, description: `${swing}: ${l.description}` });
-      more = l.net - net;
-    } else add(l.account_id, l.net, common);
+      add(l.account_id, its, common);
+      add(l.account_id, l.net - net - its, { ...common, description: `${swing}: ${l.description}` });
+      late = its + Math.round((vat * Math.abs(freed)) / l.qty);
+      more = l.net - net - late;
+      if (freed) await ctx.db.q('update po_lines set not_billed = not_billed - $3 where org_id = $1 and id = $2', [ctx.org.id, p.po_line_id, freed]);
+    } else {
+      // A credit for more than is missing settles what is missing. The rest comes off what it cost, until those have gone as well.
+      const x = pos.find((y) => y.po_line_id === goods?.lines.get(l.id)), settles = x ? Math.min(l.qty, Math.max(0, -toBill(x))) : 0;
+      let net = 0;
+      if (x && settles) {
+        const billed = x.invoiced + x.not_billed, left = billed - settles, cleared = costOf(billed, x.unit_price, x.cost_vat_rate) - costOf(left, x.unit_price, x.cost_vat_rate);
+        net = lineTotal(billed, x.unit_price) - lineTotal(left, x.unit_price); vatAccrued = cleared - net;
+        add(grni.id, cleared, { ...common, departmentId: null, fundId: null });
+        await ctx.db.q('update po_lines set not_billed = not_billed - $3 where org_id = $1 and id = $2', [ctx.org.id, x.po_line_id, settles]);
+        await ctx.db.q('update ap_invoices set po_id = $2 where id = $1', [id, order]);
+      }
+      add(l.account_id, l.net - net, common);
+    }
     kept += vat;
     add(l.account_id, vat - vatAccrued, { ...common, description: `${vat < vatAccrued ? VAT_BACK : VAT_KEPT}: ${l.description}` });
     if (p) more += vat - vatAccrued;
@@ -460,6 +615,7 @@ async function postInvoice(ctx: Ctx, id: string): Promise<void> {
       add(l.account_id, stays, { ...common, description: `${VAT_KEPT}: ${l.description}` });
       await ctx.db.q('update ap_invoice_lines set reverse_vat = $2, reverse_kept = $3 where id = $1', [l.id, mine, stays]);
     }
+    if (late && items.get(l.po_line_id)) repricing.push({ itemId: items.get(l.po_line_id)!, value: credit ? -late : late, held: await heldOf(ctx, items.get(l.po_line_id)!, order!), note: `${sup.name} ${credit ? 'credited' : 'billed'} ${l.description} after all on ${inv.supplier_ref}` });
     if (more && items.get(l.po_line_id)) repricing.push({ itemId: items.get(l.po_line_id)!, value: credit ? -more : more, note: `${sup.name} ${inv.supplier_ref} came to ${more > 0 !== credit ? 'more' : 'less'} than the order for ${l.description}` });
   }
   await ctx.db.q('update ap_invoice_lines l set cost_vat = l.vat from accounts a where a.id = l.account_id and l.org_id = $1 and l.invoice_id = $2 and (a.vat_blocked or not $3::boolean)', [ctx.org.id, id, back]);
@@ -473,13 +629,17 @@ async function postInvoice(ctx: Ctx, id: string): Promise<void> {
   const date = await postingDate(ctx, inv.invoice_date);
   const j = await post(ctx, { date, description: `${sup.name} ${credit ? 'credit note' : 'invoice'} ${inv.supplier_ref}`, source: credit ? 'ap_credit' : 'ap_invoice', sourceId: id, lines: out });
   await ctx.db.q("update ap_invoices set status = 'posted', hold_reason = case when disputed then hold_reason else null end, journal_id = $2, posted_at = nb_now() where id = $1", [id, j.id]);
-  for (const x of repricing) await repriced(ctx, { ...x, date, invoiceId: id, journalId: j.id });
-  await audit(ctx, 'ap_invoice', id, 'posted', `${inv.number} posted by ${j.number}${date !== inv.invoice_date ? `, dated ${showDate(date)} because the invoice month is closed` : ''}`);
+  for (const x of repricing) await repriced(ctx, { ...x, date, sourceId: id, journalId: j.id });
+  await audit(ctx, 'ap_invoice', id, 'posted', `${inv.number} posted by ${j.number}${date !== inv.invoice_date ? `, dated ${showDate(date)} because the months before that are closed` : ''}`);
   await automated(ctx, 'invoice_post', 'ap_invoice', id);
   if (credit && inv.credits_invoice_id) await afterCredit(ctx, 'bill', inv.credits_invoice_id, date, inv.supplier_ref);
   if (!credit && !inv.po_id) await withdrawAccruals(asSystem(ctx), { supplierId: inv.supplier_id, ref: inv.supplier_ref, date, lines: lines.map((l) => ({ accountId: l.account_id, description: l.description })) });
-  const capital = lines.filter((l) => l.ct_treatment === 'capital' && l.net > 0);
-  if (!credit && capital.length) await raiseTask(ctx, { kind: 'register_asset', title: `Add ${capital[0].description} to the asset register`, detail: `${money(sum(capital, (l) => l.net + (back && !l.vat_blocked ? 0 : l.vat)))} from ${sup.name} was posted to fixed assets.`, entity: 'ap_invoice', entityId: id, role: 'management_accountant', due: addDays(ctx.today, 14) });
+  const capital = await ctx.db.q<{ account_id: string; cost: number }>("select l.account_id, sum(l.net + l.cost_vat + l.reverse_kept) as cost from ap_invoice_lines l join accounts a on a.id = l.account_id where l.org_id = $1 and l.invoice_id = $2 and a.ct_treatment = 'capital' group by l.account_id order by l.account_id", [ctx.org.id, id]);
+  if (!credit && capital.length) await askFor(ctx, id);
+  // What a supplier takes off the price of something comes off the register as well.
+  if (credit && inv.credits_invoice_id) for (const x of capital) await costLess(ctx, { invoiceId: inv.credits_invoice_id, accountId: x.account_id, amount: x.cost, date, why: `${sup.name} credited ${money(x.cost)} on ${inv.supplier_ref}` });
+  if (!credit) for (const x of await waitingFor(ctx, id)) await evaluate(ctx, x.id);
+  if (order) await billedOver(ctx, order);
 }
 
 /** After a delivery: every invoice held against the order is matched again. Returns the ones now payable. */
@@ -558,15 +718,15 @@ const lockRun = (c: Ctx, id: string): Promise<RunRow> => one<RunRow>(c, 'select 
 interface Stuck { id: string; ref: string; supplier: string; why: string }
 /** The bills in a run that can't be paid from it as they stand, and why. `also` is one that has been taken out, to see whether it could go back. */
 async function stuckIn(ctx: Ctx, runId: string, also: string | null = null): Promise<Stuck[]> {
-  const rows = await ctx.db.q<{ id: string; supplier_ref: string; supplier: string; status: string; disputed: boolean; same: boolean; payment: string | null; other: string | null }>(
-    `select x.id, i.supplier_ref, s.name as supplier, i.status, i.disputed, i.gross - i.paid = abs(x.amount) as same,
+  const rows = await ctx.db.q<{ id: string; supplier_ref: string; supplier: string; kind: string; status: string; disputed: boolean; same: boolean; payment: string | null; other: string | null }>(
+    `select x.id, i.supplier_ref, s.name as supplier, i.kind, i.status, i.disputed, i.gross - i.paid = abs(x.amount) as same,
        (select p.number from payment_allocations a join payments p on p.id = a.payment_id where a.org_id = x.org_id and a.invoice_id = i.id and p.cancelled_on is null order by p.date desc, p.number desc limit 1) as payment,
        (select o.number from payment_run_items y join payment_runs o on o.id = y.run_id where y.org_id = x.org_id and y.invoice_id = i.id and y.included and y.run_id <> x.run_id and o.status in ('proposed','approved') order by o.number limit 1) as other
      from payment_run_items x join ap_invoices i on i.id = x.invoice_id join suppliers s on s.id = i.supplier_id
      where x.org_id = $1 and x.run_id = $2 and (x.included or x.id = $3) and not exists (select 1 from payments p where p.run_id = x.run_id and p.supplier_id = i.supplier_id)
      order by s.name, i.supplier_ref, i.number`, [ctx.org.id, runId, also]);
   return rows.flatMap((r) => {
-    const why = r.status === 'paid' ? `has been paid${r.payment ? ` by ${r.payment}` : ''}` : r.disputed ? 'is in dispute' : r.other ? `is in ${r.other}` : r.status !== 'posted' || !r.same ? 'is no longer owed as it was' : null;
+    const why = r.status === 'paid' ? `has been ${r.payment || r.kind === 'invoice' ? 'paid' : 'paid back'}${r.payment ? ` by ${r.payment}` : ''}` : r.disputed ? 'is in dispute' : r.other ? `is in ${r.other}` : r.status !== 'posted' || !r.same ? 'is no longer owed as it was' : null;
     return why ? [{ id: r.id, ref: r.supplier_ref, supplier: r.supplier, why }] : [];
   });
 }
@@ -1010,28 +1170,38 @@ export interface Explanation { stage: string; internal: string; external: string
 /** Works out where an invoice has got to, once for colleagues and once in words fit to send to the supplier. */
 export async function explain(ctx: Ctx, id: string): Promise<Explanation> {
   const i = await getInvoice(ctx, id);
-  const ref = i.supplier_ref, amount = own(i, 'gross');
+  const credit = i.kind === 'credit_note', ref = i.supplier_ref, amount = own(i, 'gross'), it = `${credit ? 'Credit note' : 'Invoice'} ${ref} for ${amount}`;
   if (i.status === 'paid') {
     const p = await maybe(ctx, "select p.number, p.date, exists (select 1 from messages m where m.org_id = p.org_id and m.entity_type = 'payment' and m.entity_id = p.id and m.kind = 'remittance' and m.status = 'sent') as told from payment_allocations a join payments p on p.id = a.payment_id where a.org_id = $1 and a.invoice_id = $2 and p.cancelled_on is null order by p.date desc, p.number desc limit 1", [ctx.org.id, id]);
     const on = p ? ` on ${showDate(p.date)}, reference ${p.number}` : '';
-    return { stage: 'Paid', internal: `Paid${on}.`, external: `Invoice ${ref} for ${amount} was paid${on}.${p?.told ? ' Remittance advice has been sent.' : ''}`, waitingFor: null };
+    // A credit note is never paid. It came off a payment, or they gave the money back, or some of each.
+    if (credit) {
+      const [back] = (await paidBack(ctx, 'bill', id)).filter((r) => !r.cancelled_on).reverse();
+      const how = [p && `taken off what we paid${on}`, back && `paid back to us on ${showDate(back.date)}`].filter(Boolean).join(' and ');
+      return { stage: 'Settled', internal: back ? `Paid back on ${showDate(back.date)}, ${back.number}.${p ? ` The rest was taken off ${p.number} on ${showDate(p.date)}.` : ''}` : p ? `Taken off ${p.number} on ${showDate(p.date)}.` : 'Settled.', external: `${it} was ${how || 'settled'}.`, waitingFor: null };
+    }
+    return { stage: 'Paid', internal: `Paid${on}.`, external: `${it} was paid${on}.${p?.told ? ' Remittance advice has been sent.' : ''}`, waitingFor: null };
   }
-  if (i.status === 'rejected') return { stage: 'Rejected', internal: `Rejected: ${i.hold_reason}`, external: `${i.kind === 'credit_note' ? 'Credit note' : 'Invoice'} ${ref} for ${amount} was not accepted. ${await hearing(ctx, id, 'why')}`, waitingFor: null };
-  if (i.disputed) return { stage: 'In dispute', internal: i.hold_reason ?? 'In dispute.', external: `Invoice ${ref} for ${amount} is being queried by our team. ${await hearing(ctx, id, 'what the question is')}`, waitingFor: null };
+  if (i.status === 'rejected') return { stage: 'Rejected', internal: `Rejected: ${i.hold_reason}`, external: `${it} was not accepted. ${await hearing(ctx, id, 'why')}`, waitingFor: null };
+  if (i.disputed && i.short) return { stage: 'In dispute', internal: i.hold_reason!, external: `${it} is on hold. ${await askingFor(ctx, i.po_id!)}`, waitingFor: null };
+  if (i.disputed) return { stage: 'In dispute', internal: i.hold_reason ?? 'In dispute.', external: `${it} is being queried by our team. ${await hearing(ctx, id, 'what the question is')}`, waitingFor: null };
   if (i.status === 'posted') {
     const run = await maybe(ctx, "select r.number, r.pay_date, r.status from payment_run_items x join payment_runs r on r.id = x.run_id where x.org_id = $1 and x.invoice_id = $2 and x.included and r.status in ('proposed','approved') limit 1", [ctx.org.id, id]);
-    if (run) return { stage: 'In a payment run', internal: `In payment run ${run.number}, to pay on ${showDate(run.pay_date)}.`, external: `Invoice ${ref} for ${amount} is approved and is planned for payment on ${showDate(run.pay_date)}.`, waitingFor: null };
+    // A credit note waits for a bill to come off, so nothing about paying it applies.
+    if (credit) return run ? { stage: 'In a payment run', internal: `In payment run ${run.number}, which takes it off what they are paid on ${showDate(run.pay_date)}.`, external: `${it} is planned to come off what we pay on ${showDate(run.pay_date)}.`, waitingFor: null }
+      : { stage: 'Not used yet', internal: `${i.paid ? `${cash(inOwn(i, 'gross') - inOwn(i, 'paid'), i.currency)} of it is left. It` : 'It'} comes off what they are paid next. If they pay it back instead, record that here.`, external: `${it} will come off our next payment to you.`, waitingFor: null };
+    if (run) return { stage: 'In a payment run', internal: `In payment run ${run.number}, to pay on ${showDate(run.pay_date)}.`, external: `${it} is approved and is planned for payment on ${showDate(run.pay_date)}.`, waitingFor: null };
     const [s] = await ctx.db.q('select coalesce(s.bank_iban, s.bank_account) as bank_account, s.bank_verified from ap_invoices i join suppliers s on s.id = i.supplier_id where i.org_id = $1 and i.id = $2', [ctx.org.id, id]);
-    if (!s.bank_account) return { stage: 'Approved', internal: 'Approved, but no bank details are held for this supplier, so it can\'t go into a payment run.', external: `Invoice ${ref} for ${amount} is approved. We don't hold your bank details yet, so please send them on your letterhead.`, waitingFor: null };
+    if (!s.bank_account) return { stage: 'Approved', internal: 'Approved, but no bank details are held for this supplier, so it can\'t go into a payment run.', external: `${it} is approved. We don't hold your bank details yet, so please send them on your letterhead.`, waitingFor: null };
     const back = await maybe(ctx, 'select p.number, p.cancelled_on, p.cancel_reason from payment_allocations a join payments p on p.id = a.payment_id where a.org_id = $1 and a.invoice_id = $2 and p.cancelled_on is not null order by p.cancelled_on desc, p.number desc limit 1', [ctx.org.id, id]);
-    if (!s.bank_verified) return { stage: 'Approved', internal: `${back ? `${back.number} was undone on ${showDate(back.cancelled_on)}: ${back.cancel_reason} ` : ''}Approved, but the supplier's bank details have to be checked ${byOnePerson(ctx.org) ? 'with them' : 'by a second person'} before it can be paid.`, external: back ? `We paid invoice ${ref} for ${amount}, but the payment came back to us. We need to confirm your bank details by phone before we can send it again.` : `Invoice ${ref} for ${amount} is approved. We need to confirm your bank details by phone before we can pay it.`, waitingFor: { name: await whose(ctx, 'finance_manager', 'suppliers.bank'), userId: null } };
+    if (!s.bank_verified) return { stage: 'Approved', internal: `${back ? `${back.number} was undone on ${showDate(back.cancelled_on)}: ${back.cancel_reason} ` : ''}Approved, but the supplier's bank details have to be checked ${byOnePerson(ctx.org) ? 'with them' : 'by a second person'} before it can be paid.`, external: back ? `We paid invoice ${ref} for ${amount}, but the payment came back to us. We need to confirm your bank details by phone before we can send it again.` : `${it} is approved. We need to confirm your bank details by phone before we can pay it.`, waitingFor: { name: await whose(ctx, 'finance_manager', 'suppliers.bank'), userId: null } };
     const late = i.due_date < ctx.today;
-    return { stage: 'Ready to pay', internal: `Approved. Due ${showDate(i.due_date)}${late ? ` (${relative(i.due_date, ctx.today)})` : ''}, and will be picked up by the next payment run.`, external: `Invoice ${ref} for ${amount} is approved. ${late ? 'It will be included in our next payment run.' : `It is due for payment on ${showDate(i.due_date)}.`}`, waitingFor: null };
+    return { stage: 'Ready to pay', internal: `Approved. Due ${showDate(i.due_date)}${late ? ` (${relative(i.due_date, ctx.today)})` : ''}, and will be picked up by the next payment run.`, external: `${it} is approved. ${late ? 'It will be included in our next payment run.' : `It is due for payment on ${showDate(i.due_date)}.`}`, waitingFor: null };
   }
   if (i.status === 'approval') {
     const t = await maybe(ctx, "select t.assignee_id, u.name from tasks t left join users u on u.id = t.assignee_id where t.org_id = $1 and t.entity_id = $2 and t.kind = 'approve_invoice' and t.status = 'open'", [ctx.org.id, id]);
     const who = t?.name ?? (await whose(ctx, 'finance_manager', 'ap.override'));
-    return { stage: 'Waiting for approval', internal: `Waiting for ${who} to approve. There is no purchase order.`, external: `Invoice ${ref} for ${amount} did not quote a purchase order, so somebody here has to approve it first. Quoting an order number on future invoices will speed up payment.`, waitingFor: { name: who, userId: t?.assignee_id ?? null } };
+    return { stage: 'Waiting for approval', internal: `Waiting for ${who} to approve. There is no purchase order.`, external: `${it} did not quote a purchase order, so somebody here has to approve it first. Quoting an order number on future invoices will speed up payment.`, waitingFor: { name: who, userId: t?.assignee_id ?? null } };
   }
   const lines = await ctx.db.q('select l.*, p.received, p.qty as ordered, p.invoiced, p.description as item, p.currency as agreed_in, p.unit_price as agreed, p.fx_unit_price as fx_agreed from ap_invoice_lines l left join po_line_position p on p.po_line_id = l.po_line_id where l.invoice_id = $1 order by l.line_no', [id]);
   const po = i.po_id ? await maybe(ctx, 'select o.number, o.receiver_id, u.name as receiver from purchase_orders o left join users u on u.id = o.receiver_id where o.id = $1', [i.po_id]) : null;
@@ -1043,7 +1213,7 @@ export async function explain(ctx: Ctx, id: string): Promise<Explanation> {
   if (extra.length) say.push(`${extra.map((l) => l.description).join(' and ')} ${extra.length === 1 ? 'does' : 'do'} not appear on our order. Please tell us who asked for ${extra.length === 1 ? 'it' : 'them'}`);
   return {
     stage: 'On hold', internal: i.hold_reason ?? 'On hold.',
-    external: `Invoice ${ref} for ${amount} is on hold. ${say.join('. ') || 'We are checking it against our order'}.`,
+    external: `${it} is on hold. ${say.join('. ') || 'We are checking it against our order'}.`,
     waitingFor: short.length ? { name: po?.receiver ?? 'the receiver', userId: po?.receiver_id ?? null } : price.length ? { name: await whose(ctx, 'finance_manager', 'ap.override'), userId: null } : extra.length ? { name: 'accounts payable', userId: null } : null,
   };
 }

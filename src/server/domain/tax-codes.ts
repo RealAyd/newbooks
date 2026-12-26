@@ -18,6 +18,12 @@ export const reclaims = (o: Trader, on: string): boolean => o.sector === 'academ
 export const costVatRate = (o: Trader, on: string, blocked: boolean, code: string): number => (blocked || !reclaims(o, on) ? TAX[code as TaxCode]?.rate ?? 0 : 0);
 /** What a quantity costs. The same sum as nb_cost() in the database, so commitments, accruals and invoices agree. */
 export const costOf = (qty: number, price: number, vatRate: number): number => bp(lineTotal(qty, price), 10000 + vatRate);
+/** How far a line of an order has got. What won't be billed is less than nothing when more was billed than came, and no credit is coming for it. */
+export interface Position { received: number; invoiced: number; not_billed: number; unit_price: number; cost_vat_rate: number }
+/** How many have come and are still to be billed. Less than nothing is how many were billed and aren't here. */
+export const toBill = (p: Pick<Position, 'received' | 'invoiced' | 'not_billed'>): number => Number((p.received - p.invoiced - p.not_billed).toFixed(3));
+/** What the accounts keep for them: the bill that is still to come or, below nothing, the credit the supplier owes. */
+export const accruedOn = (p: Position): number => costOf(p.received, p.unit_price, p.cost_vat_rate) - costOf(p.invoiced + p.not_billed, p.unit_price, p.cost_vat_rate);
 /**
  * The VAT a registered buyer accounts for on a service from a supplier abroad: as if they had sold it to themselves, at the standard
  * rate. It is always in pounds. Someone who isn't registered owes none, but what they bought counts towards having to register.

@@ -1,9 +1,10 @@
 'use server';
 import { act, type Said } from '@/server/act';
 import { UserError } from '@/server/context';
-import { bankAccounts, codeLine, forgetRule, importStatement, matchTo, readStatement, receiveAbroad, receiveLine, unmatch, payLine } from '@/server/domain/banking';
+import { bankAccounts, codeLine, forgetRule, importStatement, matchTo, readStatement, receiveAbroad, receiveLine, refundLine, unmatch, payLine } from '@/server/domain/banking';
 import { undoPayment } from '@/server/domain/payables';
 import { undoReceipt } from '@/server/domain/receivables';
+import { isId } from '@/server/session';
 import { textOf } from '@/lib/csv';
 import { showDate } from '@/lib/dates';
 
@@ -22,6 +23,8 @@ export async function bring(f: FormData): Promise<Said> {
 export async function toJournal(f: FormData): Promise<Said> { return act(f, async (c, v) => { await matchTo(c, v.id(), v.id('journal', 'an entry')); return 'Matched.'; }); }
 export async function toPay(f: FormData): Promise<Said> { return act(f, async (c, v) => `Recorded as paid: ${await payLine(c, v.id(), v.need('way', 'What it paid'))}.`); }
 export async function toCustomer(f: FormData): Promise<Said> { return act(f, async (c, v) => { await receiveLine(c, v.id(), v.id('customer', 'a customer')); return 'Recorded as money from this customer.'; }); }
+/** Money given back. Whoever it was goes with the currency they are owed it in, because one customer can be owed two. */
+export async function toRefund(f: FormData): Promise<Said> { return act(f, async (c, v) => { const [party = '', currency] = v.need('party', 'Who it was').split(' '); if (!isId(party)) throw new UserError('Choose who it was.'); return `Recorded as ${await refundLine(c, v.id(), party, currency)}.`; }); }
 export async function toInvoice(f: FormData): Promise<Said> { return act(f, async (c, v) => { await receiveAbroad(c, v.id(), v.id('invoice', 'an invoice')); return 'Recorded, and the invoice is paid.'; }); }
 export async function toAccount(f: FormData): Promise<Said> {
   return act(f, async (c, v) => { await codeLine(c, v.id(), { accountId: v.id('account', 'an account'), departmentId: v.idOrNone('department'), fundId: v.idOrNone('fund'), taxCode: v.text('tax') || 'O', other: v.text('other') ? v.money('other', 'What moved at the other account') : null, remember: v.yes('always') ? v.need('words', 'The words to look for') : undefined }); return 'Posted and matched.'; });

@@ -6,7 +6,7 @@ import { OWN } from '@/server/domain/purchasing';
 import { Query, query, screen } from '@/server/session';
 
 const OPEN = "o.status in ('open','part_received')", PATH = '/purchasing/orders';
-const VIEWS: Record<string, [string, string]> = { coming: ['On the way', OPEN], late: ['Late', `${OPEN} and o.needed_by < $4`], unbilled: ['Delivered, not billed', 'exists (select 1 from po_line_position x where x.po_id = o.id and x.received > x.invoiced)'], all: ['All', 'true'] };
+const VIEWS: Record<string, [string, string]> = { coming: ['On the way', OPEN], late: ['Late', `${OPEN} and o.needed_by < $4`], unbilled: ['Delivered, not billed', 'exists (select 1 from po_line_position x where x.po_id = o.id and x.received > x.invoiced + x.not_billed)'], all: ['All', 'true'] };
 export default async function Orders({ searchParams }: { searchParams: Query }) {
   const c = await screen('purchasing.view', 'purchasing'), q = await query(searchParams), n = limitOf(q), p = [c.org.id, c.userId, c.departmentId, c.today];
   const own = `o.org_id = $1 and ($4::date is not null) and ${allowed(c, 'ap.view') ? '($2::uuid is not null or $3::uuid is null)' : `(o.receiver_id = $2 or o.department_id = $3 or exists (select 1 from requisitions r where r.id = o.requisition_id and ${OWN}))`}`;

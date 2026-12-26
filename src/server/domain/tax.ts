@@ -1,8 +1,10 @@
 import { Ctx, Org, UserError, inTx, need } from '../context';
 import { audit, finishTasks, maybe, one, raiseTask } from '../core';
 import { costChanged } from './advance';
+import { askFor, costLess } from './assets';
 import { VAT_BACK, VAT_KEPT } from './coding';
 import { activity, control, post, postingDate, profitAndLoss, yearOf } from './ledger';
+import { heldOf, repriced } from './stock';
 import { TAX, TaxCode, registered, reverseVat, vatOn } from './tax-codes';
 import { atHmrc, remindVat, vatLink } from './vat-filing';
 import { AIA_LIMIT, CT_CHECKED_TO, CT_INSTALMENTS, CT_RATES, type CtRates, wdaRate, wdaWhy } from '../filing/rates';
@@ -222,15 +224,21 @@ export async function noNeedToRegister(ctx: Ctx, why: string): Promise<void> {
  * began can be reclaimed after all, so it moves out of the cost and onto the next return.
  */
 export async function reclaimSince(ctx: Ctx, from: Day): Promise<{ invoices: number; vat: number }> {
-  const lines = await ctx.db.q("select l.id, l.invoice_id, l.account_id, l.department_id, l.fund_id, l.description, l.net, l.cost_vat, i.kind, i.supplier_id, i.supplier_ref, i.invoice_date, s.name as supplier from ap_invoice_lines l join ap_invoices i on i.id = l.invoice_id join accounts a on a.id = l.account_id join suppliers s on s.id = i.supplier_id where l.org_id = $1 and i.status in ('posted','paid') and not i.opening and i.invoice_date >= $2 and l.cost_vat > 0 and not a.vat_blocked order by i.invoice_date, i.number, l.line_no", [ctx.org.id, from]);
+  const lines = await ctx.db.q("select l.id, l.invoice_id, l.account_id, l.department_id, l.fund_id, l.description, l.net, l.cost_vat, a.ct_treatment, p.item_id, p.po_id, i.kind, i.credits_invoice_id, i.supplier_id, i.supplier_ref, i.invoice_date, s.name as supplier from ap_invoice_lines l join ap_invoices i on i.id = l.invoice_id join accounts a on a.id = l.account_id join suppliers s on s.id = i.supplier_id left join po_lines p on p.id = l.po_line_id where l.org_id = $1 and i.status in ('posted','paid') and not i.opening and i.invoice_date >= $2 and l.cost_vat > 0 and not a.vat_blocked order by i.invoice_date, i.number, l.line_no", [ctx.org.id, from]);
   const ids = [...new Set(lines.map((l) => l.invoice_id as string))], vatIn = await control(ctx, 'vat_in');
   for (const id of ids) {
-    const ls = lines.filter((l) => l.invoice_id === id), i = ls[0], credit = i.kind === 'credit_note', total = sum(ls, (l) => l.cost_vat);
-    await post(ctx, { date: await postingDate(ctx, i.invoice_date), description: `${i.supplier} ${i.supplier_ref}, VAT reclaimed after registering`, source: credit ? 'ap_credit' : 'ap_invoice', sourceId: id, lines: [
+    const ls = lines.filter((l) => l.invoice_id === id), i = ls[0], credit = i.kind === 'credit_note', total = sum(ls, (l) => l.cost_vat), date = await postingDate(ctx, i.invoice_date), why = `the VAT on ${i.supplier_ref} can be reclaimed`;
+    const j = await post(ctx, { date, description: `${i.supplier} ${i.supplier_ref}, VAT reclaimed after registering`, source: credit ? 'ap_credit' : 'ap_invoice', sourceId: id, lines: [
       { accountId: vatIn.id, supplierId: i.supplier_id, description: `VAT on ${i.supplier_ref}`, ...(credit ? { credit: total } : { debit: total }) },
       ...ls.map((l) => ({ accountId: l.account_id, departmentId: l.department_id, fundId: l.fund_id, supplierId: l.supplier_id, description: `${VAT_BACK}: ${l.description}`, ...(credit ? { debit: l.cost_vat } : { credit: l.cost_vat }) }))] });
     await ctx.db.q('update ap_invoice_lines set cost_vat = 0 where org_id = $1 and id = any($2::uuid[])', [ctx.org.id, ls.map((l) => l.id)]);
-    for (const l of ls) await costChanged(ctx, l.id, l.net + l.cost_vat, l.net);
+    for (const l of ls) {
+      await costChanged(ctx, l.id, l.net + l.cost_vat, l.net);
+      // Stock and equipment are listed at what they cost, so the lists follow the ledger.
+      if (l.item_id) await repriced(ctx, { itemId: l.item_id, value: credit ? l.cost_vat : -l.cost_vat, date, sourceId: id, journalId: j.id, note: `VAT reclaimed on ${i.supplier_ref} for ${l.description}`, held: await heldOf(ctx, l.item_id, l.po_id) });
+      else if (l.ct_treatment === 'capital') await costLess(ctx, { invoiceId: credit ? i.credits_invoice_id : id, accountId: l.account_id, amount: credit ? -l.cost_vat : l.cost_vat, date, why });
+    }
+    if (await maybe(ctx, "select 1 from tasks where org_id = $1 and kind = 'register_asset' and entity_id = $2 and status = 'open'", [ctx.org.id, id])) await askFor(ctx, id);
     await audit(ctx, 'ap_invoice', id, 'vat_reclaimed', `${money(total)} of VAT moved out of the cost, because the organisation is registered from ${showDate(from)}`);
   }
   // Services bought from abroad since then have VAT to account for here, which nobody charged. It is owed and reclaimed on the same return.

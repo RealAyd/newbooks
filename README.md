@@ -78,7 +78,7 @@ To see it with records of your own, choose **Set up a new organisation** on the 
 | Accounts | Double-entry ledger, journals that can start from last month's and need a second person's approval, bills and income shared over the months they cover, month end with its checks, and financial statements |
 | Purchasing | Requisitions, suppliers' quotes side by side, approval limits, orders, deliveries and commitments |
 | Paying suppliers | Invoices read and matched line by line, payment runs, files for the bank, payments set up at the bank to be agreed there, remittances and answers to suppliers' questions |
-| Getting paid | Invoices, reminders, disputes, credit notes and matching what customers pay |
+| Getting paid | Invoices, reminders, disputes, credit notes, money given back and matching what customers pay |
 | Other currencies | Orders, bills, invoices, payments and bank accounts in 30 other currencies. The books stay in pounds. Rates come from HMRC each month, exchange gains and losses are worked out, and the VAT on services from abroad is entered on both sides |
 | Payroll | Pay, PAYE, National Insurance, workplace pensions, sick and family pay, student loans and court orders. Payslips, P45s and P60s go to people by themselves, and every figure shows how it was worked out. Each report for HMRC is ready as soon as pay is approved. |
 | Bank | Lines that come from the bank by themselves each morning, or from a statement file. Card payments, fees and payouts from Stripe. Matching, and a cash forecast from what is already known |

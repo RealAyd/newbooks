@@ -63,6 +63,22 @@ test('a regular cost can be given a rule, which the next line like it uses', asy
   await l.getByRole('button', { name: 'Post it' }).click(); await said(priya, 'Posted and matched.');
   await atTheBank(priya, [{ text: 'CARD 4471 CORNER CAFE', amount: '6.20', out: true }]); await said(priya, '1 line came from the bank and 1 was matched.');
 });
+test('what a customer paid for and didn\'t need goes back to them, and is found at the bank', async () => {
+  await priya.goto(saleUrl); await priya.getByRole('link', { name: 'Raise a credit note' }).click(); await priya.getByLabel('Reason').fill('Two drawings were not needed');
+  await priya.getByRole('button', { name: /^Remove line 1/ }).click(); const l = priya.locator('fieldset.line').first(); await expect(l.getByLabel('What it is')).toHaveValue('Drawings'); await l.getByLabel('Quantity').fill('2');
+  await priya.getByRole('button', { name: 'Send the credit note' }).click(); await said(priya, 'posted and sent.'); const note = new URL(priya.url()).pathname;
+  await expect(priya.locator('.doc-head .status')).toHaveText('Not used yet'); await expect(priya.locator('.doc-head')).toContainText('£204.00, including £34.00 VAT. It is still owed to them.');
+  await atTheBank(priya, [{ text: 'FASTER PAYMENT LARKFIELD STUDIOS', amount: '204.00', out: true }]); await said(priya, '1 line came from the bank and 0 were matched. 1 line needs explaining.');
+  const back = line('LARKFIELD STUDIOS'); await expect(back).toContainText('Larkfield Studios is owed £204.00 back, on CRN-'); await back.getByRole('button', { name: 'Yes, it went back to Larkfield Studios' }).click(); await said(priya, /Recorded as RFD-\d+\./); await expect(back).toHaveCount(0);
+  await priya.goto(note); await expect(priya.locator('.doc-head .status')).toHaveText('Used'); await expect(priya.locator('.slips')).toContainText('FASTER PAYMENT LARKFIELD STUDIOS');
+  // Said by mistake, so it is undone, and the same line is explained from the list this time.
+  await priya.getByRole('table', { name: 'Paid back' }).getByRole('link', { name: /RFD-/ }).click(); await expect(priya.locator('h1')).toHaveText('£204.00 paid back to Larkfield Studios');
+  await priya.getByRole('button', { name: 'Undo this refund' }).click(); await priya.getByLabel('Reason').fill('Wrong customer'); await priya.getByRole('button', { name: 'Undo the refund' }).click(); await said(priya, 'Undone. What it settled is owed back again.');
+  await priya.goto(note); await expect(priya.locator('.doc-head .status')).toHaveText('Not used yet');
+  await priya.goto('/banking'); await expect(back).toContainText('Someone undid the match'); await back.getByRole('button', { name: /Say what it was|It was something else/ }).click(); await back.getByLabel('Money given back to a customer').check();
+  await back.getByLabel('Who it went back to').selectOption({ label: 'Larkfield Studios, owed £204.00' }); await back.getByRole('button', { name: 'Record it as paid back' }).click(); await said(priya, /Recorded as RFD-\d+\./); await expect(back).toHaveCount(0);
+  await priya.goto(note); await expect(priya.locator('.doc-head .status')).toHaveText('Used');
+});
 test('money on account is spread over the invoices it pays', async () => {
   await priya.goto('/work'); await priya.getByRole('link', { name: /Tarn Valley/ }).first().click();
   await priya.getByRole('button', { name: 'Fill in, oldest first' }).click(); await expect(priya.getByText('All of it is matched.')).toBeVisible();

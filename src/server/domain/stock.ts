@@ -1,6 +1,6 @@
 import { type Ctx, UserError, asSystem, hasModule, inTx, need } from '../context';
 import { audit, finishTasks, maybe, nextNumber, one, raiseTask, signOff } from '../core';
-import { type Account, type Line, control, madeFor, post, postingDate } from './ledger';
+import { type Account, type Line, type Source, control, madeFor, post, postingDate } from './ledger';
 import { type Day, isDay, showDate } from '@/lib/dates';
 import { money } from '@/lib/money';
 import { listed } from '@/lib/words';
@@ -101,17 +101,55 @@ export async function received(c: Ctx, m: { itemId: string; qty: number; value: 
   await change(c, { itemId: m.itemId, date: m.date, kind: 'receipt', qty: m.qty, value: m.value, source: 'grn', sourceId: m.grnId, journalId: m.journalId, note: m.note });
   await remind(c);
 }
+/** Part of a delivery that was counted wrong or went back. */
+export interface TakenOff { itemId: string; qty: number; /** What it came in at. */ cost: number; /** What comes off the bill that was expected for it. Nothing, when it was billed and credited already. */ expected: number; label: string; departmentId: string | null; fundId: string | null }
 /**
- * A supplier's invoice came to more or less than the order said, and its entry has put the difference in the stock account. While any
- * of the item is still held the difference becomes part of what it cost. Whatever can't be, because it has all gone, is a cost of what was sold.
+ * What the ledger has to say when part of a delivery is taken off. It leaves stock at what it came in at, less its share of whatever was
+ * written down since. When that isn't what is left, because the rest was sold at an average or credited before it went, the difference
+ * belongs to the cost of what was sold. Gives the lines beside the accrual's, and what `takeOff` then does to the stock list.
  */
-export async function repriced(c: Ctx, m: { itemId: string; value: number; date: Day; invoiceId: string; journalId: string; note: string }): Promise<void> {
+export async function takingOff(c: Ctx, parts: TakenOff[]): Promise<{ lines: Line[]; moves: { itemId: string; qty: number; value: number }[] }> {
+  const lines: Line[] = [], moves: { itemId: string; qty: number; value: number }[] = [], now = new Map<string, Item>();
+  if (!parts.length) return { lines, moves };
+  const stock = await stockAccount(c, 'stock'), sale = await stockAccount(c, 'stock_cost'), off = await stockAccount(c, 'stock_adjust');
+  for (const p of parts) {
+    const i = now.get(p.itemId) ?? await one<Item>(c, 'select * from stock_items where org_id = $1 and id = $2 for update', [c.org.id, p.itemId], 'That item isn\'t in stock here.');
+    if (p.qty > i.on_hand + 1e-9) throw new UserError(`${there(i)} in stock, so ${held(p.qty, i.unit)} can't be taken off. Count the stock first.`);
+    const left = Number((i.on_hand - p.qty).toFixed(3)), down = left ? Math.round((i.written_down * left) / i.on_hand) : 0;
+    const lost = Math.min(p.cost, i.written_down - down), value = left ? Math.min(i.value, p.cost - lost) : i.value, where = { departmentId: i.department_id ?? p.departmentId, fundId: p.fundId };
+    const add = (accountId: string, credit: number, extra: Partial<Line> = {}) => { if (credit) lines.push({ accountId, ...(credit > 0 ? { credit } : { debit: -credit }), description: p.label, ...extra }); };
+    add(stock.id, value); add(off.id, lost, where); add(sale.id, p.expected - value - lost, where);
+    moves.push({ itemId: i.id, qty: -p.qty, value: -value });
+    now.set(i.id, { ...i, on_hand: left, value: i.value - value, written_down: down });
+  }
+  return { lines, moves };
+}
+/** Takes it out of the stock list, beside the entry that says the same. */
+export async function takeOff(c: Ctx, moves: { itemId: string; qty: number; value: number }[], m: { date: Day; grnId: string; journalId: string | null; note: string }): Promise<void> {
+  for (const x of moves) await change(c, { ...x, date: m.date, kind: 'receipt', source: 'grn', sourceId: m.grnId, journalId: m.journalId, note: m.note });
+  if (moves.length) await remind(c);
+}
+/**
+ * What a delivery cost turned out to be more or less than the order said, or nothing at all because it will never be billed, and an entry
+ * has put the difference in the stock account. While any of the item is still held the difference becomes part of what it cost. Whatever
+ * can't be, because it has all gone, is a cost of what was sold.
+ */
+export async function repriced(c: Ctx, m: { itemId: string; value: number; date: Day; source?: 'ap_invoice' | 'order_closed'; sourceId: string; journalId: string; note: string; /** How much of it belongs to what is still held, where that is known. */ held?: number }): Promise<void> {
   if (!m.value) return;
-  const i = await one<Item>(c, 'select * from stock_items where org_id = $1 and id = $2 for update', [c.org.id, m.itemId]), into = i.on_hand > 0 ? Math.max(m.value, -i.value) : 0, rest = m.value - into;
-  if (into) await change(c, { itemId: i.id, date: m.date, kind: 'price', qty: 0, value: into, source: 'ap_invoice', sourceId: m.invoiceId, journalId: m.journalId, note: m.note });
+  const i = await one<Item>(c, 'select * from stock_items where org_id = $1 and id = $2 for update', [c.org.id, m.itemId]), into = i.on_hand > 0 ? Math.max(Math.round(m.value * (m.held ?? 1)), -i.value) : 0, rest = m.value - into;
+  if (into) await change(c, { itemId: i.id, date: m.date, kind: 'price', qty: 0, value: into, source: m.source ?? 'ap_invoice', sourceId: m.sourceId, journalId: m.journalId, note: m.note });
   if (!rest) return;
   const stock = await stockAccount(c, 'stock'), cost = await stockAccount(c, 'stock_cost'), amount = Math.abs(rest), two: Line[] = [{ accountId: cost.id, departmentId: i.department_id, description: `${i.code} ${i.name}` }, { accountId: stock.id, description: `${i.code} ${i.name}` }];
-  await post(asSystem(c), { date: await postingDate(c, m.date), description: `${m.note}, for stock that had already gone`, source: 'stock_price', sourceId: m.invoiceId, lines: rest > 0 ? [{ ...two[0], debit: amount }, { ...two[1], credit: amount }] : [{ ...two[1], debit: amount }, { ...two[0], credit: amount }] });
+  await post(asSystem(c), { date: await postingDate(c, m.date), description: `${m.note}, for stock that had already gone`, source: m.source === 'order_closed' ? m.source : 'stock_price', sourceId: m.sourceId, lines: rest > 0 ? [{ ...two[0], debit: amount }, { ...two[1], credit: amount }] : [{ ...two[1], debit: amount }, { ...two[0], credit: amount }] });
+}
+
+/** How much of what an order put into stock is still in it, as a part of one. Whatever has left since took its share of everything held at the time. */
+export async function heldOf(c: Ctx, itemId: string, poId: string): Promise<number> {
+  const moves = await c.db.q<{ qty: number; mine: boolean }>("select m.qty, (m.source = 'grn' and exists (select 1 from grns g where g.org_id = $1 and g.id = m.source_id and g.po_id = $3)) as mine from stock_moves m where m.org_id = $1 and m.item_id = $2 order by m.id", [c.org.id, itemId, poId]);
+  let all = 0, came = 0, left = 0;
+  // What was taken off a delivery comes off both, though some of what it left behind may have been sold.
+  for (const m of moves) { if (m.mine) { came += m.qty; left = Math.max(0, left + m.qty); } else if (m.qty < 0 && all > 0) left *= Math.max(0, 1 + m.qty / all); all += m.qty; }
+  return came > 0 ? Math.min(1, left / came) : 0;
 }
 
 export interface SoldLine { itemId: string; qty: number; departmentId?: string | null; fundId?: string | null }
@@ -165,8 +203,8 @@ export async function adjustStock(ctx: Ctx, a: { itemId: string; qty: number; da
   if (!isDay(date) || date > ctx.today) throw new UserError('Choose today or an earlier day.');
   await inTx(ctx, async (c) => {
     const i = await one<Item>(c, 'select * from stock_items where org_id = $1 and id = $2 for update', [c.org.id, a.itemId], 'That item isn\'t in stock here.');
-    const value = await worth(i, a.qty, a.unitCost), j = await entry(c, [{ item: i, value }], date, `${a.qty < 0 ? 'Stock written off' : 'Stock found'}: ${held(Math.abs(a.qty), i.unit)} x ${i.code} ${i.name}. ${a.reason.trim()}`, 'stock_adjust', i.id);
-    await change(c, { itemId: i.id, date, kind: 'adjust', qty: a.qty, value, source: 'stock_adjust', sourceId: i.id, journalId: j, note: a.reason.trim() });
+    const value = await worth(i, a.qty, a.unitCost), on = await postingDate(c, date), j = await entry(c, [{ item: i, value }], on, `${a.qty < 0 ? 'Stock written off' : 'Stock found'}: ${held(Math.abs(a.qty), i.unit)} x ${i.code} ${i.name}. ${a.reason.trim()}`, 'stock_adjust', i.id);
+    await change(c, { itemId: i.id, date: on, kind: 'adjust', qty: a.qty, value, source: 'stock_adjust', sourceId: i.id, journalId: j, note: because(a.reason, date, on) });
     await audit(c, 'stock_item', i.id, 'adjusted', `${held(Math.abs(a.qty), i.unit)} of ${i.code} ${i.name} ${a.qty < 0 ? 'written off' : 'found'}, ${money(Math.abs(value))}. ${a.reason.trim()}`);
     await remind(c);
   });
@@ -187,11 +225,13 @@ export async function revalueStock(ctx: Ctx, a: { itemId: string; value: number;
     const diff = a.value - i.value, down = i.written_down;
     if (!diff) throw new UserError(`${i.name} is already held at ${money(i.value)}.`);
     if (diff > down) throw new UserError(down ? `${money(down)} of what was written down is left on what is held, so ${i.name} can go back up to ${money(i.value + down)} and no further.` : `${held(i.on_hand, i.unit)} of ${i.name} cost ${money(i.value)}, and stock can't be held at more than it cost.`);
-    const j = await entry(c, [{ item: i, value: diff }], date, `${diff < 0 ? 'Stock written down' : 'Stock written back up'}: ${i.code} ${i.name}, to ${money(a.value)}. ${a.reason.trim()}`, 'stock_adjust', i.id);
-    await change(c, { itemId: i.id, date, kind: 'adjust', qty: 0, value: diff, source: 'stock_adjust', sourceId: i.id, journalId: j, note: a.reason.trim() });
+    const on = await postingDate(c, date), j = await entry(c, [{ item: i, value: diff }], on, `${diff < 0 ? 'Stock written down' : 'Stock written back up'}: ${i.code} ${i.name}, to ${money(a.value)}. ${a.reason.trim()}`, 'stock_adjust', i.id);
+    await change(c, { itemId: i.id, date: on, kind: 'adjust', qty: 0, value: diff, source: 'stock_adjust', sourceId: i.id, journalId: j, note: because(a.reason, date, on) });
     await audit(c, 'stock_item', i.id, 'revalued', `${i.code} ${i.name} written ${diff < 0 ? 'down' : 'back up'} by ${money(Math.abs(diff))}, to ${money(a.value)} for ${held(i.on_hand, i.unit)}. ${a.reason.trim()}`);
   });
 }
+/** Why something changed, with the day it happened when that is in a month that is closed and it went into the accounts later. */
+const because = (why: string, happened: Day, on: Day): string => `${why.trim()}${happened === on ? '' : `, on ${showDate(happened)}`}`;
 /** What a change in how many are held is worth, in pence, with its sign. */
 async function worth(i: Item, qty: number, unit?: number | null): Promise<number> {
   if (qty < 0) { if (-qty > i.on_hand + 1e-9) throw new UserError(`Only ${held(i.on_hand, i.unit)} of ${i.name} ${i.on_hand === 1 ? 'is' : 'are'} in stock.`); return -costOf(i, -qty); }
@@ -200,7 +240,7 @@ async function worth(i: Item, qty: number, unit?: number | null): Promise<number
   return i.on_hand > 0 ? Math.round((i.value * qty) / i.on_hand) : Math.round(each * qty);
 }
 /** One entry for stock that was written off or found: stock on one side, and the account for stock written off on the other. Gives the entry, or null when it all came to nothing. */
-async function entry(c: Ctx, changes: { item: Item; value: number }[], date: Day, description: string, source: string, sourceId: string): Promise<string | null> {
+async function entry(c: Ctx, changes: { item: Item; value: number }[], date: Day, description: string, source: Source, sourceId: string): Promise<string | null> {
   const stock = await stockAccount(c, 'stock'), off = await stockAccount(c, 'stock_adjust'), lines: Line[] = [];
   for (const { item: i, value } of changes) {
     if (!value) continue;
@@ -226,12 +266,14 @@ export async function opened(c: Ctx, o: { itemId: string; qty: number; value: nu
   const i = await one<Item>(c, 'select * from stock_items where org_id = $1 and id = $2 for update', [c.org.id, o.itemId], 'That item isn\'t in stock here.');
   if (await maybe(c, 'select 1 from stock_moves where org_id = $1 and item_id = $2 limit 1', [c.org.id, i.id])) throw new UserError(`${i.name} already has stock here. Change it with a count, or by writing some off.`);
   const has = await stockAgrees(c), put = Math.max(0, o.value - Math.max(0, has.ledger - has.items));
+  // What the ledger already has stays on the day it was held. What has to be posted goes on the list from the day of its entry.
+  const on = put ? await postingDate(c, o.date) : o.date;
   let j: string | null = null;
   if (put) {
     const stock = await stockAccount(c, 'stock'), other = await control(c, 'suspense');
-    j = (await post(asSystem(c), { date: await postingDate(c, o.date), description: `Stock already held: ${held(o.qty, i.unit)} x ${i.code} ${i.name}`, source: 'stock_opening', sourceId: i.id, lines: [{ accountId: stock.id, debit: put, description: `${i.code} ${i.name}` }, { accountId: other.id, credit: put, description: `${i.code} ${i.name}` }] })).id;
+    j = (await post(asSystem(c), { date: on, description: `Stock already held: ${held(o.qty, i.unit)} x ${i.code} ${i.name}`, source: 'stock_opening', sourceId: i.id, lines: [{ accountId: stock.id, debit: put, description: `${i.code} ${i.name}` }, { accountId: other.id, credit: put, description: `${i.code} ${i.name}` }] })).id;
   }
-  await change(c, { itemId: i.id, date: o.date, kind: 'opening', qty: o.qty, value: o.value, source: 'stock_opening', sourceId: i.id, journalId: j, note: 'Already held' });
+  await change(c, { itemId: i.id, date: on, kind: 'opening', qty: o.qty, value: o.value, source: 'stock_opening', sourceId: i.id, journalId: j, note: because('Already held', o.date, on) });
   await audit(c, 'stock_item', i.id, 'opened', `${held(o.qty, i.unit)} of ${i.code} ${i.name} already held, ${money(o.value)}${put ? `, ${put === o.value ? 'put' : `${money(put)} of it put`} in the ledger against suspense` : ', which the ledger already had'}`);
   return put;
 }

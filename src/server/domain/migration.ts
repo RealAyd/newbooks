@@ -282,7 +282,7 @@ export async function inspect(ctx: Ctx, m: Project, from?: Files): Promise<{ dat
   const twice = (xs: string[]) => list(xs.filter((x, i, a) => a.indexOf(x) !== i));
   say('duplicates', 'Nothing appears twice', [...twice(d.suppliers.map((s) => key(s.name))).map((n) => `Supplier ${d.suppliers.find((s) => key(s.name) === n)!.name}`), ...twice(d.customers.map((s) => key(s.name))).map((n) => `Customer ${d.customers.find((s) => key(s.name) === n)!.name}`), ...twice(d.ap.map((a) => `${a.party} ${a.ref} ${a.type}`)), ...twice(d.ar.map((a) => a.ref)).map((r) => `Customer item ${r}`), ...twice(d.stock.map((x) => x.code)).map((r) => `Item of stock ${r}`)], 'No duplicates were found.');
   say('after', 'Nothing is dated after the closing date', [...d.ap, ...d.ar].filter((i) => i.date > m.cutover).map((i) => `${i.party} ${i.ref}, ${showDate(i.date)}`), `Everything is dated by ${showDate(m.cutover)}.`);
-  const capital = (await ctx.db.q<{ code: string }>("select code from accounts where org_id = $1 and ct_treatment = 'capital'", [ctx.org.id])).map((a) => a.code);
+  const fixed = await ctx.db.q<{ code: string; name: string; cost: boolean }>("select code, name, coalesce(ct_treatment = 'capital', false) as cost from accounts where org_id = $1 and fs_line = 'fixed_assets' order by code", [ctx.org.id]), capital = fixed.filter((a) => a.cost).map((a) => a.code);
   if (d.assets.length) {
     const by = new Map<string, { cost: number; dep: number }>();
     for (const a of d.assets) { const to = m.mapping[a.account] ?? a.account, v = by.get(to) ?? { cost: 0, dep: 0 }; v.cost += a.cost; v.dep += a.dep; by.set(to, v); }
@@ -294,7 +294,9 @@ export async function inspect(ctx: Ctx, m: Project, from?: Files): Promise<{ dat
       if (-mapped([dep]) !== v.dep) bad.push(`${dep}: the trial balance has ${money(-mapped([dep]))} and the assets have ${money(v.dep)} of depreciation`);
     }
     for (const a of d.assets) if (a.dep > a.cost || !(a.life > 0) || !(a.cost > 0)) bad.push(`${a.name}: check its cost, depreciation and life`);
-    say('assets', 'The asset register agrees', bad, `${d.assets.length} assets agree to the ledger.`);
+    say('assets', 'The asset register agrees', bad, `${d.assets.length} asset${d.assets.length === 1 ? ' agrees' : 's agree'} to the ledger.`);
+    const listed = new Set([...by.keys()].flatMap((code) => [code, String(Number(code) + 1).padStart(4, '0')])), rest = fixed.filter((a) => !listed.has(a.code) && mapped([a.code]));
+    if (rest.length) out.push({ key: 'unregistered', title: 'Fixed assets that are not in the file', state: 'note', detail: 'The ledger has these and the file of assets doesn\'t, so NewBooks can\'t work out their depreciation. Month end will ask for them until they are on the register.', rows: rest.map((a) => `${a.code} ${a.name}: ${money(Math.abs(mapped([a.code])))}`) });
   } else if (mapped(capital)) out.push({ key: 'assets', title: 'The asset register agrees', state: 'note', detail: `The ledger has ${money(mapped(capital))} of fixed assets and no asset file, so NewBooks can't work out future depreciation.` });
   const kinds = new Map((await accounts(ctx)).map((a) => [a.code, a.type])), typeFor = (code: string) => { const v = m.mapping[code] ?? code; return v.startsWith('new:') ? typeOf(v.slice(4) as FsLine) : kinds.get(v); };
   if (d.advance.length) {
@@ -456,7 +458,8 @@ async function run(ctx: Ctx, m: Project, keep: boolean): Promise<MigrationReport
     // Totals can agree while an account sits in the wrong statement, and only the old system's own reports can show that.
     const of = (...types: string[]) => sum(got.filter((a) => types.includes(a.type)), (a) => a.balance), profit = -of('income', 'expense');
     checks.push({ key: 'profit', title: `Compare the profit with ${m.source_system}`, state: 'note', detail: `With this mapping the year so far shows a ${profit < 0 ? 'loss' : 'profit'} of ${money(Math.abs(profit))} and net assets of ${money(of('asset', 'liability'))}. Check both against the old reports, because matching totals can't reveal an account mapped to the wrong place.` });
-    const ctl = await controlChecks(c, m.cutover);
+    // What the asset register is missing was said above. It doesn't stop the move, because it can be added later.
+    const ctl = (await controlChecks(c, m.cutover)).filter((k) => k.href !== '/assets');
     const off = ctl.filter((k) => k.difference);
     checks.push({ key: 'controls', title: 'Suppliers, customers and deliveries agree in NewBooks', state: off.length ? 'fail' : 'pass', detail: off.length ? off.map((o) => `${o.name} differs by ${money(Math.abs(o.difference))}`).join('. ') : ctl.map((k) => `${k.name} ${money(k.ledger)}`).join(', ') + '.' });
     report.passed = !checks.some((k) => k.state === 'fail');
