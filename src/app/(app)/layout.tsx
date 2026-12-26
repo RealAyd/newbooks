@@ -17,7 +17,7 @@ function groups(c: Ctx, work: number, drafts: number, paid: boolean): NavGroup[]
     ['Bank', [['/banking', 'Bank accounts', 'bank.view', 'banking'], ['/banking/forecast', 'Cash forecast', 'bank.view', 'banking']]],
     ['Planning', [['/budgets', 'Budgets', ['budget.view', 'budget.own'], 'budgeting'], ['/budgets/scenarios', 'What if', 'budget.view', 'budgeting'], ['/contracts', 'Contracts', 'contracts.view', 'contracts']]],
     ['Books', [['/ledger', 'Accounts', 'ledger.view'], ['/ledger/journals', 'Journals', 'ledger.view'], ['/assets', 'Assets', 'assets.view', 'assets'], ['/advance', 'Paid in advance', 'ledger.view'], ['/close', 'Month end', 'ledger.view']]],
-    ['Reporting', [['/reports', 'Reports', 'reports.view'], ['/pack', 'Management accounts', 'reports.view'], ['/tax/vat', 'VAT', 'tax.view', 'tax'], ...(c.org.sector === 'business' ? [['/tax/corporation', 'Corporation tax', 'tax.view', 'tax'] as Item] : [])]],
+    ['Reporting', [['/reports', 'Reports', 'reports.view'], ['/pack', 'Management accounts', 'reports.view'], ['/tax/vat', 'VAT', 'tax.view', 'tax'], ...(c.org.sector === 'business' ? [['/tax/corporation', 'Corporation tax', 'tax.view', 'tax'] as Item, ['/yearly', 'Yearly accounts', 'tax.view', 'tax'] as Item] : [])]],
     ['Education', [['/education', 'Funds', 'education.view', 'education'], ['/education/bursaries', 'Bursaries', 'education.view', 'education']]],
     ['Audit', [['/audit', 'Requests', 'audit.view', 'audit'], ['/audit/samples', 'Samples', 'audit.view', 'audit']]],
     ['Set up', [['/migration', 'Move records in', 'migration.run', 'migration'], ['/settings', 'Settings', 'settings.manage']]],

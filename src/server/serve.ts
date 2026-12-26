@@ -20,3 +20,6 @@ export async function forMe(fn: (c: Ctx) => Promise<Response | null>): Promise<R
     return plain('That file couldn\'t be made. Try again.', 500);
   }
 }
+
+/** A page NewBooks made, to read or to keep. next.config.ts sees to it that such a page can't run anything or load anything from elsewhere. */
+export const page = (name: string, html: string, inline: boolean): Response => file(name, 'text/html', html, inline);

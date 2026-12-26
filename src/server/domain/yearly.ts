@@ -80,6 +80,14 @@ export const POLICIES: Small['policies'] = {
   stock: 'Stocks are valued at cost, or at what they could be sold for less the cost of selling them if that is lower', leases: 'Rent under leases of a year or less, and leases of things of low value, is charged evenly over the lease',
   pensions: 'The company pays into its employees\' own pension pots, and what it pays is a cost of the period the work was done in', tax: 'The tax charge is the corporation tax on the period\'s profit, together with any change in deferred tax. Deferred tax is the tax on income and costs that are taxed in a different period from the one they are in here',
 };
+/**
+ * From periods that begin in 2026 a small company puts most of its leases in its balance sheet. Before that, and always for a micro-entity,
+ * only an agreement that in effect buys the thing goes there.
+ */
+export const allLeases = (row: Pick<Row, 'framework' | 'starts_on'>): boolean => row.framework === 'small' && row.starts_on >= LEASES_FROM;
+const LEASES_FROM = '2026-01-01', OLD_LEASES = 'Rent under leases that leave the risks and rewards of owning the thing with its owner is charged evenly over the lease';
+/** The usual words about leases for a period, unless the company has written its own. */
+const leasePolicy = (from: Day, was: string): string => (from >= LEASES_FROM ? (was === OLD_LEASES ? POLICIES.leases : was) : was === POLICIES.leases ? OLD_LEASES : was);
 export const blank = (): Answers => ({
   done: false, ordinary: false, leases: 'none', soon: 0, tax_earlier: 0,
   told: { people: 0, people_before: null, dormant: false, trading: 'yes', winding_up: false, length: '', loans: [], guarantees: [], commitments: [], security: '', elsewhere: '', show_profit: false },
@@ -116,11 +124,12 @@ const hasBooks = async (ctx: Ctx, by: Day): Promise<boolean> => !!(await maybe(c
 /**
  * Whether anything happened that company law counts. A company stays dormant when all it did was issue the shares it was formed with
  * (Companies Act 2006, section 1169). Fees to Companies House don't count either, but the ledger can't tell those from other costs.
+ * Balances brought in from other software count when there are sales or costs among them, because then something did happen.
  */
 async function busy(ctx: Ctx, from: Day, to: Day): Promise<boolean> {
   const shares = (await ctx.db.q<Account>('select * from accounts where org_id = $1', [ctx.org.id])).filter((a) => ['share_capital', 'capital_unpaid'].includes(headingOf(a))).map((a) => a.id);
-  return !!(await maybe(ctx, `select 1 from ledger_lines l where l.org_id = $1 and l.date between $2 and $3 and l.source not in ('opening','opening_item')
-    and not exists (select 1 from journal_lines s where s.journal_id = l.journal_id and s.account_id = any($4::uuid[])) limit 1`, [ctx.org.id, from, to, shares]));
+  return !!(await maybe(ctx, `select 1 from ledger_lines l where l.org_id = $1 and l.date between $2 and $3 and case when l.source in ('opening','opening_item') then l.account_type in ('income','expense')
+    else not exists (select 1 from journal_lines s where s.journal_id = l.journal_id and s.account_id = any($4::uuid[])) end limit 1`, [ctx.org.id, from, to, shares]));
 }
 /** How many people the company employed on average: everybody who had a contract at some time in a month, averaged over the months. Null when payroll isn't run here. */
 export async function peopleIn(ctx: Ctx, from: Day, to: Day): Promise<number | null> {
@@ -247,8 +256,11 @@ export async function checks(ctx: Ctx, m: Made): Promise<Check[]> {
   add('company', 'The company\'s details', lacks.length ? `Still to fill in: ${listed(lacks)}.` : '', `${c.name}, number ${c.number}.`, { href: '/yearly/company' });
   const directors = m.officers.filter((o) => o.role === 'director'), during = directors.filter((o) => o.starts_on <= row.ends_on && (!o.ends_on || o.ends_on >= row.starts_on));
   add('directors', 'Everybody who was a director', !during.length ? `Nobody is down as a director in this ${span}.` : !directors.some((o) => inOffice(o, ctx.today)) && 'Nobody is down as a director now, so nobody can sign.', `${few(during.map((o) => o.name), 4)}.`, { href: '/yearly/company' });
-  const open = await ctx.db.q<{ name: string }>("select name from periods where org_id = $1 and status = 'open' and start_date <= $2 and end_date >= $3 order by start_date", [ctx.org.id, row.ends_on, row.starts_on]);
-  add('months', 'Every month closed', row.ends_on >= ctx.today ? `The ${span} ends on ${showDate(row.ends_on)}. These figures are only what has happened so far.` : open.length > 0 && `${few(open.map((p) => p.name), 3)} ${open.length === 1 ? 'is' : 'are'} still open.`, `Nothing can change in the ${span} any more.`, { href: '/close' });
+  // A month that nothing was ever entered in needs nobody's checks. Those are closed when the accounts are approved.
+  const open = await ctx.db.q<{ name: string; used: boolean }>(`select p.name, exists (select 1 from journals j where j.org_id = p.org_id and j.period_id = p.id and j.status <> 'rejected') as used
+    from periods p where p.org_id = $1 and p.status = 'open' and p.start_date <= $2 and p.end_date >= $3 order by p.start_date`, [ctx.org.id, row.ends_on, row.starts_on]), busy = open.filter((p) => p.used);
+  add('months', 'Every month closed', row.ends_on >= ctx.today ? `The ${span} ends on ${showDate(row.ends_on)}. These figures are only what has happened so far.` : busy.length > 0 && `${few(busy.map((p) => p.name), 3)} ${busy.length === 1 ? 'is' : 'are'} still open.`,
+    open.length ? `Every month with something in it is closed. NewBooks closes the ${open.length === 1 ? 'one' : open.length} that nothing was posted to when the accounts are approved.` : `Nothing can change in the ${span} any more.`, { href: '/close' });
   const held = await heldFor(ctx, row.starts_on, row.ends_on), waiting = held.find((h) => h.control === 'suspense');
   add('suspense', 'Suspense cleared', !!waiting?.amount && `${money(Math.abs(waiting.amount))} is in suspense and needs its proper account.`, 'Nothing is in suspense.', { href: waiting && `/ledger/accounts/${waiting.id}` });
   if (!m.first) {
@@ -257,7 +269,7 @@ export async function checks(ctx: Ctx, m: Made): Promise<Check[]> {
     if (row.framework === 'small' && (figures.assets.length || !m.assets.known)) add('assets', 'What the equipment began with', !m.assets.known ? 'The books moved here part-way through, so NewBooks needs to know what each kind of equipment had cost at the start.' : m.assets.off !== 0 && `Last year's accounts had ${pounds(Math.abs(m.assets.off))} ${m.assets.off > 0 ? 'more' : 'less'} in fixed assets than this.`, 'It agrees with last year\'s accounts.', { href: `${at}/before` });
   }
   add('questions', 'What the ledger can\'t know', !a.done ? 'Somebody has to answer some questions about the company.' : !a.ordinary && 'NewBooks can\'t make accounts for a company in a group, a charity, or a business in banking, insurance or investment. An accountant can.', 'Answered.', { href: `${at}/questions` });
-  add('leases', 'Leases', a.leases === 'out' && `A ${row.framework === 'micro' ? 'finance lease or hire purchase agreement' : 'lease for more than a year'} belongs in the balance sheet, and NewBooks doesn't work out how. Ask an accountant to post it.`, a.leases === 'in' ? 'They are in the balance sheet.' : 'There are none that belong in the balance sheet.', { href: `${at}/questions` });
+  add('leases', 'Leases', a.leases === 'out' && `A ${allLeases(row) ? 'lease for more than a year' : 'finance lease or hire purchase agreement'} belongs in the balance sheet, and NewBooks doesn't work out how. Ask an accountant to post it.`, a.leases === 'in' ? 'They are in the balance sheet.' : 'There are none that belong in the balance sheet.', { href: `${at}/questions` });
   const micro = allows(m, 'micro'), small = allows(m, 'small');
   add('size', 'The right kind of accounts', !small ? 'The company is too big for small company accounts. It needs an audit, and accounts that NewBooks doesn\'t make.' : row.framework === 'micro' && !micro && 'The company is too big for the shorter accounts of a micro-entity. Change to small company accounts.', row.framework === 'micro' ? 'The company is small enough for the shorter accounts of a micro-entity.' : `It is a small company.${micro ? ' It could make shorter accounts, as a micro-entity.' : ''}`);
   // The law wants every loan to a director shown, even one that was paid back before the year ended.
@@ -305,7 +317,7 @@ export async function beginAccounts(ctx: Ctx, to: Day): Promise<string> {
     const answers: Answers = { ...was, done: false, tax_earlier: 0, before: null, start: null,
       told: { ...was.told, people: people ?? was.told.people, people_before: last ? was.told.people : null, dormant: !used, trading: !used ? 'never' : 'yes', length: '', winding_up: false, commitments: was.told.commitments.map((k) => ({ ...k, before: k.amount })),
         loans: loans.map((o) => ({ officer: alone, terms: '', start: Math.round(o.start / 100), lent: Math.round(o.lent / 100), repaid: Math.round(o.repaid / 100), dropped: 0 })) },
-      small: { ...was.small, doubts: '', events: '', exceptional: '', donations: [], late_debtors: 0, lives: { ...was.small.lives, ...await livesOf(c, to) } } };
+      small: { ...was.small, doubts: '', events: '', exceptional: '', donations: [], late_debtors: 0, lives: { ...was.small.lives, ...await livesOf(c, to) }, policies: { ...was.small.policies, leases: leasePolicy(span.from, was.small.policies.leases) } } };
     const [{ id }] = await c.db.q<{ id: string }>("insert into yearly_accounts (org_id, starts_on, ends_on, framework, answers) values ($1,$2,$3,'micro',$4) returning id", [c.org.id, span.from, to, JSON.stringify(answers)]);
     for (const p of taxPeriods(span.from, to)) await startReturn(c, id, p.from, p.to);
     if (!last && !first) await c.db.q('update yearly_accounts set answers = $2 where id = $1', [id, JSON.stringify({ ...answers, before: await guessBefore(c, await rowOf(c, id), co.formed_on) })]);
@@ -427,6 +439,9 @@ export async function approveAccounts(ctx: Ctx, id: string, x: { on: Day; by: st
     if (!isDay(x.on) || x.on > c.today || x.on <= row.ends_on) throw new UserError(`Enter the day the directors approved the accounts, after ${showDate(row.ends_on)} and no later than today.`);
     if (!who || who.role !== 'director' || !inOffice(who, x.on)) throw new UserError(`Choose somebody who was a director on ${showDate(x.on)}.`);
     const all = accountsIn(m, x, c.today), kept: Kept = { now: m.figures, before: m.before, told: m.told, leaves: m.leaves };
+    // Whatever is still open has nothing in it, or the checks would have said so. Closing it keeps anything from being posted into the year later.
+    const shut = await c.db.q<{ name: string }>("update periods set status = 'closed', closed_at = nb_now(), closed_by = $4 where org_id = $1 and status = 'open' and start_date <= $2 and end_date >= $3 returning name", [c.org.id, row.ends_on, row.starts_on, c.userId]);
+    if (shut.length) await audit(c, 'yearly_accounts', id, 'months closed', `${shut.length === 1 ? `${shut[0].name}, which had nothing in it, was` : `${shut.length} months with nothing in them were`} closed with the accounts to ${showDate(row.ends_on)}`);
     await c.db.q("update yearly_accounts set status = 'approved', figures = $2, document = $3, public_document = $4, approved_on = $5, signed_by = $6, approved_by = $7, approved_at = nb_now() where id = $1",
       [id, JSON.stringify(kept), accountsPage(all, 'members'), forCompaniesHouse(accountsPage(all, 'public')), x.on, x.by, c.userId]);
     await audit(c, 'yearly_accounts', id, 'approved', `${nameOf(row)} approved by the directors on ${showDate(x.on)} and signed by ${who.name}`);

@@ -21,6 +21,8 @@ const config: NextConfig = {
       { source: '/((?!api/documents/).*)', headers: [{ key: 'X-Frame-Options', value: 'DENY' }, { key: 'Content-Security-Policy', value: "frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'" }] },
       // An invoice is shown beside the form it is checked against, so NewBooks itself may frame a stored file. Nothing else may.
       { source: '/api/documents/:id', headers: [{ key: 'X-Frame-Options', value: 'SAMEORIGIN' }, { key: 'Content-Security-Policy', value: "frame-ancestors 'self'" }] },
+      // Accounts and computations are whole pages of their own. They are shown as they are, and can't run or load anything.
+      { source: '/api/yearly/:path*', headers: [{ key: 'Content-Security-Policy', value: "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'" }] },
     ];
   },
 };

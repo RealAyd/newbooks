@@ -18,6 +18,9 @@ import { closePeriod, postAccrual, suggestAccruals } from '../domain/close';
 import { finaliseVat, nextVatPeriod } from '../domain/tax';
 import { askHmrc, connectVat, fileVat } from '../domain/vat-filing';
 import { agree, desk } from './practice';
+import { saveCompany, saveOfficer } from '../domain/company';
+import { saveTaxQuestions } from '../domain/ct-return';
+import { beginAccounts, made, postDeferred, postTax, saveBefore, saveQuestions } from '../domain/yearly';
 import { answerRequest, closeRequest, createRequest } from '../domain/auditing';
 import { Bill, BillLine as L, People, Sup, csv, nextRef, plus, pounds, Story, sup, supplierBill, supplierQuote } from './story';
 import { ratesKnown, staff } from './staff';
@@ -492,6 +495,36 @@ export async function calder(db: Db, today: Day, people: People): Promise<void> 
   pay(day(7, 27), 'CARD 4471 TOOL COUNTER', -64_80);
   s.on(s.back(1), '10:45', () => proposeRun(s.as('priya'), plus(today, 1), current, addDays(today, 7)).then(() => undefined, (e) => { if (!(e instanceof UserError)) throw e; }));
   s.on(s.back(1), '11:30', () => submitJournal(s.as('tom'), { date: addDays(startOfMonth(today), -1), description: 'Charge half of the storm roof repair to Projects, whose store it covers', lines: [{ accountId: acc['7030'], departmentId: dept.PRJ, debit: 4_200 * P }, { accountId: acc['7030'], departmentId: dept.OPS, credit: 4_200 * P }] }).then(() => undefined));
+
+  // The year the old software finished ------------------------------------------------------------
+  // Its trial balance came over with the move, so NewBooks can make that year's accounts and tax return. Tom has prepared them, the tax is
+  // in the books, and they wait for the directors.
+  const formed = addMonths(S0, -84);
+  s.on(s.back(9), '10:10', async () => {
+    const tom = s.as('tom');
+    await saveCompany(tom, { limited_by: 'shares', activity: 'Designing and fitting shop and exhibition interiors', formed_on: formed, office: '', utr: '99 01234 567' });
+    for (const name of ['Helen Calder', 'Daniel Reeve']) await saveOfficer(tom, { name, role: 'director', starts_on: formed, ends_on: null });
+    const id = await beginAccounts(tom, cut), kinds = ['10', '20', '30', '40'];
+    // What each kind of equipment had cost and lost a year before the move, from the same register, and the rest of that year's accounts.
+    const then = (k: string) => Math.round(sum(ASSETS.filter((a) => a[1] === k), (a) => written(a[2], a[3], a[4] - 12)) / P), fixed = sum(kinds, (k) => cost(k) / P - then(k));
+    const owed = { trade_creditors: 31_950, tax_due: 62_300, accruals: 6_400, loans_later: 50_000 }, debtors = 72_400, kept = Math.round(-TB.at(-1)![3] / P);
+    await saveBefore(tom, id, { amounts: { turnover: 1_486_300, materials: 548_900, overheads: 824_600, interest_in: 1_180, tax: 26_240, tangible: fixed, trade_debtors: debtors, cash: 100 + kept + sum(Object.values(owed), (v) => v) - fixed - debtors, ...owed, share_capital: 100, retained: kept },
+      dividends: 80_000, people: 19, checked: true }, Object.fromEntries(kinds.map((k) => [`00${k}`, { cost: cost(k) / P, used: then(k), sold_cost: 0, sold_used: 0 }])));
+    const m = await made(tom, id), { small: _, ...told } = m.told;
+    await saveQuestions(tom, id, { ordinary: true, leases: 'none', soon: 0, tax_earlier: 0, told: { ...told, people: m.people ?? 20 },
+      small: { ...m.row.answers.small, shares: [{ kind: 'Ordinary shares of £1 each', number: 100, nominal: 100 }], short_leases: { cost: 72_000, within: 75_000, between: 112_500, after: 0 } } });
+    await saveTaxQuestions(tom, m.returns[0].id, { associated: 0, others: 0, holding: false, instalments: null, use_loss: true, pools: { main: 41_200, special: 0 }, losses: { early: 0, later: 0 }, lent: [], owing: 0, paid: 0, note: '',
+      bank: { bank: 'Tarnwick & District Bank', sort: '00-00-14', account: '00027731', name: 'Calder & Finch Ltd' } });
+  });
+  s.on(s.back(8), '14:05', async () => {
+    const [y] = await s.q('select id from yearly_accounts where org_id = $1', [org.id]), m = await made(s.as('grace'), y.id);
+    // The old accountants' estimate of the tax was in the trial balance. The return's figure replaces it.
+    if (!m.tax.ready) return;
+    if (Math.abs(m.tax.owed - m.tax.posted) >= 100) await postTax(s.as('grace'), y.id);
+    // A small company also shows the tax it will pay later on equipment it has already claimed for.
+    const now = await made(s.as('grace'), y.id);
+    if (now.row.framework === 'small' && now.tax.deferred !== null && Math.abs(now.tax.deferred - (now.figures.amounts.deferred_tax ?? 0)) > 1) await postDeferred(s.as('grace'), y.id);
+  });
 
   await s.play();
 }

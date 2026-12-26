@@ -85,7 +85,7 @@ describe('a first year, from the ledger to the signature', () => {
   });
   it('says what is missing, one thing at a time', async () => {
     const { list } = await look();
-    expect(todo(list)).toEqual(['months', 'questions', 'tax']); expect(list.find((c) => c.key === 'months')!.detail).toMatch(/^April 2025, May 2025, June 2025 and 9 more are still open\.$/);
+    expect(todo(list)).toEqual(['months', 'questions', 'tax']); expect(list.find((c) => c.key === 'months')!.detail).toMatch(/^April 2025, May 2025, June 2025 and 3 more are still open\.$/);
     expect(list.find((c) => c.key === 'tax')!.detail).toMatch(/Finish the tax return's figures first/);
     await expect(approveAccounts(mgr(), id, { on: '2026-04-18', by: 'x' })).rejects.toThrow(/can't be approved until these are done: every month closed; what the ledger can't know; the tax in the accounts\./);
     await closeTo(w, '2026-03-31');
@@ -392,6 +392,24 @@ describe('a company that does nothing', () => {
     await closeTo(w, '2026-03-31'); await saveQuestions(acc, id, await answers(w, id)); await saveTaxQuestions(acc, m.returns[0].id, taxAnswers());
     m = await made(acc, id); expect(todo(await checks(acc, m))).toEqual([]); expect(m.tax.owed).toBe(0);
     await approveAccounts(w.as('manager'), id, { on: '2026-06-09', by: m.officers[0].id }); expect((await document(acc, id, 'public')).html).toContain('section 480');
+  });
+  it('isn\'t taken for dormant when its year came in from other software with sales and costs in it', async () => {
+    const w = await joinery('2026-06-10', { formed: '2015-06-01' }), acc = w.as('accountant'), { post } = await import('@/server/domain/ledger'), old: Record<string, number> = { 3000: -100, 4000: -60_000, 5000: 25_000, 7000: 5_000 };
+    const lines = Object.entries(old).map(([c, v]) => ({ accountId: w.acc(c), ...(v > 0 ? { debit: v * 100 } : { credit: -v * 100 }) })), left = Object.values(old).reduce((x, y) => x + y, 0);
+    await w.db.tx(async (t) => post({ ...w.as('system'), db: t }, { date: '2026-03-31', description: 'Balances from the old software', source: 'opening', lines: [...lines, { accountId: w.acc('1200'), debit: -left * 100 }] }));
+    const id = await beginAccounts(acc, '2026-03-31'), m = await made(acc, id), months = async () => (await checks(acc, await made(acc, id))).find((c) => c.key === 'months');
+    expect([m.told.dormant, m.told.trading, m.busy, amounts(m).turnover]).toEqual([false, 'yes', true, 60_000]);
+    // Only March has anything in it, so only March has to be closed by somebody. The rest are closed with the accounts.
+    expect(await months()).toMatchObject({ state: 'todo', detail: 'March 2026 is still open.' });
+    await w.db.q("update periods set status = 'closed', closed_at = nb_now() where org_id = $1 and end_date = '2026-03-31'", [w.org.id]);
+    expect(await months()).toMatchObject({ state: 'done', detail: 'Every month with something in it is closed. NewBooks closes the 11 that nothing was posted to when the accounts are approved.' });
+    // A micro-entity's accounts give its capital and reserves as one figure.
+    await saveBefore(acc, id, { amounts: { cash: 100, retained: 100 }, dividends: 0, people: 0, checked: true }, null);
+    await saveQuestions(acc, id, await answers(w, id)); await saveTaxQuestions(acc, m.returns[0].id, taxAnswers({ pools: { main: 0, special: 0 }, losses: { early: 0, later: 0 } }));
+    await postTax(w.as('manager'), id); await approveAccounts(w.as('manager'), id, { on: '2026-06-09', by: (await officers(acc))[0].id });
+    expect((await w.db.q("select count(*)::int as n from periods where org_id = $1 and status = 'open' and start_date >= '2025-04-01' and end_date <= '2026-03-31'", [w.org.id]))[0].n).toBe(0);
+    expect((await w.db.q("select summary from audit_log where org_id = $1 and action = 'months closed'", [w.org.id]))[0].summary).toBe('11 months with nothing in them were closed with the accounts to 31 Mar 2026');
+    expect((await months())?.detail).toBe('Nothing can change in the year any more.');
   });
 });
 
