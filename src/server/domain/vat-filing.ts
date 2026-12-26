@@ -4,7 +4,7 @@ import { type Answer, Outside, reach } from '../connect/reach';
 import { type Link, begin, call, linkTo, saveOnLink } from '../connect/links';
 import { isTest, placeOf, service } from '../connect/services';
 import type { VatReturn } from './tax';
-import { addDays, addMonths, Day, daysBetween, showDate } from '@/lib/dates';
+import { addDays, addMonths, Day, daysBetween, moment, showDate } from '@/lib/dates';
 import { money, sum } from '@/lib/money';
 
 /** What HMRC says about an organisation's VAT, as it was when it was last asked. The period key is only ever for HMRC, never for a person. */
@@ -150,7 +150,7 @@ export async function askAfter(ctx: Ctx, returnId: string, headers: Record<strin
   const f = (await vatFilings(ctx)).get(returnId), l = await vatLink(ctx);
   if (!f || !['sending', 'unknown'].includes(f.status)) throw new UserError('HMRC has already answered about this one.');
   if (!l) throw new UserError('Connect to HMRC first.');
-  const fresh = Date.now() - new Date(f.sent_at).getTime() < 600_000 && !l.practice;
+  const fresh = moment().getTime() - new Date(f.sent_at).getTime() < 600_000 && !l.practice;
   await learn(ctx, f.id, l, JSON.parse(f.body), headers, fresh ? 'leave' : 'again');
   await askHmrc(ctx, headers).catch(() => {});
   return filing(ctx, f.id);

@@ -26,10 +26,18 @@ export const sameDayIn = (d: Day, month: Day): Day => (d === endOfMonth(d) ? end
 const ukDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London', year: 'numeric', month: '2-digit', day: '2-digit' });
 /** The day something happened by the clock in the UK. In summer the first hour of a day is still the day before in universal time. */
 export const dayOf = (at: string): Day => ukDay.format(new Date(at));
-/** Today in the UK, whatever clock the server keeps. NEWBOOKS_TODAY pins it for tests. */
-export function today(): Day {
-  const pin = process.env.NEWBOOKS_TODAY;
-  return pin && isDay(pin) ? pin : ukDay.format(new Date());
+/** The day a server is kept on, for tests and for showing the demonstration as it was. */
+export const pinned = (): Day | null => { const d = process.env.NEWBOOKS_TODAY; return d && isDay(d) ? d : null; };
+/** Today in the UK, whatever clock the server keeps. NEWBOOKS_TODAY pins it. */
+export const today = (): Day => pinned() ?? ukDay.format(new Date());
+const ukTime = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/London', hourCycle: 'h23', hour: '2-digit', minute: '2-digit', second: '2-digit', fractionalSecondDigits: 3 });
+/** The time that goes on records, as nb_now() has it in the database: the real one, or the same time of day on the day the server is kept on. */
+export function moment(): Date {
+  const now = new Date(), day = pinned();
+  if (!day) return now;
+  const time = ukTime.format(now), at = new Date(`${day}T${time}Z`);
+  // In summer the clocks in the UK are an hour ahead of universal time.
+  return ukTime.format(at) === time ? at : new Date(at.getTime() - 3_600_000);
 }
 
 /** The financial year is named after the calendar year it ends in. */

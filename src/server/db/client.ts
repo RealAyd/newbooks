@@ -1,5 +1,6 @@
 import { readdir, readFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
+import { pinned } from '@/lib/dates';
 
 /** The one database interface the application uses. PGlite and node-postgres both satisfy it. */
 export interface Db {
@@ -21,11 +22,14 @@ const num = (v: string) => {
 const text = (v: string) => v;
 const STILL = 'isolation level repeatable read, read only';
 const instant = (v: string) => new Date(v).toISOString();
+/** Keeps the database's record clock on the day the server is kept on. The day has been checked, so it can't hold anything but a date. */
+const keepDay = async (run: (s: string) => Promise<unknown>): Promise<void> => { const d = pinned(); if (d) await run(`select set_config('newbooks.day', '${d}', false)`); };
 
 export async function openPglite(dir?: string): Promise<Db> {
   const { PGlite } = await import('@electric-sql/pglite');
   if (dir) await mkdir(path.dirname(dir), { recursive: true });
   const pg = await PGlite.create({ dataDir: dir, parsers: { [INT8]: num, [NUMERIC]: num, [DATE]: text, [TIMESTAMP]: instant, [TIMESTAMPTZ]: instant } });
+  await keepDay((s) => pg.exec(s));
   type Runner = { query: (s: string, p?: any[]) => Promise<{ rows: any[] }>; exec: (s: string) => Promise<unknown> };
   const wrap = (r: Runner): Db => ({
     q: async (s, p) => (await r.query(s, p as any[])).rows,
@@ -50,7 +54,7 @@ export async function openPostgres(url: string, idle = 10_000): Promise<Db> {
   const pool = new pg.Pool({
     connectionString: url, max: Number(process.env.DATABASE_POOL_MAX ?? 10), idleTimeoutMillis: idle, types: types as any,
     // Compiling each query first is meant for ones that run for many seconds. Here it takes longer than the query does.
-    onConnect: async (c: { query: (s: string) => Promise<unknown> }) => { await c.query('set jit = off'); },
+    onConnect: async (c: { query: (s: string) => Promise<unknown> }) => { await c.query('set jit = off'); await keepDay((s) => c.query(s)); },
   } as import('pg').PoolConfig);
   // A connection that isn't in use can be cut off, for example when the database restarts. The next question opens another.
   pool.on('error', (e) => console.error('A spare database connection was lost:', e.message));

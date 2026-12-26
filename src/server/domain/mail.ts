@@ -5,7 +5,7 @@ import { Reading, Transcript, check, isBill, transcribe } from './extract';
 import { Opened, openFile, remember, shaOf, store } from './documents';
 import { attachmentFor } from './papers';
 import { answering, fileAnswer } from './quotes';
-import { addDays } from '@/lib/dates';
+import { addDays, moment } from '@/lib/dates';
 import { money } from '@/lib/money';
 import { ownWords, quoting } from '@/lib/words';
 
@@ -263,7 +263,7 @@ export async function deliver(ctx: Ctx, only?: string[], transport?: Transport):
   const pretend: Transport | null = keepsMail(ctx.org) ? { sendMail: async () => undefined } : null;
   if (!transport && !pretend && !mailReady()) return 0;
   const t = pretend ?? transport ?? (await server()), from = { name: ctx.org.name, address: addressOf(process.env.MAIL_FROM ?? '') || 'accounts@localhost' }, replyTo = ctx.org.email ?? inboxOf(ctx.org) ?? undefined;
-  if (!only && !pretend) await ctx.db.q("update messages set status = 'failed' where org_id = $1 and direction = 'out' and status = 'queued' and coalesce(queued_at, created_at) < now() - interval '7 days' and (claimed_at is null or claimed_at < now() - interval '10 minutes')", [ctx.org.id]);
+  if (!only && !pretend) await ctx.db.q("update messages set status = 'failed' where org_id = $1 and direction = 'out' and status = 'queued' and coalesce(queued_at, created_at) < nb_now() - interval '7 days' and (claimed_at is null or claimed_at < now() - interval '10 minutes')", [ctx.org.id]);
   for (let sent = 0; ;) {
     // Claimed first and sent afterwards, so a slow mail server never holds up anyone else, and two runs at once can't send the same message twice.
     const [m] = await ctx.db.q("update messages set claimed_at = now() where id = (select id from messages where org_id = $1 and direction = 'out' and status = 'queued' and to_addr is not null and (claimed_at is null or claimed_at < now() - interval '10 minutes') and ($2::uuid[] is null or id = any($2::uuid[])) order by created_at, subject, id limit 1 for update skip locked) returning *", [ctx.org.id, only ?? null]);
@@ -279,7 +279,7 @@ export async function deliver(ctx: Ctx, only?: string[], transport?: Transport):
       // The mail server is at fault, not the message, and nothing else would get through either. Everything waits for the next try.
       if (AWAY.has(x.code ?? '') || x.responseCode === 421) { console.error('The mail server could not be used', x.code, error); await ctx.db.q('update messages set claimed_at = null, error = $2 where id = $1', [m.id, error]); return sent; }
       // "Try again later" is how many servers answer a sender they don't know yet. The claim holds this one back for ten minutes.
-      if (x.responseCode && x.responseCode >= 400 && x.responseCode < 500 && Date.now() - new Date(m.queued_at ?? m.created_at).getTime() < 3 * 86_400_000) { await ctx.db.q('update messages set error = $2 where id = $1', [m.id, error]); continue; }
+      if (x.responseCode && x.responseCode >= 400 && x.responseCode < 500 && moment().getTime() - new Date(m.queued_at ?? m.created_at).getTime() < 3 * 86_400_000) { await ctx.db.q('update messages set error = $2 where id = $1', [m.id, error]); continue; }
     }
     await ctx.db.q("update messages set status = case when $2::text is null then 'sent' else 'failed' end, error = $2::text, sent_at = case when $2::text is null then nb_now() end, claimed_at = null where id = $1 and status = 'queued'", [m.id, error]);
   }

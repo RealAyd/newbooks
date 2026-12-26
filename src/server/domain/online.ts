@@ -8,6 +8,7 @@ import { base32 } from '../connect/xml';
 import type { Org } from '../context';
 import { systemCtx } from '../org';
 import { payeAnswered, whoAt } from './paye-filing';
+import { moment } from '@/lib/dates';
 
 // Whatever goes through HMRC's Transaction Engine: it is recorded, sent once, followed until HMRC answers, and then cleared away there.
 
@@ -23,7 +24,7 @@ export const online = (ctx: Ctx, id: string): Promise<Online> => one<Online>(ctx
 export const reached = (f: string): string => `(${f}.answer->'faults' is not null and ${f}.answer->'signIn' is null)`;
 export const wasRefused = (f: Pick<Online, 'status' | 'answer'>): boolean => f.status === 'refused' && !!f.answer.faults?.length && !f.answer.signIn;
 /** Its outcome isn't known: no answer came back, or not one that settles it. */
-export const isLost = (f: Pick<Online, 'status' | 'sent_at'>): boolean => f.status === 'unknown' || (f.status === 'sending' && Date.now() - Date.parse(f.sent_at) > 180_000);
+export const isLost = (f: Pick<Online, 'status' | 'sent_at'>): boolean => f.status === 'unknown' || (f.status === 'sending' && moment().getTime() - Date.parse(f.sent_at) > 180_000);
 
 /** Who to sign in to HMRC as. The practice copy takes anything, so nobody is asked. */
 export function signInFor(ctx: Ctx, o: { user: string; password: string }): SignIn {
@@ -127,7 +128,7 @@ export async function findLost(ctx: Ctx, signIn: SignIn): Promise<void> {
       const t = there.find((x) => x.transaction === f.follow.transaction);
       if (t) { const follow = { ...f.follow, correlation: t.correlation }; await keep(ctx, f.id, { state: 'waiting', follow }); await ask(ctx, { ...f, follow }); }
       // HMRC forgets its refusals after 30 days, so an older one can't be settled this way.
-      else if (Date.now() - Date.parse(f.sent_at) < 25 * 86_400_000) await keep(ctx, f.id, { state: 'never', problem: 'It never reached HMRC, so it can be sent again.' });
+      else if (moment().getTime() - Date.parse(f.sent_at) < 25 * 86_400_000) await keep(ctx, f.id, { state: 'never', problem: 'It never reached HMRC, so it can be sent again.' });
       else await keep(ctx, f.id, { state: 'lost', problem: 'HMRC\'s service doesn\'t go back this far. Look in your HMRC online account for it, then say here whether it is there.' });
     }
   }
