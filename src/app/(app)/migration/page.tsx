@@ -4,12 +4,13 @@ import { Field, Form, Open, Send } from '@/components/form';
 import { Table } from '@/components/table';
 import { Note, Page, Sect, Status } from '@/components/ui';
 import { projects } from '@/server/domain/migration';
+import { cantAdd } from '@/server/org';
 import { screen } from '@/server/session';
 
 export default async function Moves() {
-  const c = await screen('migration.run', 'migration'), [list, [{ n }]] = await Promise.all([projects(c), c.db.q<{ n: number }>('select count(*) as n from journals where org_id = $1', [c.org.id])]), done = list.some((m) => m.status === 'committed'), taken = n > 0 && !done;
+  const c = await screen('migration.run', 'migration'), [list, [{ n }]] = await Promise.all([projects(c), c.db.q<{ n: number }>('select count(*) as n from journals where org_id = $1', [c.org.id])]), done = list.some((m) => m.status === 'committed'), taken = n > 0 && !done, why = taken ? await cantAdd(c.db, c.userId!) : null;
   return <Page title="Move records in" lead="Bring balances, unpaid invoices, open orders, contracts and history from another system. The whole move is rehearsed and checked first, as often as you like, and nothing is kept until every check passes.">
-    {taken && <Note><p>{`${c.org.name} already has entries, and opening balances can only go into empty books. `}<Link href="/signup">Set up a new organisation</Link> and move your records into that.</p></Note>}
+    {taken && <Note><p>{`${c.org.name} already has entries, and opening balances can only go into empty books. `}{why ?? <><Link href="/signup">Set up a new organisation</Link> and move your records into that.</>}</p></Note>}
     {list.length > 0 && <Table caption="Moves" rows={list} href={(m) => `/migration/${m.id}`} cols={[{ key: 'name', label: 'Move', wide: true }, { key: 'source_system', label: 'From' }, { key: 'cutover', label: 'Balances at', kind: 'date' }, { key: 'rehearsals', label: 'Rehearsals', kind: 'count' }, { key: 'status', label: 'Where it is', cell: (m) => <Status of="migration" is={m.status} /> }]} />}
     {!done && !taken && <div className={list.length ? 'sect' : undefined}><Open label="Start a move" kind={list.length ? 'plain' : 'main'} open={!list.length}><Form act={start} keep className="form">
       <Field label="The system you are leaving" hint="If it is Xero, NewBooks can read the main figures from it itself."><input name="source" required maxLength={60} placeholder="The name of your old accounting software" /></Field>

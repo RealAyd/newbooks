@@ -2,11 +2,13 @@ import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { signIn, signInAs } from '../do';
 import { Field, Form, Secret, Send } from '@/components/form';
+import { Note } from '@/components/ui';
 import { demoPeople } from '@/server/auth';
 import { ROLES, Role } from '@/server/context';
 import { db } from '@/server/db/client';
 import { signUpOpen } from '@/server/org';
 import { Query, query, signedIn } from '@/server/session';
+import { inside } from '@/lib/inside';
 
 /** What each person's day looks like in NewBooks, so a visitor can choose whose to see. */
 const SEES: Partial<Record<Role, string>> = {
@@ -25,7 +27,7 @@ const STORY: { part: string; title: string; no: string; lines: string[]; foot: s
 ];
 export default async function Login({ searchParams }: { searchParams: Query }) {
   const q = await query(searchParams);
-  if (await signedIn()) redirect('/');
+  if (await signedIn()) redirect(inside(q.next));
   const people = await demoPeople(await db()), first = people[0]?.org, here = people.filter((p) => p.org === first);
   // One person for each role, the busiest first, and everybody else a click away.
   const main = ORDER.flatMap((r) => here.filter((p) => p.role === r).slice(0, 1)), listed = new Set(here.map((p) => p.id));
@@ -50,6 +52,7 @@ export default async function Login({ searchParams }: { searchParams: Query }) {
       </div>}
       <div className="sect">
         <h2>{people.length ? 'Sign in to your own books' : 'Sign in'}</h2>
+        {q.chosen && <Note tone="good">Your new password is saved. If you were invited to join an organisation, open that link again.</Note>}
         <Form act={signIn} label="Sign in"><input type="hidden" name="next" value={q.next ?? ''} />
           <Field label="Email"><input name="email" type="email" autoComplete="username" required /></Field>
           <Secret label="Password" />

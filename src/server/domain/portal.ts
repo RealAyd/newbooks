@@ -1,5 +1,6 @@
 import { Ctx, Forbidden, UserError, need } from '../context';
 import { maybe, one } from '../core';
+import { within } from '../limits';
 import { systemCtx } from '../org';
 import { addressOf, inboxOf, receive } from './mail';
 import { explain, hearing } from './payables';
@@ -55,8 +56,7 @@ const DAILY = 40;
 /** Somebody at a supplier who has signed in is treated like an email from them, so the same reading, matching and replies follow. */
 async function send(ctx: Ctx, subject: string, body: string, attachments: { name: string; bytes: Uint8Array }[]) {
   const id = own(ctx), [u] = await ctx.db.q<{ email: string }>('select email from users where id = $1', [ctx.userId]);
-  const [n] = await ctx.db.q<{ n: number }>("select count(*) as n from messages where org_id = $1 and supplier_id = $2 and direction = 'in' and created_at > nb_now() - interval '1 day'", [ctx.org.id, id]);
-  if (n!.n >= DAILY) throw new UserError('You have sent a lot today. Send the rest tomorrow, or in one email.');
+  if (!(await within(ctx.db, `supplier:${id}`, 'send', DAILY, 'day'))) throw new UserError('You have sent a lot today. Send the rest tomorrow, or in one email.');
   return receive(systemCtx(ctx.db, ctx.org, ctx.today), { from: addressOf(u!.email), subject, body, attachments, supplierId: id });
 }
 export async function sendInvoices(ctx: Ctx, files: { name: string; bytes: Uint8Array }[]): Promise<{ name: string; said: string; tone: 'good' | 'hold' | 'bad' }[]> {

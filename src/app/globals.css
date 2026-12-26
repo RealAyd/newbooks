@@ -122,6 +122,8 @@ input, select, textarea, button { font: inherit; color: inherit; }
 .line .into-stock { display: grid; gap: 4px; align-content: start; } .line .into-stock span { font-size: 13.5px; color: var(--ink-2); } .line .into-stock output { padding: 7px 0; color: var(--ink-2); }
 .note p + p, .note ul { margin-top: 6px; } .note p + form { margin-top: 12px; }
 .note li { list-style: disc; margin-left: 18px; }
+/* A link to give somebody, which takes the place of the form that made it. */
+.pass-on { display: grid; gap: 12px; } .pass-on input { font-size: 14px; } .pass-on .btn { margin-top: 0; }
 .empty { color: var(--ink-2); padding: 6px 0; max-width: 72ch; }
 
 /* Tables */
@@ -143,7 +145,7 @@ tr.head td { font-weight: 640; padding-top: 18px; } tr.total td { font-weight: 6
 tr.off td { color: var(--ink-3); }
 .more { padding: 10px 0; color: var(--ink-2); }
 td .btn.link { white-space: nowrap; } .row-do { display: flex; flex-wrap: wrap; gap: 2px 16px; margin-top: 6px; font-size: 14px; } .row-do .btn.link { padding: 0; font-size: inherit; } .v > .row-do:first-child { margin-top: 0; } .quoted { max-width: 60ch; }
-.sub { color: var(--ink-2); font-size: 13.5px; } :not(tr).sub { display: block; } a > .sub, a .v > .sub { display: inline-block; width: 100%; } form + p.sub { margin-top: 12px; }
+.sub { color: var(--ink-2); font-size: 13.5px; } :not(tr).sub { display: block; } a > .sub, a .v > .sub { display: inline-block; width: 100%; } form + p.sub, ul + p.sub { margin-top: 12px; }
 
 .facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(172px, 1fr)); gap: 14px 28px; }
 .facts dt { font-size: 13.5px; color: var(--ink-2); }
@@ -209,7 +211,7 @@ input[type=checkbox], input[type=radio] { width: 17px; height: 17px; accent-colo
 .work a { font-weight: 600; } .work p { grid-column: 1; color: var(--ink-2); max-width: 78ch; } .work .due { font-size: 14px; color: var(--ink-2); white-space: nowrap; text-align: right; }
 .work .late { color: var(--red); }
 .checks { display: grid; gap: 9px; } .checks li { display: flex; gap: 9px; align-items: flex-start; } .checks .mark { margin-top: 3px; } .checks b { font-weight: 560; } .checks small { display: block; }
-.history { display: grid; gap: 7px; font-size: 14px; } .history li { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 12px; } .history time { color: var(--ink-2); } .history .auto b { color: var(--pen-2); }
+.history { display: grid; gap: 7px; font-size: 14px; } .history li { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 12px; overflow-wrap: anywhere; } .history time { color: var(--ink-2); } .history .auto b { color: var(--pen-2); }
 .auto-list { display: grid; gap: 8px; } .auto-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; } .auto-list b { font-weight: 560; }
 
 /* Charts */

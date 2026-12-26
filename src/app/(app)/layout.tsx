@@ -5,6 +5,7 @@ import { NavGroup, Side } from '@/components/nav';
 import { Ctx, Module, Permission, ROLES, allowed, hasModule, usesCurrencies } from '@/server/context';
 import { mayRead, rolesOf } from '@/server/core';
 import { SAID, me } from '@/server/session';
+import { decoded } from '@/lib/pick';
 
 type Item = [string, string, Permission | Permission[] | null, Module?, number?];
 function groups(c: Ctx, work: number, drafts: number, paid: boolean): NavGroup[] {
@@ -35,6 +36,6 @@ export default async function Shell({ children }: { children: ReactNode }) {
     <a className="skip" href="#main">Skip to the page</a>
     <Side groups={nav} orgs={orgs} org={{ id: c.org.id, name: c.org.name }} name={c.userName} role={ROLES[c.role]} note={c.org.settings.trial ? 'Trial copy. No email leaves it.' : c.org.settings.demo ? 'Invented records. No email leaves it.' : undefined} />
     <main id="main" className="sheet" tabIndex={-1}>{children}</main>
-    <Notices first={said ? decodeURIComponent(said) : undefined} />
+    <Notices first={said ? decoded(said) : undefined} />
   </div>;
 }

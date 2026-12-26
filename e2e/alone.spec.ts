@@ -12,7 +12,7 @@ test('somebody who works alone says so when they sign up', async () => {
   await sole.getByLabel('Your name').fill('Ada Birch'); await sole.getByLabel('Email').fill(`ada.${Date.now()}@birch.example`); await sole.getByLabel('Password', { exact: true }).fill('a long and private password');
   await sole.getByLabel('Name of the organisation').fill('Birch Pottery'); await sole.getByLabel(/^I will, because I run everything by myself/).check();
   await sole.getByRole('button', { name: 'Set up the organisation' }).click(); await sole.waitForURL((u) => u.pathname === '/');
-  await expect(sole.getByRole('heading', { name: 'Getting started' })).toBeVisible(); await expect(sole.getByRole('link', { name: 'Add a second person' })).toHaveCount(0);
+  await expect(sole.getByRole('heading', { name: 'Getting started' })).toBeVisible(); await expect(sole.getByRole('link', { name: 'Invite a second person' })).toHaveCount(0);
   await sole.goto('/settings'); await expect(sole.getByLabel(/^One person runs everything here/)).toBeChecked();
 });
 test('new bank details still have to be checked with the supplier', async () => {
@@ -39,10 +39,13 @@ test('and so does the payment', async () => {
 test('the report for the auditor shows each time', async () => {
   await sole.goto('/reports/approvals'); await expect(sole.getByRole('row', { name: /Payment run/ })).toContainText('Ada Birch, who prepared it'); await expect(sole.locator('main')).toContainText('because nobody else at Birch Pottery could');
 });
-test('once somebody else can approve, they have to', async () => {
-  await sole.goto('/settings/people'); await sole.getByRole('button', { name: 'Add a person' }).click();
+test('once somebody else can approve, they have to', async ({ browser }) => {
+  await sole.goto('/settings/people'); await sole.getByRole('button', { name: 'Invite a person' }).click();
   await sole.getByLabel('Name', { exact: true }).fill('Theo Marsh'); await sole.getByLabel('Email').fill(`theo.${Date.now()}@birch.example`); await sole.locator('[name=role]').selectOption('finance_manager'); await sole.locator('[name=limit]').fill('5,000');
-  await sole.getByRole('button', { name: 'Suggest one' }).click(); await sole.getByRole('button', { name: 'Add this person' }).click(); await said(sole, 'It works once');
+  await sole.getByRole('button', { name: 'Make the invitation' }).click(); const link = await sole.getByLabel('Their link').inputValue();
+  // Being invited isn't enough. They have to be there.
+  await sole.goto('/settings/people'); await expect(sole.locator('header.top')).toContainText('You can approve what you prepare until someone else is able to.');
+  const theo = await (await browser.newContext()).newPage(); await theo.goto(link); await theo.locator('[name=password]').fill('a password that Theo chose'); await theo.getByRole('button', { name: 'Join Birch Pottery' }).click(); await theo.waitForURL((u) => u.pathname === '/');
   await sole.goto('/ledger/journals/new'); await sole.getByLabel('Date').fill(today); await sole.getByLabel('What it is for').fill('Clay used at the open day');
   const [a, b] = [0, 1].map((i) => sole.locator('fieldset.line').nth(i)); await a!.locator('select').first().selectOption({ label: '7600 Office supplies' }); await a!.getByLabel('Debit').fill('20'); await b!.locator('select').first().selectOption({ label: '5000 Materials' }); await b!.getByLabel('Credit').fill('20');
   await sole.getByRole('button', { name: 'Send for approval' }).click(); await sole.waitForURL(/journals\/[0-9a-f-]{36}/);

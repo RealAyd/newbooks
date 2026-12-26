@@ -15,6 +15,7 @@ import { Item, Person, familyUntil, zero } from '../payroll/build';
 import { Day, addDays, addMonths, daysBetween, isDay, showDate } from '@/lib/dates';
 import { money } from '@/lib/money';
 import { few, listed } from '@/lib/words';
+import { oneOf } from '@/lib/pick';
 
 const clean = (v?: string | null): string | null => v?.replace(/\s+/g, ' ').trim() || null;
 const day = (d: Day | null | undefined, what: string): Day => { if (!d || !isDay(d)) throw new UserError(`${what} needs a date.`); return d; };
@@ -60,7 +61,7 @@ export async function savePension(ctx: Ctx, s: SchemeIn | null): Promise<void> {
   const bp = (n: number) => Math.round(n * 100);
   if (s) {
     if (!clean(s.name)) throw new UserError('Enter the name of the pension scheme.');
-    if (!(s.relief in RELIEF) || !(s.on in PENSION_ON)) throw new UserError('Choose how contributions are taken, and what they are worked out on.');
+    if (!oneOf(RELIEF, s.relief) || !oneOf(PENSION_ON, s.on)) throw new UserError('Choose how contributions are taken, and what they are worked out on.');
     if (![s.employer, s.employee].every((n) => Number.isFinite(n) && n >= 0 && n <= 100)) throw new UserError('Contributions are percentages between 0 and 100.');
     if (![0, 1, 2, 3].includes(s.wait)) throw new UserError('You can wait up to three months before assessing somebody new.');
   }
@@ -82,7 +83,7 @@ export async function saveSchedule(ctx: Ctx, s: ScheduleIn, id?: string | null):
   need(ctx, 'payroll.run');
   const name = clean(s.name), month = s.frequency === 'month';
   if (!name) throw new UserError('Give this pay day a name, such as Monthly staff.');
-  if (!(s.frequency in FREQUENCIES)) throw new UserError('Choose how often they are paid.');
+  if (!oneOf(FREQUENCIES, s.frequency)) throw new UserError('Choose how often they are paid.');
   if (!Number.isInteger(s.payDay) || s.payDay < (month ? 1 : 0) || s.payDay > 31) throw new UserError(month ? 'Choose a day of the month from 1 to 31.' : 'Choose how many days after the week ends they are paid.');
   const anchor = month ? '2026-04-01' : day(s.anchor, 'The first day of a pay period');
   return inTx(ctx, async (c) => {
@@ -174,7 +175,7 @@ export function startingCode(t: Pick<TaxIn, 'from' | 'code' | 'week1' | 'stateme
 }
 function taxFields(t: TaxIn, startedOn: Day, today: Day): Record<string, unknown> {
   const { code, week1 } = startingCode(t, startedOn), p45 = t.from === 'p45', year = taxYear(startedOn), zone = /^(freeport|zone)/.test(t.niBasis ?? ''), work = zone ? postcode(t.workplace) : null;
-  if (t.niBasis && !(t.niBasis in NI_BASIS)) throw new UserError('Choose which National Insurance they pay.');
+  if (t.niBasis && !oneOf(NI_BASIS, t.niBasis)) throw new UserError('Choose which National Insurance they pay.');
   if (zone && !work) throw new UserError('Enter the postcode of the freeport or investment zone site they work at. HMRC needs it to accept that National Insurance letter.');
   if (work && !POSTCODE.test(work)) throw new UserError(`${work} isn't a UK postcode.`);
   if (p45 && ((t.earlierPay ?? 0) < 0 || (t.earlierTax ?? 0) < 0)) throw new UserError('Enter the pay and tax from their P45 as they are printed.');
@@ -510,7 +511,7 @@ export async function saveBefore(ctx: Ctx, id: string, b: BeforeIn, quiet = fals
     if (p.paid_from <= taxYearStart(b.year)) throw new UserError(`${fullName(p)} has been paid here since the tax year began, so there is nothing earlier to add.`);
     const used = await maybe<{ number: string }>(c, "select r.number from payslips s join pay_runs r on r.id = s.run_id where s.org_id = $1 and s.employee_id = $2 and r.tax_year = $3 and r.status in ('approved','paid') order by r.pay_day limit 1", [c.org.id, id, b.year]);
     if (used) throw new UserError(`${used.number} was worked out from these figures. Cancel it first if they are wrong.`);
-    if (b.ni.some((n) => !(n.letter in LETTERS)) || new Set(b.ni.map((n) => n.letter)).size !== b.ni.length) throw new UserError('Give each National Insurance letter once.');
+    if (b.ni.some((n) => !oneOf(LETTERS, n.letter)) || new Set(b.ni.map((n) => n.letter)).size !== b.ni.length) throw new UserError('Give each National Insurance letter once.');
     if ([b.taxable, b.student, b.postgrad, ...b.ni.flatMap((n) => [n.earned, n.atLel, n.toPt, n.toUel])].some((n) => n < 0)) throw new UserError('Figures to date can\'t be below zero.');
     const ni = b.ni.map((n) => ({ letter: n.letter, earned: n.earned, atLel: n.atLel, toPt: n.toPt, toUel: n.toUel, employee: n.employee, employer: n.employer }));
     await c.db.q('insert into employee_before (org_id, employee_id, year, taxable, tax, student, postgrad, pension_net, pension_other, ni, statutory) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) on conflict (employee_id, year) do update set taxable = $4, tax = $5, student = $6, postgrad = $7, pension_net = $8, pension_other = $9, ni = $10, statutory = $11', [c.org.id, id, b.year, b.taxable, b.tax, b.student, b.postgrad, b.pensionNet, b.pensionOther, JSON.stringify(ni), JSON.stringify(b.statutory ?? {})]);

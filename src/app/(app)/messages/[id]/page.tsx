@@ -10,6 +10,7 @@ import { PAPERS } from '@/server/domain/mail';
 import { recordLink } from '@/server/reports/control';
 import { idOf, screen } from '@/server/session';
 import { showDate } from '@/lib/dates';
+import { refusal } from '@/lib/unsent';
 
 const Letter = ({ m, who }: { m: any; who: string }) => <article className="letter"><header><b>{who}</b><time dateTime={m.on_date}>{showDate(m.on_date)}</time></header><p>{m.body}</p></article>;
 export default async function Message({ params }: { params: Promise<{ id: string }> }) {
@@ -27,8 +28,8 @@ export default async function Message({ params }: { params: Promise<{ id: string
   return <Page title={m.subject} back={{ href: '/messages', label: 'Messages' }}>
     <div className="main-side">
       <div>
-        {m.status === 'queued' && m.error && <Note tone="hold"><p>This hasn't gone yet, and NewBooks keeps trying. The mail server said: {m.error}</p></Note>}
-        {m.status === 'failed' && <Note tone="bad"><p>{m.error ? `This couldn't be sent. The mail server said: ${m.error}` : 'This waited for more than a week without being sent, so check that it is still right.'}</p></Note>}
+        {m.status === 'queued' && m.error && <Note tone="hold"><p>{refusal(m.error) ? `This hasn't gone yet, and NewBooks keeps trying. ${refusal(m.error)}` : m.error}</p></Note>}
+        {m.status === 'failed' && <Note tone="bad"><p>{refusal(m.error) ? `This couldn't be sent. ${refusal(m.error)}` : 'This waited for more than a week without being sent, so check that it is still right.'}</p></Note>}
         {not && <Note tone="hold"><p>{not}, so this can't be sent from here. Copy it and send it yourself{canEmail(c.org) ? holder && <>, or <Link href={holder}>add an address</Link></> : ', or ask whoever runs this server to add the mail settings'}.</p></Note>}
         {before.map((b) => <Letter key={b.id} m={b} who={party ?? b.from_addr} />)}
         {still && !not ? <Form act={send} className="form letter-form"><input type="hidden" name="id" value={id} /><Field label={`Your ${m.kind === 'enquiry_reply' ? 'reply' : 'message'} to ${party ?? m.to_addr}`} hint={m.prepared_by === 'system' ? 'NewBooks wrote this from the records as they stood then. Change anything you like.' : undefined}><textarea name="body" rows={16} required defaultValue={m.body} /></Field><div className="buttons"><Send name="do" value="send">Send</Send><Send kind="stop" name="do" value="discard">Discard it</Send></div></Form>

@@ -20,6 +20,7 @@ import { textOf } from '@/lib/csv';
 import { showDate } from '@/lib/dates';
 import { money, parseHours } from '@/lib/money';
 import { few } from '@/lib/words';
+import { oneOf } from '@/lib/pick';
 
 const hours = (v: Fields, k: string, label: string): number | null => { const t = v.text(k); if (!t) return null; const n = parseHours(t); if (n === null) throw new UserError(`${label} needs a number of hours, such as 37.5 or 37:30.`); return n; };
 const percent = (v: Fields, k: string, label: string): number => { const n = Number(v.text(k).replace(/[%\s]/g, '')); if (!v.text(k) || !Number.isFinite(n)) throw new UserError(`${label} needs a percentage, such as 5.`); return n; };
@@ -113,8 +114,9 @@ export async function order(f: FormData): Promise<Said> {
 export async function away(f: FormData): Promise<Said> {
   return act(f, async (c, v) => {
     if (v.text('do') === 'remove') { await staff.dropAbsence(c, v.id('absence')); return 'Taken out. If it had been paid, their next pay puts that right.'; }
-    const kind = v.text('kind') as Leave, k = LEAVE[kind];
-    if (!k) throw new UserError('Choose what kind of time away it is.');
+    const kind = oneOf(LEAVE, v.text('kind'));
+    if (!kind) throw new UserError('Choose what kind of time away it is.');
+    const k = LEAVE[kind];
     await staff.recordAbsence(c, v.id(), { kind, from: v.day('from', 'The first day away'), to: v.dayOr('to'), about: k.asks ? v.day('about', k.asks) : null, fullPay: v.yes('full'), weeks: v.numberOr('weeks', 'Weeks'), whyNot: v.yes('not') ? v.need('why_not', 'The reason they can\'t have it') : null, average: v.text('average') ? v.money('average', 'Average weekly earnings') : null, settledTo: v.dayOr('settled'), had: v.numberOr('had', 'Days already paid') ?? 0,
       partner: { firstNames: v.maybe('partner_first'), lastName: v.maybe('partner_last'), nino: v.maybe('partner_nino') }, niPostcode: v.yes('north') ? v.need('ni_postcode', 'The postcode of the place they work') : null, miscarriage: v.yes('miscarriage') }, v.idOrNone('absence'));
     return v.idOrNone('absence') ? 'Saved.' : 'Recorded. It is in the next pay that covers it.';

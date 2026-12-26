@@ -7,6 +7,7 @@ import { openSales } from '@/server/domain/receivables';
 import { Query, query, screen } from '@/server/session';
 import { daysBetween, showDate } from '@/lib/dates';
 import { money, sum } from '@/lib/money';
+import { oneOf } from '@/lib/pick';
 
 const PATH = '/receivables', OPEN = "i.status = 'issued' and i.gross > i.paid";
 const VIEWS: Record<string, [string, string]> = { late: ['Late', `${OPEN} and i.kind = 'invoice' and i.due_date < $2 and not i.disputed`], disputed: ['In dispute', `${OPEN} and i.disputed`], due: ['Not due yet', `${OPEN} and i.kind = 'invoice' and i.due_date >= $2 and not i.disputed`], credits: ['Unused credits', `${OPEN} and i.kind = 'credit_note'`], draft: ['Drafts', "i.status = 'draft'"], paid: ['Paid', "i.status in ('paid','written_off')"], all: ['All', 'true'] };
@@ -16,7 +17,7 @@ export default async function Sales({ searchParams }: { searchParams: Query }) {
   const [t] = await c.db.q(`select ${Object.entries(VIEWS).map(([k, [, w]]) => `count(*) filter (where ${w}) as "${k}"`).join(', ')} ${from} where ${own}`, [c.org.id, c.today, find]);
   // The same list of open items as the reports and the home page, so the totals always agree.
   const items = await openSales(c, c.today), owed = sum(items, (i) => i.outstanding), overdue = sum(items.filter((i) => i.due < c.today), (i) => i.outstanding), loose = -sum(items.filter((i) => i.kind === 'receipt'), (i) => i.outstanding);
-  const views = Object.entries(VIEWS).filter(([k]) => !['credits', 'draft', 'disputed'].includes(k) || t[k] || q.view === k), view = VIEWS[q.view] ? q.view : q.q ? 'all' : t.late ? 'late' : 'due';
+  const views = Object.entries(VIEWS).filter(([k]) => !['credits', 'draft', 'disputed'].includes(k) || t[k] || q.view === k), view = oneOf(VIEWS, q.view) ?? (q.q ? 'all' : t.late ? 'late' : 'due');
   const rows = await c.db.q(`select i.id, i.number, i.kind, i.invoice_date, i.due_date, i.status, i.disputed, i.dispute_reason, i.chase_stage, i.last_chased, u.name as customer, ${sign} * i.gross as gross, ${sign} * (i.gross - i.paid) as left, i.currency, ${sign} * i.fx_gross as fx_gross, ${sign} * (i.fx_gross - i.fx_paid) as fx_left ${from} where ${own} and ${VIEWS[view][1]} order by ${['late', 'disputed', 'due'].includes(view) ? 'i.due_date, i.number' : 'i.invoice_date desc, i.number desc'} limit ${n + 1}`, [c.org.id, c.today, find]);
   const open = (r: any) => r.status === 'issued' && r.left > 0, late = (r: any) => open(r) && r.due_date < c.today;
   const next = (r: any): string => (r.disputed ? r.dispute_reason : !late(r) ? '' : r.last_chased ? `Last chased on ${showDate(r.last_chased)}` : 'Not chased yet');

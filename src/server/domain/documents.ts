@@ -57,7 +57,8 @@ export async function store(ctx: Ctx, file: { name: string; bytes: Uint8Array } 
   return keep(ctx, file, links);
 }
 /** What was copied out of a file is kept with it, so no document is read twice. */
-export const remember = async (ctx: Ctx, documentId: string, reading: unknown): Promise<void> => { await ctx.db.q('update documents set reading = $2 where id = $1 and reading is null', [documentId, JSON.stringify(reading)]); };
+/** What was read from it, kept so that it is only read once. */
+export const remember = async (ctx: Ctx, documentId: string, reading: unknown): Promise<void> => { await ctx.db.q("update documents set reading = $2 where id = $1 and (reading is null or reading->'limited' is not null)", [documentId, JSON.stringify(reading)]); };
 /** Files that say what somebody is paid, or why they are away. Only people who look after payroll can open or find these. */
 const PAY_FILES = ['employee', 'pay_run'];
 const PRIVATE = `exists (select 1 from document_links x where x.org_id = d.org_id and x.document_id = d.id and x.entity_type in (${PAY_FILES.map((t) => `'${t}'`).join(',')}))`;

@@ -4,6 +4,7 @@ import { audit, carryPapers, maybe, nextNumber, one, raiseTask, finishTasks, sig
 import { addDays, addMonths, Day, endOfMonth, fyLabel, fyOf, fyStart, isDay, showDate, showMonth } from '@/lib/dates';
 import { nameOf } from '@/lib/currency';
 import { money, sum } from '@/lib/money';
+import { oneOf } from '@/lib/pick';
 
 export interface Account { id: string; code: string; name: string; type: 'asset' | 'liability' | 'equity' | 'income' | 'expense'; fs_line: string; control: string | null; ct_treatment: string; active: boolean; /** Where it goes in the yearly accounts, when that isn't the usual place for its kind. */ heading?: string | null }
 export interface Line { accountId: string; debit?: number; credit?: number; description?: string; departmentId?: string | null; fundId?: string | null; supplierId?: string | null; customerId?: string | null; /** On a bank account that holds another currency: how much of it came in, or went out below nothing. */ fxAmount?: number | null }
@@ -81,7 +82,7 @@ export async function saveAccount(ctx: Ctx, a: { code: string; name: string; lin
       return id;
     }
     if (!/^\d{4}$/.test(code)) throw new UserError('Account codes have four digits, like 7030.');
-    if (!(a.line in FS)) throw new UserError('Choose where the account appears in the statements.');
+    if (!oneOf(FS, a.line)) throw new UserError('Choose where the account appears in the statements.');
     if ((await c.db.q('select 1 from accounts where org_id = $1 and code = $2', [c.org.id, code])).length) throw new UserError(`${code} is already in use.`);
     const line = a.line as FsLine;
     // Things kept for years need two accounts side by side: what they cost, and how much of that has been used up.

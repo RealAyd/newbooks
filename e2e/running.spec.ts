@@ -60,8 +60,8 @@ test('the daily round can be started by a timer that knows the secret', async ({
 });
 
 test.describe('a new organisation', () => {
-  let owner: Page, lee: Page, first = '';
-  const mine = 'four plain words here', email = (n: string) => `${n}.${stamp}@corner.example`;
+  let owner: Page, lee: Page, link = '';
+  const mine = 'four plain words here', own = 'four other plain words', email = (n: string) => `${n}.${stamp}@corner.example`;
   test.beforeAll(async ({ browser }) => { [owner, lee] = await Promise.all([0, 1].map(async () => (await browser.newContext()).newPage())); });
   const signIn = async (p: Page, who: string, password: string) => { await p.goto('/login'); await p.getByLabel('Email').fill(who); await p.getByLabel('Password', { exact: true }).fill(password); await p.getByRole('button', { name: 'Sign in', exact: true }).click(); };
 
@@ -72,25 +72,36 @@ test.describe('a new organisation', () => {
     await owner.waitForURL((u) => u.pathname === '/'); await expect(owner.locator('.side')).toContainText(`Corner Shop ${stamp}`);
     await owner.goto('/ledger'); await expect(owner.getByRole('table').first()).toContainText('1200');
   });
-  test('gives a colleague a password that works once', async () => {
-    await owner.goto('/settings/people'); await owner.getByRole('button', { name: 'Add a person' }).click();
+  test('invites a colleague, and hands them the link because there is no email', async () => {
+    await owner.goto('/settings/people'); await owner.getByRole('button', { name: 'Invite a person' }).click();
     await owner.getByLabel('Name', { exact: true }).fill('Lee Marlow'); await owner.getByLabel('Email').fill(email('lee')); await owner.locator('[name=role]').selectOption('finance_assistant');
-    await owner.getByRole('button', { name: 'Suggest one' }).click(); first = await owner.locator('[name=password]').inputValue(); expect(first.length).toBeGreaterThan(11);
-    await owner.getByRole('button', { name: 'Add this person' }).click(); await said(owner, 'It works once'); await expect(owner.getByRole('heading', { level: 1 })).toHaveText('Lee Marlow'); await owner.goto('/settings/people'); await expect(owner.getByRole('row', { name: /Lee Marlow/ })).toContainText('Finance assistant');
+    await owner.getByRole('button', { name: 'Make the invitation' }).click(); await expect(owner.locator('.pass-on')).toContainText('Email isn\'t connected, so give Lee Marlow this link yourself. It lets them join once'); link = await owner.getByLabel('Their link').inputValue();
+    await owner.getByRole('button', { name: 'Done' }).click(); await expect(owner.getByLabel('Their link')).toHaveCount(0); const row = owner.getByRole('table', { name: 'Invited, and not joined yet' }).getByRole('row', { name: /Lee Marlow/ }); await expect(row).toContainText('Finance assistant');
+    // A new link takes the place of the first, which then lets nobody in.
+    const old = link; await row.getByRole('button', { name: 'New link' }).click(); await owner.getByRole('dialog').getByRole('button', { name: 'Make a new link' }).click(); link = await owner.getByLabel('Their link').inputValue(); expect(link).not.toBe(old); await owner.getByRole('dialog').getByRole('button', { name: 'Done' }).click();
+    await lee.goto(old); await expect(lee.getByRole('heading', { level: 1 })).toHaveText('That invitation doesn\'t work');
   });
-  test('who has to choose their own before doing anything else', async () => {
+  test('who chooses their own password as they join, once', async () => {
+    const join = `Join Corner Shop ${stamp}`; await lee.goto(link); await expect(lee.getByRole('heading', { level: 1 })).toHaveText(join); await expect(lee.locator('.lead')).toContainText('Morgan Shaw has invited you to use NewBooks'); await expect(lee.getByLabel('Your name')).toHaveValue('Lee Marlow');
+    const password = lee.locator('[name=password]'); await password.fill('short'); await lee.getByRole('button', { name: join }).click(); expect(await password.evaluate((e: HTMLInputElement) => e.validity.tooShort)).toBe(true); await expect(lee.getByRole('heading', { level: 1 })).toHaveText(join); await password.fill(mine); await lee.getByRole('button', { name: join }).click();
+    await lee.waitForURL((u) => u.pathname === '/'); await lee.goto('/payables'); await expect(lee.getByRole('heading', { level: 1 })).toHaveText('Invoices');
+    await lee.goto(link); await expect(lee.getByRole('heading', { level: 1 })).toHaveText('That invitation doesn\'t work'); await owner.goto('/settings/people'); await expect(owner.getByRole('table', { name: 'People' }).getByRole('row', { name: /Lee Marlow/ })).toContainText('Finance assistant'); await expect(owner.getByText('Invited, and not joined yet')).toHaveCount(0);
+  });
+  test('and who has to choose another before doing anything else, once somebody has set one for them', async () => {
+    await owner.goto('/settings/people'); await owner.getByRole('link', { name: 'Lee Marlow' }).click(); await owner.getByRole('button', { name: 'Give them a new password' }).click(); await owner.getByRole('button', { name: 'Suggest one' }).click(); const first = await owner.locator('[name=password]').inputValue(); expect(first.length).toBeGreaterThan(11);
+    await owner.locator('form').filter({ has: owner.locator('[name=password]') }).locator('button[type=submit]').click(); await said(owner, 'works once'); await lee.goto('/payables'); await lee.waitForURL(/login/);
     await signIn(lee, email('lee'), first); await expect(lee.getByRole('heading', { level: 1 })).toHaveText('Choose your own password');
     await lee.goto('/payables'); await expect(lee.getByRole('heading', { level: 1 })).toHaveText('Choose your own password'); expect((await lee.request.get('/api/reports/trial-balance?format=csv')).status()).toBe(403);
-    await lee.locator('[name=now]').fill(first); await lee.locator('[name=password]').fill(mine); await lee.getByRole('button', { name: 'Save and carry on' }).click();
+    await lee.locator('[name=now]').fill(first); await lee.locator('[name=password]').fill(own); await lee.getByRole('button', { name: 'Save and carry on' }).click();
     await lee.waitForURL((u) => u.pathname === '/'); await lee.goto('/payables'); await expect(lee.getByRole('heading', { level: 1 })).toHaveText('Invoices');
     await lee.getByRole('button', { name: 'Sign out' }).click(); await lee.waitForURL(/login/);
     await signIn(lee, email('lee'), first); await expect(lee.locator('.note.bad')).toContainText('don\'t match');
-    await signIn(lee, email('lee'), mine); await lee.waitForURL((u) => u.pathname === '/');
+    await signIn(lee, email('lee'), own); await lee.waitForURL((u) => u.pathname === '/');
   });
   test('and who can do nothing once they have left', async () => {
-    await owner.getByRole('link', { name: 'Lee Marlow' }).click(); await owner.getByLabel(/^Can sign in/).uncheck(); await owner.getByRole('button', { name: 'Save access' }).click(); await said(owner, 'Access removed');
+    await owner.goto('/settings/people'); await owner.getByRole('link', { name: 'Lee Marlow' }).click(); await owner.getByLabel(/^Can sign in/).uncheck(); await owner.getByRole('button', { name: 'Save access' }).click(); await said(owner, 'Access removed');
     await lee.goto('/payables'); await lee.waitForURL(/login/);
-    await signIn(lee, email('lee'), mine); await expect(lee.locator('.note.bad')).toContainText('access has been removed');
+    await signIn(lee, email('lee'), own); await expect(lee.locator('.note.bad')).toContainText('access has been removed');
   });
   test('sets its own rules', async () => {
     await owner.goto('/settings');

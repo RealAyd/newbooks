@@ -2,6 +2,7 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useRef, useState } from 'react';
+import { signedOut } from './form';
 import type { Tone } from './ui';
 import { Mark } from './ui';
 
@@ -29,7 +30,7 @@ export function Drop({ title, hint, accept, send, label, fields, choice, max = M
         const r = await send(data);
         if (r.error) { setError(r.error); break; }
         setDone((all) => [...all, ...(r.read ?? [])]);
-      } catch { setError('NewBooks couldn\'t be reached. The files already listed were read. Send the others again.'); break; }
+      } catch (x) { setError(`${signedOut(x) ? 'You have been signed out. Sign in again in another tab.' : 'NewBooks couldn\'t be reached.'} The files already listed were read. Send the others again.`); break; }
       setLeft((n) => n - some.length);
     }
     setLeft(0); setPick(''); if (box.current) box.current.value = ''; router.refresh();

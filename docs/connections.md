@@ -23,6 +23,7 @@ Set these in `.env`:
 | --- | --- |
 | `NEWBOOKS_KEY` | Locks the keys other services give out before they are stored. `openssl rand -base64 32` makes one. Keep a copy somewhere safe: without it, every service has to be connected again. |
 | `NEWBOOKS_URL` | The address people open NewBooks at. Services send people back to `/api/connect/back` on it, and it has to start with `https://`. |
+| `NEWBOOKS_HOPS` | How many proxies of yours a request passes through, if there is more than one. HMRC and banks are told which address a person is at. |
 
 To change `NEWBOOKS_KEY`, put the old one in `NEWBOOKS_KEY_BEFORE` and leave it there for a few days. The daily round locks everything again with the new one.
 
@@ -35,7 +36,7 @@ Gets the dates returns are due, sends each return once someone confirms it, and 
 1. Register on the [HMRC Developer Hub](https://developer.service.hmrc.gov.uk/developer/registration) and add an application for the sandbox. Subscribe it to **VAT (MTD)** and **Test Fraud Prevention Headers**.
 2. Add `https://your-address/api/connect/back` to the application as a redirect URI.
 3. Set `HMRC_CLIENT_ID` and `HMRC_CLIENT_SECRET` to the application's own, and `HMRC_SANDBOX=on`.
-4. Set `NEWBOOKS_PUBLIC_IP` to this server's internet address. If more than one proxy of yours stands in front of it, set `NEWBOOKS_HOPS` to how many.
+4. Set `NEWBOOKS_PUBLIC_IP` to this server's internet address.
 5. Under **Settings, Connections**, choose **Check what HMRC is told**. HMRC says whether everything it has to know about each device is there.
 6. Connect with one of HMRC's [test users](https://developer.service.hmrc.gov.uk/guides/vat-mtd-end-to-end-service-guide/), get the dates and send a return.
 7. Write to HMRC at SDSTeam@hmrc.gov.uk within two weeks of testing. It sends two questionnaires, and then decides about production access.

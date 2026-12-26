@@ -1,6 +1,7 @@
 'use client';
 import { createContext, useContext, useEffect, useId, useRef, useState, useTransition, type FormEvent, type ReactNode } from 'react';
 import type { Said } from '@/server/act';
+import { SIGNED_OUT } from '@/lib/words';
 
 const Busy = createContext(false);
 /** Confirms something in the corner of the screen, even when the form that did it has gone. */
@@ -13,9 +14,12 @@ function keepFile(f: NonNullable<Said['save']>): void {
   setTimeout(() => URL.revokeObjectURL(at), 60_000);
 }
 
+/** Whether something couldn't be sent because the person's sign-in has ended. src/proxy.ts and src/server/front.ts both say so in these words. */
+export const signedOut = (x: unknown): boolean => x instanceof Error && x.message === SIGNED_OUT;
+
 type Action = (f: FormData) => Promise<Said>;
 export function Form({ act, children, className, keep, sure, label }: { act: Action; children: ReactNode; className?: string; /** Leaves the values in place afterwards, for settings. */ keep?: boolean; /** Asked before anything that can't be undone. */ sure?: string; label?: string }) {
-  const [busy, start] = useTransition(), [error, setError] = useState<string>(), note = useRef<HTMLParagraphElement>(null), late = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const [busy, start] = useTransition(), [error, setError] = useState<string>(), [shown, show] = useState<NonNullable<Said['show']>>(), note = useRef<HTMLParagraphElement>(null), late = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => { if (error) note.current?.focus(); }, [error]);
   const submit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -25,19 +29,36 @@ export function Form({ act, children, className, keep, sure, label }: { act: Act
     setError(undefined); clearTimeout(late.current);
     start(async () => {
       let r: Said | undefined;
-      try { r = await act(data); } catch (x) { if (String((x as { digest?: string })?.digest ?? '').startsWith('NEXT_')) throw x; r = { error: 'NewBooks couldn\'t be reached, so nothing was saved. Check your connection and try again.' }; }
+      try { r = await act(data); } catch (x) { if (String((x as { digest?: string })?.digest ?? '').startsWith('NEXT_')) throw x; r = { error: signedOut(x) ? SIGNED_OUT : 'NewBooks couldn\'t be reached, so nothing was saved. Check your connection and try again.' }; }
       if (r?.leave) { window.location.assign(r.leave); return new Promise<void>(() => undefined); }
       if (r?.error) {
         const why = r.error; setError(why);
         // What went wrong can change the page so that this form is no longer on it.
         late.current = setTimeout(() => { if (!form.isConnected) tell(why); }, 400);
       }
+      else if (r?.show) show(r.show);
       else if (r) { if (r.save) keepFile(r.save); if (r.done) tell(r.done); if (!keep) form.reset(); form.dispatchEvent(new Event('sent', { bubbles: true })); }
     });
   };
+  if (shown) return <PassOn {...shown} done={() => show(undefined)} />;
   return <form action={act as unknown as (f: FormData) => void} onSubmit={submit} className={className ?? 'form'} aria-label={label} aria-busy={busy}>
     <Busy.Provider value={busy}>{error && <p ref={note} tabIndex={-1} role="alert" className="note bad">{error}</p>}{children}</Busy.Provider>
   </form>;
+}
+/** A link that the person has to give to somebody else. It takes the place of the form that made it, until they say they have finished with it. */
+function PassOn({ text, link, done }: { text: string; link: string; done: () => void }) {
+  const box = useRef<HTMLInputElement>(null), [copied, set] = useState(false), full = new URL(link, window.location.href).href;
+  useEffect(() => { box.current?.focus(); box.current?.select(); }, []);
+  const copy = async () => {
+    box.current?.select();
+    // Browsers only offer the first way over HTTPS.
+    try { await navigator.clipboard.writeText(full); set(true); } catch { set(document.execCommand('copy')); }
+  };
+  return <div className="note good pass-on" role="status">
+    <p>{text}</p>
+    <label className="field"><span>Their link</span><input ref={box} readOnly value={full} onFocus={(e) => e.currentTarget.select()} /></label>
+    <div className="buttons"><button type="button" className="btn main" onClick={copy}>{copied ? 'Copied' : 'Copy the link'}</button><button type="button" className="btn" onClick={(e) => { e.currentTarget.dispatchEvent(new Event('sent', { bubbles: true })); done(); }}>Done</button></div>
+  </div>;
 }
 export function Send({ children, kind = 'main', name, value, small }: { children: ReactNode; kind?: 'main' | 'plain' | 'stop' | 'link'; name?: string; value?: string; small?: boolean }) {
   const busy = useContext(Busy);

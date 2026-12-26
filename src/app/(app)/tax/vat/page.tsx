@@ -15,6 +15,7 @@ import { found, isId, Query, query, screen } from '@/server/session';
 import { when } from '@/components/trail';
 import { addMonths, daysBetween, isDay, showDate, showMonth, startOfMonth } from '@/lib/dates';
 import { money } from '@/lib/money';
+import { oneOf } from '@/lib/pick';
 
 const PATH = '/tax/vat', SHOW: Record<string, [string, VatDoc['type']]> = { sales: ['Sales', 'sale'], purchases: ['Purchases', 'purchase'], entries: ['Other entries', 'entry'] };
 /** What someone who isn't registered needs to know: what they don't have to do, and when that would change. */
@@ -58,7 +59,7 @@ export default async function Vat({ searchParams }: { searchParams: Query }) {
   const c = await screen('tax.view', 'tax'), q = await query(searchParams), past = await pastReturns(c), old = isId(q.return) ? past.find((r) => r.id === q.return) : undefined;
   const next = await nextVatPeriod(c), start = !old && isDay(q.start ?? '') ? q.start! : next.start, end = !old && isDay(q.end ?? '') ? q.end! : next.end;
   const v = old ? { ...old.boxes, docs: await declared(c, old) } : await found(vatReturn(c, start, end)), over = v.end < c.today, edit = allowed(c, 'tax.edit'), n = limitOf(q);
-  const counts = Object.fromEntries(Object.entries(SHOW).map(([k, [, t]]) => [k, v.docs.filter((d) => d.type === t).length])), show = q.show && SHOW[q.show] ? q.show : counts.sales || !counts.purchases ? 'sales' : 'purchases', docs = v.docs.filter((d) => d.type === SHOW[show][1]).reverse(), late = daysBetween(c.today, v.due);
+  const counts = Object.fromEntries(Object.entries(SHOW).map(([k, [, t]]) => [k, v.docs.filter((d) => d.type === t).length])), show = oneOf(SHOW, q.show) ?? (counts.sales || !counts.purchases ? 'sales' : 'purchases'), docs = v.docs.filter((d) => d.type === SHOW[show][1]).reverse(), late = daysBetween(c.today, v.due);
   if (!c.org.vat_number && c.org.sector !== 'academy' && !v.docs.some((d) => d.vat) && !past.length) return <NotRegistered c={c} />;
   const moved = old ? null : await movedDuring(c, start, end), had: VatBefore | null = old ? old.boxes.before ?? null : moved?.has ?? null;
   const claim = old ? !!old.boxes.claim : byClaim(c.org, end), what = claim ? 'claim' : 'return', lines = claim ? (await claimLines(c, v.docs)).reverse() : [], online = !claim && !!c.org.vat_number, [l, sent] = online ? await Promise.all([vatLink(c), vatFilings(c)]) : [null, new Map<string, Filing>()], a = atHmrc(l);

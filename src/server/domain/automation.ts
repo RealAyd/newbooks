@@ -17,7 +17,7 @@ import { tendAllAccounts } from './accounts-filing';
 import { remind as remindFeeds } from './feeds';
 import { remind as remindStock } from './stock';
 import { chaseAll } from './online';
-import { deliver, mailReady } from './mail';
+import { deliver, mailReady, readAgain } from './mail';
 import { daysBetween, showDate, today, weekday } from '@/lib/dates';
 
 export interface Sweep { reminders: number; escalations: number; chased: number; notices: number; matched: number; pay: number; sent: number }
@@ -61,6 +61,7 @@ export async function sweep(ctx: Ctx): Promise<Sweep> {
     if (hasModule(c.org, 'stock')) await remindStock(c);
     return r;
   });
+  await readAgain(sys);
   const sent = await deliver(sys);
   await askAround(sys);
   await ctx.db.q('update organisations set swept_at = now() where id = $1', [ctx.org.id]);

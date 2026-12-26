@@ -130,7 +130,7 @@ NewBooks answers common questions with its own rules. With Claude connected, peo
 You need Node 22 or later and PostgreSQL 15 or later. [`.env.example`](.env.example) explains every setting. Copy it to `.env` and fill in the ones you need.
 
 1. Create an empty database and set `DATABASE_URL`.
-2. Set `NEWBOOKS_URL` to the address people will use. Links in emails need it.
+2. Set `NEWBOOKS_URL` to the address people will use. Emailed links to join, or to choose a password, are only sent when it is set.
 3. Build and start it. It creates its tables the first time.
 
    ```
@@ -139,13 +139,23 @@ You need Node 22 or later and PostgreSQL 15 or later. [`.env.example`](.env.exam
    npm start
    ```
 
-4. Open `/signup` and set up your organisation. Then set `NEWBOOKS_SIGNUP=off`, unless other organisations should be able to join. Payments, bills and journals need a second person's approval, so add one before you pay anyone. If you run everything by yourself, say so when you set up. You can then approve your own work, and NewBooks records each time you did.
-5. Put it behind HTTPS. Your proxy needs to pass on `X-Forwarded-Proto`, so that the sign-in cookie only travels over HTTPS.
+4. Open `/signup` and set up your organisation. Then set `NEWBOOKS_SIGNUP=off`, unless other organisations should be able to join. Payments, bills and journals need a second person's approval, so [invite one](#people-and-passwords) before you pay anyone. If you run everything by yourself, say so when you set up. You can then approve your own work, and NewBooks records each time you did.
+5. Put it behind HTTPS. The sign-in cookie then only travels over HTTPS, and browsers use nothing else for your address for a year. Have your proxy pass on `X-Forwarded-Proto` and `X-Forwarded-For`, and set `NEWBOOKS_HOPS` if there is more than one.
 6. Back up the database. Everything is in it, including the files.
 
 If nobody can sign in, `npm run password -- someone@example.com` prints a new password that works once.
 
 To show the demonstration from a database of your own, run `npm run db:migrate` and `npm run db:seed` on an empty one, and set `NEWBOOKS_DEMO=on`. Anyone who can open the page can then sign in as its people, so don't keep real records there.
+
+### People and passwords
+
+People join by a link, from **Settings, People**. It works once, for a week, and whoever opens it chooses a password that nobody else sees. NewBooks emails it when it can. Without email you get the link to pass on, so give it only to the person it is for: whoever has it can join in their place, and can see whether their address already has an account.
+
+Only a finance director can choose who prepares and who approves payments and pay. A finance director on their own can still invite an approver, and a finance manager can invite a budget holder who approves up to the manager's own limit. Both are in the audit trail.
+
+After five wrong passwords for an address, sign-in with it is refused for 15 minutes, except on a browser that person has used before. One place, meaning one internet address, gets 50 wrong passwords in that time. The second limit needs a proxy in front, because without one a visitor can make up where they are.
+
+With email connected, signing up starts with a link sent to the address, and never says whether that address already has an account. Without it, sign-up has to say so.
 
 ### Other services
 

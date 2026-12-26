@@ -5,13 +5,14 @@ import { Go, Page, Status, Tabs } from '@/components/ui';
 import { allowed, byOnePerson } from '@/server/context';
 import { sourceName } from '@/server/domain/ledger';
 import { Query, query, screen } from '@/server/session';
+import { oneOf } from '@/lib/pick';
 
 const PATH = '/ledger/journals';
 const VIEWS: Record<string, [string, string]> = { waiting: ['Waiting for approval', "j.status in ('draft','pending')"], people: ['Entered by people', "j.source = 'manual'"], auto: ['Posted by NewBooks', "j.source <> 'manual'"], all: ['All', 'true'] };
 export default async function Journals({ searchParams }: { searchParams: Query }) {
   const c = await screen('ledger.view'), q = await query(searchParams), n = limitOf(q), find = q.q ? `%${q.q.replace(/[%_\\]/g, '\\$&')}%` : '%';
   const [t] = await c.db.q(`select ${Object.entries(VIEWS).map(([k, [, w]]) => `count(*) filter (where ${w}) as "${k}"`).join(', ')} from journals j where j.org_id = $1 and (j.number ilike $2 or j.description ilike $2)`, [c.org.id, find]);
-  const view = VIEWS[q.view] ? q.view : t.waiting ? 'waiting' : 'people';
+  const view = oneOf(VIEWS, q.view) ?? (t.waiting ? 'waiting' : 'people');
   const rows = await c.db.q(`select j.id, j.number, j.date, j.description, j.source, j.status, j.created_by, u.name as prepared, w.name as posted, (select sum(debit) from journal_lines l where l.journal_id = j.id) as amount from journals j left join users u on u.id = j.created_by left join users w on w.id = j.posted_by
     where j.org_id = $1 and (j.number ilike $2 or j.description ilike $2) and ${VIEWS[view][1]} order by j.date desc, j.number desc limit ${n + 1}`, [c.org.id, find]);
   return <Page title="Journals" lead={`NewBooks posts the routine entries itself, each from the document behind it. The ones people enter ${byOnePerson(c.org) ? 'have to be approved first' : 'need a second person to approve them'}.`} actions={allowed(c, 'journal.draft') && <Go href="/ledger/journals/new">Enter a journal</Go>}>

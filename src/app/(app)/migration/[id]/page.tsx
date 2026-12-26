@@ -12,6 +12,7 @@ import { FS, type FsLine, accounts, lineLabel } from '@/server/domain/ledger';
 import { FILES, type FileKind, type MigrationCheck, moveState } from '@/server/domain/migration';
 import { sourceOf } from '@/server/domain/sources';
 import { eventsFor } from '@/server/domain/trail';
+import { cantAdd } from '@/server/org';
 import { found, idOf, screen } from '@/server/session';
 import { showDate } from '@/lib/dates';
 import { money } from '@/lib/money';
@@ -33,11 +34,11 @@ function Outcomes({ checks }: { checks: MigrationCheck[] }) {
 }
 export default async function Move({ params }: { params: Promise<{ id: string }> }) {
   const c = await screen('migration.run', 'migration'), id = await idOf(params), s = await found(moveState(c, id)), { move: m, checks, current } = s, r = m.last_report, done = m.status === 'committed';
-  const [mine, events, src] = await Promise.all([done ? [] : accounts(c, 'and active'), eventsFor(c, [id]), done ? null : sourceOf(c, id)]), bad = checks.filter((k) => k.state === 'fail').length, homeless = s.accounts.filter((a) => a.balance && !a.to).length, ready = current && !!r?.passed && !s.taken, tb = !!s.files.trial_balance;
+  const [mine, events, src, why] = await Promise.all([done ? [] : accounts(c, 'and active'), eventsFor(c, [id]), done ? null : sourceOf(c, id), s.taken ? cantAdd(c.db, c.userId!) : null]), bad = checks.filter((k) => k.state === 'fail').length, homeless = s.accounts.filter((a) => a.balance && !a.to).length, ready = current && !!r?.passed && !s.taken, tb = !!s.files.trial_balance;
   const wrong = `${bad === 1 ? 'One thing needs' : `${bad} things need`} putting right before the balances can be loaded.`;
   const compared = r && r.compared.length > 0 && (current || done) ? r.compared : null, hidden = <input type="hidden" name="id" value={id} />;
   return <Page title={m.name} back={{ href: '/migration', label: 'Move records in' }} lead={<>{done ? `Loaded ${m.committed_at ? `on ${when(m.committed_at)}` : ''}. All ${r?.compared.length ?? 0} accounts matched ${m.source_system} to the penny. ` : !tb ? `Start with the closing trial balance at ${showDate(m.cutover)}. ` : bad ? `${wrong} ` : ready ? 'Every check passed, so the balances can be loaded. ' : 'The files agree with each other. Rehearse the move next. '}<Status of="migration" is={m.status} /></>} actions={r && (current || done) && <Get href={`/api/migration/${id}`}>{done ? 'Download the checks' : 'Download the rehearsal'}</Get>}>
-    {s.taken && <Note tone="hold"><p>{`${c.org.name} already has entries, so these balances can't be loaded here. `}<Link href="/signup">Set up a new organisation</Link> for the move.</p></Note>}
+    {s.taken && <Note tone="hold"><p>{`${c.org.name} already has entries, so these balances can't be loaded here. `}{why ?? <><Link href="/signup">Set up a new organisation</Link> for the move.</>}</p></Note>}
     <div className="main-side">
       <div>
         {done && r && <Sect title="What came across" aside={<Link href="/close">Go to month end</Link>}><Table caption="What came across" rows={r.loaded} href={(x) => TO[x.what] ?? null} keyOf={(x) => x.what} cols={[{ key: 'what', label: 'Records' }, { key: 'count', label: 'How many', kind: 'count' }, { key: 'value', label: 'Worth', kind: 'money', cell: (x) => (x.value === null ? '' : money(x.value, { symbol: false })) }]} /></Sect>}

@@ -3,6 +3,7 @@ import { Form, Send } from '@/components/form';
 import { Note } from '@/components/ui';
 import { allowed, type Ctx } from '@/server/context';
 import { unsent } from '@/server/domain/mail';
+import { refusal } from '@/lib/unsent';
 
 /** For anything written that hasn't gone: let it go now, or say it went another way. */
 export const Settle = ({ ids, send }: { ids: string[]; /** Whether it can go by email. */ send?: boolean }) => <Form act={papers} className="plain-form"><input type="hidden" name="ids" value={ids.join(',')} />
@@ -11,6 +12,6 @@ export const Settle = ({ ids, send }: { ids: string[]; /** Whether it can go by 
 export async function Unsent({ c, kind, about, what }: { c: Ctx; kind: string; about: string[]; /** For example "This invoice hasn't been sent to the customer". */ what: (n: number) => string }) {
   const u = await unsent(c, kind, about);
   if (!u) return null;
-  const next = u.why ? `${u.why}. Download it and send it yourself${u.why.endsWith('address') ? ', or add an address and send it from here' : ''}.` : u.error ? `The mail server said: ${u.error}` : 'It can go now.';
+  const next = u.why ? `${u.why}. Download it and send it yourself${u.why.endsWith('address') ? ', or add an address and send it from here' : ''}.` : refusal(u.error) ?? 'It can go now.';
   return <Note tone="hold"><p>{`${what(u.ids.length)}. ${next}`}</p>{allowed(c, 'messages.manage') && <Settle ids={u.ids} send={!u.why} />}</Note>;
 }

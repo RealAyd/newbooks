@@ -8,10 +8,11 @@ import { readReport } from '@/server/payroll/rti-read';
 import { screen } from '@/server/session';
 import { showDate } from '@/lib/dates';
 import { listed, upper } from '@/lib/words';
+import { decoded } from '@/lib/pick';
 
 /** A report that HMRC still needs, as it would go now. */
 export default async function NextReport({ params }: { params: Promise<{ key: string }> }) {
-  const c = await screen('payroll.view', 'payroll'), { key } = await params, t = await toTell(c), k = decodeURIComponent(key), r = t?.reports.find((x) => x.key === k), m = t?.months.find((x) => x.job.id === k);
+  const c = await screen('payroll.view', 'payroll'), { key } = await params, t = await toTell(c), k = decoded(key), r = t?.reports.find((x) => x.key === k), m = t?.months.find((x) => x.job.id === k);
   // Once it has gone there is nothing here, and the list says what became of it.
   if (!t || (!r && !m)) redirect('/payroll/hmrc');
   const body = r ? asSent(c, t.employer, r) : monthAsSent(c, t.employer, m!), told = body ? readReport(body) : null, lacks = (r ?? m!).lacks, cannot = (r ?? m!).cannot, runs = r ? [r.job.run, ...r.job.back] : [];

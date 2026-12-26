@@ -4,7 +4,7 @@ import { type Ctx } from '@/server/context';
 import { canEmail, dealtWith, discardDraft, reply, sendDraft, sendPapers, sentByHand } from '@/server/domain/mail';
 import { isId } from '@/server/session';
 
-const went = (c: Ctx, sent: boolean) => (sent ? 'Sent.' : canEmail(c.org) ? 'It hasn\'t gone yet. The mail server didn\'t take it.' : 'Saved, but not sent. Email isn\'t connected.');
+const went = (c: Ctx, sent: boolean) => (sent ? 'Sent.' : canEmail(c.org) ? 'It hasn\'t gone yet. The message says why.' : 'Saved, but not sent. Email isn\'t connected.');
 export async function send(f: FormData): Promise<Said> {
   return act(f, async (c, v) => { if (v.text('do') === 'discard') { await discardDraft(c, v.id()); return { go: '/messages', said: 'Discarded. Nothing was sent.' }; } return went(c, await sendDraft(c, v.id(), v.text('body'))); });
 }

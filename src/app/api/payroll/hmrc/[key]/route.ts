@@ -5,10 +5,11 @@ import { readReport, reportCsv } from '@/server/payroll/rti-read';
 import { file, forMe } from '@/server/serve';
 import { isId } from '@/server/session';
 import { upper } from '@/lib/words';
+import { decoded } from '@/lib/pick';
 
 /** What a report says, as a spreadsheet, whether it has gone or not. `?as=xml` gives the message itself, for one that has. */
 export async function GET(q: Request, { params }: { params: Promise<{ key: string }> }): Promise<Response> {
-  const key = decodeURIComponent((await params).key), xml = new URL(q.url).searchParams.get('as') === 'xml';
+  const key = decoded((await params).key), xml = new URL(q.url).searchParams.get('as') === 'xml';
   return forMe(async (c) => {
     need(c, 'payroll.view');
     const [sent] = isId(key) ? await c.db.q<{ id: string }>("select id from filings where org_id = $1 and id = $2 and kind in ('fps','eps')", [c.org.id, key]) : [];

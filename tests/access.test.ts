@@ -30,7 +30,7 @@ describe('signing in', () => {
     expect(await say('kim@one.example', 'correct horse battery')).toBe('in');
     for (let i = 0; i < 5; i++) await say('kim@one.example', 'wrong password');
     expect(await say('kim@one.example', 'correct horse battery')).toMatch(/don't match/);
-    await db.q("update users set locked_until = now() - interval '1 second'"); expect(await say('kim@one.example', 'correct horse battery')).toBe('in');
+    await db.q("update tries set ends = now() - interval '1 second'"); expect(await say('kim@one.example', 'correct horse battery')).toBe('in');
   });
   it('needs a membership, and ends when signed out', async () => {
     await expect(startSession(db, user)).rejects.toThrow(/access has been removed/);

@@ -61,6 +61,8 @@ export function quoting<T>(all: T[], number: (x: T) => string): (text: string) =
     return found.size ? all.filter((x) => found.has(number(x))) : [];
   };
 }
+/** What somebody hears when they send a form after their sign-in has ended. The form itself stays as it was. */
+export const SIGNED_OUT = 'You have been signed out, so nothing was saved. Sign in again in another tab, then send this again.';
 /** Whether a number settles the matter without other evidence. "104" could be part of an address. */
 export const distinctive = (number: string): boolean => { const b = bare(number); return /\d/.test(b) && b.length >= (/[A-Z]/.test(b) ? 4 : 5); };
 /**

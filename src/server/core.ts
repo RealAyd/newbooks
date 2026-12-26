@@ -159,6 +159,8 @@ export async function letGo(ctx: Ctx, entityId: string): Promise<void> {
 // Email. Something only counts as sent, chased or reminded when it had somewhere to go.
 
 export const mailReady = (): boolean => !!process.env.SMTP_URL && !!process.env.MAIL_FROM;
+/** The address that links in emails begin with, or null when NewBooks can't email one. That takes a mail server, and knowing its own address. */
+export const linksFrom = (): string | null => (mailReady() && process.env.NEWBOOKS_URL) || null;
 /** Organisations whose email never leaves NewBooks. What they send is only marked as sent. */
 export const keepsMail = (org: Pick<Org, 'settings'>): boolean => !!(org.settings?.demo || org.settings?.trial);
 export const canEmail = (org: Pick<Org, 'settings'>): boolean => keepsMail(org) || mailReady();

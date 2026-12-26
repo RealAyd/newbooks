@@ -5,6 +5,7 @@ import { type Online, chase, isLost, sayHad, wasRefused } from '@/server/domain/
 import { findOut, sendNotice, sendReports, toldElsewhere } from '@/server/domain/paye-filing';
 import { LATE, type Late } from '@/server/payroll/rti';
 import { upper } from '@/lib/words';
+import { oneOf } from '@/lib/pick';
 
 // A password is used exactly as it was typed.
 const signIn = (f: FormData) => ({ user: String(f.get('hmrc_user') ?? ''), password: String(f.get('hmrc_password') ?? '') });
@@ -18,7 +19,7 @@ function came(fs: Online[], stopped: string | null = null): string | { wrong: st
 }
 export async function sendDue(f: FormData): Promise<Said> {
   return act(f, async (c, v) => {
-    const late = Object.fromEntries([...f.keys()].filter((k) => k.startsWith('late_')).map((k): [string, Late | null] => { const x = v.text(k); return [k.slice(5), x in LATE && x !== 'H' ? (x as Late) : null]; }));
+    const late = Object.fromEntries([...f.keys()].filter((k) => k.startsWith('late_')).map((k): [string, Late | null] => { const x = oneOf(LATE, v.text(k)); return [k.slice(5), x && x !== 'H' ? x : null]; }));
     const r = await sendReports(c, { ...signIn(f), late });
     if (!r.filings.length && !r.stopped) throw new UserError('Nothing can go yet. Put right what is listed first.');
     return came(r.filings, r.stopped);

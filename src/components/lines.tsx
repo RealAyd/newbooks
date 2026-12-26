@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { NO_VAT, RATES, vatOn } from '@/server/domain/tax-codes';
 import { HOME, amountIn, cash, fromPounds, toPounds } from '@/lib/currency';
 import { lineTotal, money, parseMoney, sum } from '@/lib/money';
@@ -35,7 +35,9 @@ export function Lines({ accounts, funds, departments, start, suggest, supplierId
   const propose = async (l: Kept) => { if (!suggest || l.chosen || l.description.trim().length < 3) return; const s = await suggest(l.description, supplierId); if (s) set((all) => all.map((x) => (x.key === l.key && !x.chosen ? { ...x, accountId: s.accountId, why: s.why } : x))); };
   // Choosing an item says what the line is, what it costs and where it goes. Whatever the person had already typed for a price stays.
   const choose = (l: Kept, id: string) => { const it = items?.find((x) => x.id === id), was = items?.find((x) => x.id === l.itemId); put(l.key, it ? { itemId: id, description: !l.description.trim() || l.description === was?.description ? it.description : l.description, unitPrice: !l.unitPrice || (was && l.unitPrice === priced(was)) ? priced(it) : l.unitPrice, taxCode: !usual && rates.some(([k]) => k === it.taxCode) ? it.taxCode : l.taxCode, accountId: it.accountId || l.accountId, chosen: true, why: undefined } : { itemId: '', ...(intoStock ? { accountId: '', chosen: false } : {}) }); };
-  const add = () => { set((all) => [...all, blank({ taxCode: all.at(-1)?.taxCode ?? first })]); requestAnimationFrame(() => box.current?.querySelector<HTMLElement>('.line:last-of-type input')?.focus()); };
+  // The cursor goes to a new line as it appears. Any later, and it could be taken out of a box that somebody has already started to fill in.
+  const added = useRef(false), add = () => { added.current = true; set((all) => [...all, blank({ taxCode: all.at(-1)?.taxCode ?? first })]); };
+  useLayoutEffect(() => { if (added.current) { added.current = false; box.current?.querySelector<HTMLElement>('.line:last-of-type input')?.focus(); } }, [lines.length]);
   const say = (n: number) => cash(n, currency), nets = plain.map((l) => net(l, currency)), before = sum(nets, (n) => n), vat = sum(plain.map((l, i) => vatOn(nets[i], l.taxCode)), (n) => n);
   return <div className="lines" ref={box}>
     <input type="hidden" name="lines" value={text} />

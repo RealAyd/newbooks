@@ -1,7 +1,7 @@
 'use server';
 import { act, type Said } from '@/server/act';
 import { carryBankOn, connectBank, connectCards, fetchFeeds, lookAt, placeFeed, stopBank, stopCards, unplaceFeed } from '@/server/domain/feeds';
-import { whereFrom } from '@/server/visitor';
+import { whereFrom } from '@/server/session';
 import { showDate } from '@/lib/dates';
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;

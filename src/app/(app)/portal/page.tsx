@@ -1,7 +1,7 @@
 import { ask, give } from './do';
 import { Drop } from '@/components/drop';
 import { Field, Form, Send } from '@/components/form';
-import { More, STEP } from '@/components/list';
+import { More, STEP, limitOf } from '@/components/list';
 import { Table } from '@/components/table';
 import { Get, Page, Sect, Tell, type Tone } from '@/components/ui';
 import { portal, type Theirs } from '@/server/domain/portal';
@@ -12,7 +12,7 @@ import { showDate } from '@/lib/dates';
 const TONE: Record<string, Tone> = { 'On hold': 'hold', 'In dispute': 'hold', Rejected: 'bad', 'Waiting for approval': 'wait', Approved: 'hold' };
 const amount = (i: { gross: number; currency: string }): string => cash(i.gross, i.currency, { symbol: i.currency !== HOME });
 export default async function Portal({ searchParams }: { searchParams: Query }) {
-  const c = await screen('portal.view'), q = await query(searchParams), n = Math.min(300, Math.max(STEP, Number(q.n) || STEP)), p = await portal(c, n), late = p.open.filter((i) => i.due < c.today).length;
+  const c = await screen('portal.view'), q = await query(searchParams), n = limitOf(q, STEP, 300), p = await portal(c, n), late = p.open.filter((i) => i.due < c.today).length;
   const count = p.open.length + p.more;
   return <Page title={`Your invoices with ${c.org.name}`} lead={count ? `${count === 1 ? 'One is' : `${count} are`} waiting to be paid, ${p.due} in all.${late ? ` ${late === 1 ? 'One is' : `${late} are`} past the due date, and the reason is beside it.` : ''}` : 'Everything we have from you has been paid.'}>
     <Table caption="Invoices waiting to be paid" rows={p.open} cols={[{ key: 'ref', label: 'Invoice' }, { key: 'date', label: 'Dated', kind: 'date' }, { key: 'due', label: 'Due', kind: 'date' }, { key: 'gross', label: 'Amount', kind: 'money', cell: amount }, { key: 'stage', label: 'Where it is', cell: (i) => <Tell tone={TONE[i.stage] ?? 'good'}>{i.stage}</Tell> }, { key: 'words', label: 'What happens next', wide: true }]} empty="Nothing is waiting." />

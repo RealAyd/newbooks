@@ -6,7 +6,7 @@ export const TAX = {
   V: { label: 'Service from abroad (reverse charge)', rate: 0, inVat: true }, I: { label: 'Goods from abroad', rate: 0, inVat: true }, F: { label: 'Service to a business abroad', rate: 0, inVat: true },
 } as const;
 export type TaxCode = keyof typeof TAX;
-export const isTaxCode = (s: string): s is TaxCode => s in TAX;
+export const isTaxCode = (s: string): s is TaxCode => Object.hasOwn(TAX, s);
 export const vatOn = (net: number, code: string): number => bp(net, TAX[code as TaxCode]?.rate ?? 0);
 
 interface Trader { vat_number: string | null; sector: string; settings?: Record<string, any> }

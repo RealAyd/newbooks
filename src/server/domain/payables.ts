@@ -27,6 +27,7 @@ export interface InvoiceIn {
   kind?: 'invoice' | 'credit_note'; supplierId: string; supplierRef: string; invoiceDate: Day; dueDate?: Day | null;
   poNumber?: string | null; creditsRef?: string | null; departmentId?: string | null;
   lines: InvoiceLineIn[]; vat?: number | null; gross?: number | null; source?: 'manual' | 'upload' | 'email' | 'import'; extraction?: object; documentId?: string | null;
+  /** Nobody here has looked at it. A bill still has to be matched or approved, but a credit note takes money off what somebody is owed there and then. */ unseen?: boolean;
 }
 export interface ApInvoice {
   id: string; number: string; kind: 'invoice' | 'credit_note'; supplier_id: string; supplier_ref: string; invoice_date: Day; due_date: Day; received_date: Day;
@@ -101,7 +102,14 @@ export async function captureInvoice(ctx: Ctx, i: InvoiceIn): Promise<{ id: stri
     const waits = !!credits && !['posted', 'paid'].includes(credits.status);
     if (kind === 'credit_note') {
       const taken = waits ? await waitingBeside(c, credits.id, original) : null;
-      pairs = goodsFor(lines, originals).map((o, n) => { const x = o && position.find((y) => y.po_line_id === o.po_line_id); return x && lines[n].qty <= (taken ? o.qty - (taken.on.get(o.id)?.back ?? 0) : x.invoiced - x.received) + 1e-9 ? x : null; });
+      let missing = true;
+      pairs = goodsFor(lines, originals).map((o, n) => {
+        const x = o && position.find((y) => y.po_line_id === o.po_line_id), here = taken && o ? o.qty - (taken.on.get(o.id)?.back ?? 0) : 0;
+        if (!x || lines[n].qty > here + x.invoiced - x.received + 1e-9) missing = false;
+        return x && lines[n].qty <= (taken ? here : x.invoiced - x.received) + 1e-9 ? x : null;
+      });
+      // One that nobody has looked at has to be for goods that people have already said aren't here, so it can only take off what wasn't owed.
+      if (i.unseen && !(missing && (await maybe(c, 'select 1 from grns where org_id = $1 and po_id = $2 limit 1', [c.org.id, orderId])))) throw new UserError(`It takes ${say(gross)} off what you owe ${s.name}, and it isn't for goods that were billed and recorded as missing. Check that it is right before you enter it.`);
     }
 
     const number = await nextNumber(c, 'ap');

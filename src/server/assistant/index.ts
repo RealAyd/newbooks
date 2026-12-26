@@ -1,5 +1,6 @@
 import { Ctx, UserError, allowed, hasModule, need } from '../context';
 import { aiOn } from '../ai';
+import { mayUseClaude, within } from '../limits';
 import { askClaude } from './claude';
 import type { Answer, Engine, Turn } from './types';
 import { understand } from './understand';
@@ -29,8 +30,8 @@ export async function ask(ctx: Ctx, question: string, step: (what: string) => vo
   if (q.length > 1_000) throw new UserError('Keep the question under 1,000 characters.');
   let engine: Engine = 'rules', answer: Answer | null = null, note: string | undefined;
   if (aiOn(ctx.org)) {
-    const [{ n }] = await ctx.db.q<{ n: number }>("select count(*) as n from assistant_turns where org_id = $1 and engine = 'claude' and at > now() - interval '1 hour'", [ctx.org.id]);
-    if (n >= AN_HOUR) note = 'Your organisation has asked Claude a lot of questions in the last hour, so NewBooks answered this one with its own rules.';
+    if (!(await within(ctx.db, `org:${ctx.org.id}`, 'question', AN_HOUR, 60))) note = 'Your organisation has asked Claude a lot of questions in the last hour, so NewBooks answered this one with its own rules.';
+    else if (!(await mayUseClaude(ctx.db, ctx.org.id))) note = 'Claude has been used as much as it may be today, so NewBooks answered this one with its own rules.';
     else {
       const a = await askClaude(ctx, q, await recent(ctx), step);
       if ('failed' in a) note = `${a.failed}, so NewBooks answered with its own rules.`; else { answer = a; engine = 'claude'; }

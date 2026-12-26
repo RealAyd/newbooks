@@ -7,6 +7,7 @@ import { FILES, type FileKind, addFile, attachEvidence, createProject, recognise
 import { chooseSource, connectSource, endSource, finishMove, runFetch, startFetch } from '@/server/domain/sources';
 import { me, token } from '@/server/session';
 import { textOf } from '@/lib/csv';
+import { oneOf } from '@/lib/pick';
 
 export async function start(f: FormData): Promise<Said> {
   return act(f, async (c, v) => ({ go: `/migration/${await createProject(c, { name: v.text('name'), source: v.text('source'), cutover: v.day('cutover', 'The date of the closing balances') })}` }));
@@ -17,7 +18,7 @@ export async function add(f: FormData): Promise<{ error?: string; read?: Taken[]
     const id = v.id('id', 'a move'), said = v.text('kind');
     for (const file of await v.files()) {
       try {
-        const csv = textOf(file.bytes), kind = said in FILES ? (said as FileKind) : recognise(file.name, csv);
+        const csv = textOf(file.bytes), kind = oneOf(FILES, said) ?? recognise(file.name, csv);
         if (!kind) { read.push({ name: file.name, tone: 'hold', said: /\.(xlsx?|ods|pdf)$/i.test(file.name) ? 'this isn\'t a CSV file. Open it, save it as CSV, and add that.' : 'NewBooks couldn\'t tell what this holds. Choose it from the list above, then add it again.' }); continue; }
         const rows = await addFile(c, id, kind, file.name, csv);
         read.push({ name: file.name, tone: 'good', said: `${FILES[kind].name}, ${rows.toLocaleString('en-GB')} row${rows === 1 ? '' : 's'}.` });

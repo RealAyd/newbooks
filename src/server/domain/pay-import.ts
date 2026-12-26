@@ -11,6 +11,7 @@ import { Day, addDays, addMonths, parseDate, showDate } from '@/lib/dates';
 import { normaliseHeader, parseCsv } from '@/lib/csv';
 import { parseHours, parseMoney } from '@/lib/money';
 import { linesOf, listed } from '@/lib/words';
+import { oneOf } from '@/lib/pick';
 
 /** What a file of people can hold, with the headings other payroll systems use for the same thing. */
 interface Column { key: string; label: string; also?: string; what: string; need?: true; soFar?: true }
@@ -127,7 +128,7 @@ export async function importPeople(ctx: Ctx, csv: string, keep: boolean): Promis
         if (!salary === !rate) wrong(salary ? 'There is a salary and an hourly rate. Leave one of them empty.' : 'There is no salary or hourly rate.');
         const letter = (v.letter ?? '').trim().toUpperCase().slice(0, 1) as Letter, age = born ? letterFor(born, 'standard', null, c.today) : 'A';
         let basis: NiBasis = 'standard';
-        if (letter && !(letter in LETTERS)) wrong(`"${v.letter}" isn't a National Insurance letter.`);
+        if (letter && !oneOf(LETTERS, letter)) wrong(`"${v.letter}" isn't a National Insurance letter.`);
         else if (letter && born) { const b = basisFor(letter, born, c.today); if (b) basis = b; else row.notes.push(`The file says National Insurance letter ${letter} (${LETTERS[letter][0].toLowerCase()}${LETTERS[letter].slice(1)}), but at their age it is ${age}. NewBooks uses ${age}.`); }
         if (letter === 'H') row.notes.push('Check the day their apprenticeship began, on their page. NewBooks has used their start date.');
         // The postgraduate loan is called plan 3 in some systems.

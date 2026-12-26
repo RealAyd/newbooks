@@ -262,7 +262,7 @@ describe('passwords', () => {
     await expect(setPassword(w.as('accountant'), kim, 'a second first password')).rejects.toThrow(/role/); await expect(setPassword(w.as('manager'), w.as('manager').userId!, 'a second first password')).rejects.toThrow(/your account page/);
     await expect(setPassword(w.as('manager'), w.as('director').userId!, 'a second first password')).rejects.toThrow(/Only a finance director/);
     const c = w.as('manager'); await expect(setPassword({ ...c, org: { ...c.org, settings: { demo: true } } }, kim, 'a second first password')).rejects.toThrow(/one click/);
-    const other = await world({ db, name: 'Another Ltd' }); await addMember(other.as('manager'), { name: '', email: mail, role: 'practice_accountant' });
+    const other = await world({ db, name: 'Another Ltd' }); await addMember(other.as('director'), { name: '', email: mail, role: 'practice_accountant' });
     // Otherwise a manager at one organisation could sign in as them at the other.
     await expect(setPassword(w.as('manager'), kim, 'a second first password')).rejects.toThrow(/also uses NewBooks for another organisation/);
   });
@@ -350,8 +350,8 @@ describe('what a supplier sees', () => {
     expect(await invariants(w)).toEqual({ ok: true, why: [] });
   });
   it('can\'t send without end', async () => {
-    await w.db.q("insert into messages (org_id, direction, kind, from_addr, subject, body, status, supplier_id, prepared_by, on_date) select $1, 'in', 'other', 'x@y.example', 'x', 'x', 'received', $2, 'sender', $3 from generate_series(1, 40)", [w.org.id, w.supplier.screens, jo.today]);
-    await expect(askAbout(jo, null, 'One more question?')).rejects.toThrow(/a lot today/);
+    let sent = 0; const more = async (): Promise<void> => { while (sent < 60) { await askAbout(jo, null, `Question ${sent + 1}?`); sent++; } };
+    await expect(more()).rejects.toThrow(/a lot today/); expect(sent).toBeGreaterThan(25); expect(sent).toBeLessThan(40);
   });
 });
 

@@ -1,26 +1,38 @@
 import { Ctx, UserError, asSystem, inTx, need } from '../context';
+import { aiOn } from '../ai';
+import { mayEmail, notEmailed } from '../limits';
 import { audit, canEmail, finishTasks, keepsMail, mailReady, mayRead, maybe, noEmail, one, raiseTask, sendMessage } from '../core';
 import { InvoiceIn, answerEnquiry, captureInvoice, recorded } from './payables';
-import { Reading, Transcript, check, isBill, transcribe } from './extract';
+import { type Known, Reading, Transcript, check, isBill, transcribe } from './extract';
 import { Opened, openFile, remember, shaOf, store } from './documents';
 import { attachmentFor } from './papers';
 import { answering, fileAnswer } from './quotes';
 import { addDays, moment } from '@/lib/dates';
 import { money } from '@/lib/money';
+import { TOO_MANY } from '@/lib/unsent';
 import { ownWords, quoting } from '@/lib/words';
 import { HOME, cash, inOwn, own } from '@/lib/currency';
 
-const PUBLIC = new Set(['gmail.com', 'googlemail.com', 'outlook.com', 'hotmail.com', 'hotmail.co.uk', 'live.co.uk', 'live.com', 'yahoo.com', 'yahoo.co.uk', 'icloud.com', 'me.com', 'aol.com', 'btinternet.com', 'proton.me', 'protonmail.com']);
+/** Anybody can have an address at these, so what comes after the @ says nothing about who somebody is. */
+const PUBLIC = new Set(['gmail.com', 'googlemail.com', 'outlook.com', 'hotmail.com', 'hotmail.co.uk', 'live.co.uk', 'live.com', 'msn.com', 'yahoo.com', 'yahoo.co.uk', 'ymail.com', 'rocketmail.com', 'icloud.com', 'me.com', 'mac.com', 'aol.com', 'aol.co.uk',
+  'btinternet.com', 'btopenworld.com', 'btconnect.com', 'talk21.com', 'virginmedia.com', 'virgin.net', 'ntlworld.com', 'blueyonder.co.uk', 'sky.com', 'talktalk.net', 'tiscali.co.uk', 'lineone.net', 'plus.com', 'o2.co.uk', 'orange.net', 'wanadoo.co.uk', 'freeserve.co.uk', 'fsmail.net', 'tesco.net',
+  'proton.me', 'protonmail.com', 'pm.me', 'tutanota.com', 'tuta.com', 'fastmail.com', 'fastmail.fm', 'hey.com', 'zoho.com', 'zohomail.com', 'zohomail.eu', 'gmx.com', 'gmx.co.uk', 'gmx.net', 'mail.com', 'email.com']);
 export const addressOf = (s: string): string => (/<([^<>\s]+@[^<>\s]+)>/.exec(s)?.[1] ?? /[^\s<>"',;]+@[^\s<>"',;]+/.exec(s)?.[0] ?? '').toLowerCase();
 
-/** Known by exact address first, then by company domain. Free mailbox providers never identify anyone. */
-async function sender(ctx: Ctx, table: 'suppliers' | 'customers', address: string): Promise<{ id: string; name: string } | null> {
-  const exact = await maybe(ctx, `select id, name from ${table} where org_id = $1 and lower(email) = $2`, [ctx.org.id, address]);
-  if (exact) return exact;
-  const domain = address.split('@')[1];
-  if (!domain || PUBLIC.has(domain)) return null;
-  const by = await ctx.db.q(`select id, name from ${table} where org_id = $1 and lower(split_part(email,'@',2)) = $2`, [ctx.org.id, domain]);
-  return by.length === 1 ? by[0] : null;
+/** Known by exact address first, then by company domain. Free mailbox providers never identify anyone. "all" is everybody it could be, because companies in a group often share one address, and "one" is who to take it to be. */
+async function sender(ctx: Ctx, table: 'suppliers' | 'customers', address: string): Promise<{ all: Known[]; one: Known | null }> {
+  const by = (where: string, what: string) => ctx.db.q<Known>(`select id, name from ${table} where org_id = $1 and ${where} = $2 order by active desc, name, id`, [ctx.org.id, what]), exact = await by('lower(email)', address);
+  if (exact.length) return { all: exact, one: exact[0]! };
+  const domain = address.split('@')[1], all = !domain || PUBLIC.has(domain) ? [] : await by("lower(split_part(email,'@',2))", domain);
+  return { all, one: all.length === 1 ? all[0]! : null };
+}
+/** Where a paper came from, when nobody here added it: the address, and which suppliers that could be. */
+interface Sent { address: string; all: Known[] }
+async function sentBy(ctx: Ctx, documentId: string): Promise<Sent | null> {
+  const m = await maybe<{ address: string; id: string | null; name: string | null }>(ctx, "select m.from_addr as address, s.id, s.name from document_links l join messages m on m.org_id = l.org_id and m.id = l.entity_id left join suppliers s on s.org_id = m.org_id and s.id = m.supplier_id where l.org_id = $1 and l.document_id = $2 and l.entity_type = 'message' and m.direction = 'in' order by s.id is null, m.created_at desc, m.id limit 1", [ctx.org.id, documentId]);
+  if (!m) return null;
+  // Somebody who signed in to send it is known whatever their address is.
+  const { all } = await sender(ctx, 'suppliers', m.address); return { address: m.address, all: m.id && !all.some((x) => x.id === m.id) ? [...all, { id: m.id, name: m.name! }] : all };
 }
 
 export interface Incoming { from: string; to?: string; subject: string; body: string; attachments: { name: string; bytes: Uint8Array }[]; /** The mail service's own reference, so a message it delivers twice is only taken in once. */ ref?: string | null; /** Known because they signed in, so nothing has to be worked out from the address. */ supplierId?: string }
@@ -32,18 +44,18 @@ async function readAhead(ctx: Ctx, files: { name: string; bytes: Uint8Array }[])
   const out: Ready[] = [];
   for (let i = 0; i < files.length; i += 4) out.push(...(await Promise.all(files.slice(i, i + 4).map(async (f): Promise<Ready> => {
     try {
-      const file = await openFile(f), before = await maybe<{ reading: Transcript }>(ctx, 'select reading from documents where org_id = $1 and sha256 = $2 and reading is not null limit 1', [ctx.org.id, shaOf(file.bytes)]);
+      const file = await openFile(f), before = await maybe<{ reading: Transcript }>(ctx, "select reading from documents where org_id = $1 and sha256 = $2 and reading is not null and reading->'limited' is null limit 1", [ctx.org.id, shaOf(file.bytes)]);
       return { name: file.name, file, read: before?.reading ?? (await transcribe(ctx, file)) };
     } catch (e) { if (e instanceof UserError) return { name: f.name, problem: e.message }; throw e; }
   }))));
   return out;
 }
 /** Stores one file, checks what was read against the records, and enters it if everything agrees. */
-async function enterFile(ctx: Ctx, r: Ready, source: 'email' | 'upload', links: { type: string; id: string }[], supplierId: string | null): Promise<{ documentId: string } & Entered> {
+async function enterFile(ctx: Ctx, r: Ready, links: { type: string; id: string }[], sent: Sent | null): Promise<{ documentId: string } & Entered> {
   if ('problem' in r) throw new UserError(r.problem);
   const doc = await store(ctx, r.file, links);
   await remember(ctx, doc.id, r.read);
-  return { documentId: doc.id, ...(await enterReading(ctx, await check(ctx, r.read.raw, doc.text, r.read.readBy, supplierId), doc.id, source)) };
+  return { documentId: doc.id, ...(await enterReading(ctx, await check(ctx, r.read, doc.text, sent?.all), doc.id, sent)) };
 }
 
 /** Files that someone in finance adds by hand. Each one stands alone, so one that can't be read never loses the others. */
@@ -52,7 +64,7 @@ export async function upload(ctx: Ctx, files: { name: string; bytes: Uint8Array 
   if (!files.length) throw new UserError('Choose at least one file.');
   if (files.length > 20) throw new UserError('Add up to 20 files at a time.');
   const out: ({ name: string; documentId: string | null } & Entered)[] = [];
-  for (const r of await readAhead(ctx, files)) try { out.push({ name: r.name, ...(await inTx(ctx, (c) => enterFile(c, r, 'upload', [], null))) }); } catch (e) { if (!(e instanceof UserError)) throw e; out.push({ name: r.name, documentId: null, invoiceId: null, had: false, said: e.message }); }
+  for (const r of await readAhead(ctx, files)) try { out.push({ name: r.name, ...(await inTx(ctx, (c) => enterFile(c, r, [], null))) }); } catch (e) { if (!(e instanceof UserError)) throw e; out.push({ name: r.name, documentId: null, invoiceId: null, had: false, said: e.message }); }
   return out;
 }
 /** What was read from a stored document, checked again now. A supplier added since then will be recognised. */
@@ -60,17 +72,21 @@ export async function reading(ctx: Ctx, documentId: string): Promise<Reading> {
   need(ctx, 'ap.view');
   const d = await one<{ content: Buffer; mime: string; text: string; reading: Transcript | null }>(ctx, 'select content, mime, text_content as text, reading from documents where org_id = $1 and id = $2', [ctx.org.id, documentId], 'That document no longer exists.');
   let t = d.reading;
-  if (!t) { t = await transcribe(ctx, { bytes: d.content, mime: d.mime, text: d.text }); await ctx.db.q('update documents set reading = $2 where id = $1', [documentId, JSON.stringify(t)]); }
-  const r = await check(ctx, t.raw, d.text, t.readBy, null), had = r.supplierId && r.ref ? await recorded(ctx, r.supplierId, r.kind, r.ref) : null, why = had ? already(r, had) : r.problems.length ? null : await attempt(ctx, r, documentId);
-  return why ? { ...r, problems: [why, ...r.problems] } : r;
+  if (!t || t.limited) { t = await transcribe(ctx, { bytes: d.content, mime: d.mime, text: d.text }); await remember(ctx, documentId, t); }
+  const sent = await sentBy(ctx, documentId), r = await check(ctx, t, d.text, sent?.all), had = r.supplierId && r.ref ? await recorded(ctx, r.supplierId, r.kind, r.ref) : null, why = had ? already(r, had) : r.problems.length ? null : await attempt(ctx, r, documentId);
+  const problems = why ? [why, ...r.problems] : r.problems;
+  return { ...r, problems, caution: sent && r.kind === 'credit_note' ? stranger(r, sent) ?? (problems.length ? null : await attempt(ctx, r, documentId, true)) : null };
 }
+/** Anybody can send a paper with a supplier's name and VAT number on it, and a credit note takes money off what that supplier is owed. */
+const stranger = (r: Reading, sent: Sent): string | null => (r.kind !== 'credit_note' || !r.supplierId || sent.all.some((x) => x.id === r.supplierId) ? null
+  : `It takes ${r.gross === null ? 'money' : cash(r.gross, r.currency)} off what you owe ${r.supplierName}, and ${sent.address} isn't an address you have for them. Check it with them before you enter it.`);
 type Had = NonNullable<Awaited<ReturnType<typeof recorded>>>;
 const same = (r: Reading, had: Had): boolean => r.gross === null || (r.currency === had.currency && r.gross === inOwn(had, 'gross'));
 const already = (r: Reading, had: Had): string => `${r.ref} is already recorded as ${had.number} for ${own(had, 'gross')}${same(r, had) ? '' : `, and this copy says ${cash(r.gross!, r.currency)}`}.`;
 const UNDO = Symbol('undo');
 /** What would stop a clean reading from being entered, found by entering it and taking it straight back. */
-async function attempt(ctx: Ctx, r: Reading, documentId: string): Promise<string | null> {
-  try { await inTx(ctx, async (c) => { await captureInvoice(c, entry(r, 'upload', documentId)); throw UNDO; }); } catch (e) { if (e instanceof UserError) return e.message; if (e !== UNDO) throw e; }
+async function attempt(ctx: Ctx, r: Reading, documentId: string, unseen = false): Promise<string | null> {
+  try { await inTx(ctx, async (c) => { await captureInvoice(c, { ...entry(r, 'upload', documentId), unseen }); throw UNDO; }); } catch (e) { if (e instanceof UserError) return e.message; if (e !== UNDO) throw e; }
   return null;
 }
 const entry = (r: Reading, source: 'email' | 'upload', documentId: string): InvoiceIn => ({ kind: r.kind, supplierId: r.supplierId!, supplierRef: r.ref!, invoiceDate: r.date!, dueDate: r.due, poNumber: r.poNumber, creditsRef: r.creditsRef, lines: r.lines, currency: r.currency, vatInPounds: r.vatInPounds, vat: r.vat, gross: r.gross, source, documentId, extraction: { readBy: r.readBy } });
@@ -107,7 +123,8 @@ export async function receive(ctx: Ctx, given: Incoming): Promise<Outcome> {
   if (before) return { messageId: before.id, outcome: 'This message had already arrived.', invoices: [], replyId: null, files: [] };
   const files = await readAhead(sys, m.attachments);
   return inTx(sys, async (c) => {
-    const s = m.supplierId ? await one<{ id: string; name: string }>(c, 'select id, name from suppliers where org_id = $1 and id = $2', [c.org.id, m.supplierId]) : await sender(c, 'suppliers', from), k = s ? null : await sender(c, 'customers', from);
+    const signedIn = m.supplierId ? await one<Known>(c, 'select id, name from suppliers where org_id = $1 and id = $2', [c.org.id, m.supplierId]) : null, who = signedIn ? { all: [signedIn], one: signedIn } : await sender(c, 'suppliers', from);
+    const s = who.one, k = s ? null : (await sender(c, 'customers', from)).one;
     const [row] = await c.db.q("insert into messages (org_id, direction, kind, from_addr, to_addr, subject, body, status, supplier_id, customer_id, prepared_by, on_date, external_id) values ($1,'in',$2,$3,$4,$5,$6,'received',$7,$8,'sender',$9,$10) returning id",
       [c.org.id, m.attachments.length ? 'documents' : s ? 'enquiry' : k ? 'customer' : 'other', from, m.to ? addressOf(m.to) : null, m.subject.slice(0, 300) || 'No subject', m.body.slice(0, 50_000), s?.id ?? null, k?.id ?? null, c.today, m.ref ?? null]);
     await audit(c, 'message', row.id, 'received', `Message from ${s?.name ?? k?.name ?? from}: ${m.subject}`);
@@ -119,7 +136,7 @@ export async function receive(ctx: Ctx, given: Incoming): Promise<Outcome> {
       try {
         // Each attachment stands alone, so one that can't be read never loses the others.
         await c.db.tx(async (d) => {
-          const res = await enterFile({ ...c, db: d }, a, 'email', [{ type: 'message', id: row.id }], s?.id ?? null);
+          const res = await enterFile({ ...c, db: d }, a, [{ type: 'message', id: row.id }], { address: from, all: who.all });
           if (res.invoiceId && !res.had) invoices.push(res.invoiceId);
           said.push(`${a.name}: ${res.said}`); done.push({ name: a.name, invoiceId: res.invoiceId, had: res.had, problem: null });
         });
@@ -145,8 +162,9 @@ export async function receive(ctx: Ctx, given: Incoming): Promise<Outcome> {
 
 interface Entered { invoiceId: string | null; had: boolean; said: string }
 /** Enters a reading that passed every check. Anything doubtful goes to a person with the reasons, and the file is always kept. */
-export async function enterReading(ctx: Ctx, r: Reading, documentId: string, source: 'email' | 'upload'): Promise<Entered> {
-  const problems = [...r.problems], had = r.supplierId && r.ref ? await recorded(ctx, r.supplierId, r.kind, r.ref) : null;
+async function enterReading(ctx: Ctx, r: Reading, documentId: string, sent: Sent | null): Promise<Entered> {
+  // A supplier isn't told what another one has sent, so a paper that names somebody else is never called a copy.
+  const theirs = !sent?.all.length || sent.all.some((x) => x.id === r.supplierId), doubt = sent && stranger(r, sent), problems = doubt ? [...r.problems, doubt] : [...r.problems], had = theirs && r.supplierId && r.ref ? await recorded(ctx, r.supplierId, r.kind, r.ref) : null;
   if (had && same(r, had)) {
     await audit(ctx, 'ap_invoice', had.id, 'copy received', `Another copy of ${r.ref} arrived, and was not entered again`, { documentId });
     await finishTasks(ctx, 'review_document', documentId);
@@ -155,7 +173,7 @@ export async function enterReading(ctx: Ctx, r: Reading, documentId: string, sou
   if (had) problems.unshift(already(r, had));
   if (!problems.length && r.supplierId && r.ref && r.date && r.lines.length) {
     try {
-      const res = await ctx.db.tx((d) => captureInvoice({ ...ctx, db: d }, entry(r, source, documentId)));
+      const res = await ctx.db.tx((d) => captureInvoice({ ...ctx, db: d }, { ...entry(r, sent ? 'email' : 'upload', documentId), unseen: !!sent }));
       await finishTasks(ctx, 'review_document', documentId);
       return { invoiceId: res.id, had: false, said: `read and entered as ${res.number}, ${res.status === 'posted' ? 'matched and posted' : res.status === 'on_hold' ? 'on hold' : 'waiting for approval'}.` };
     } catch (e) { if (!(e instanceof UserError)) throw e; problems.push(e.message); }
@@ -166,10 +184,26 @@ export async function enterReading(ctx: Ctx, r: Reading, documentId: string, sou
 
 /** Papers in another currency that are waiting to be checked, entered now if the only thing missing was a rate or the currency itself. */
 export async function tryAgain(ctx: Ctx): Promise<number> {
-  const waiting = await ctx.db.q<{ id: string; text: string; reading: Transcript; mailed: boolean }>(`select d.id, d.text_content as text, d.reading, exists (select 1 from document_links l where l.org_id = d.org_id and l.document_id = d.id and l.entity_type = 'message') as mailed
-    from documents d join tasks t on t.org_id = d.org_id and t.kind = 'review_document' and t.entity_id = d.id and t.status = 'open' where d.org_id = $1 and d.reading->'raw'->>'currency' <> $2 order by d.on_date, d.id`, [ctx.org.id, HOME]), sys = asSystem(ctx);
+  const waiting = await ctx.db.q<{ id: string; text: string; reading: Transcript }>(`select d.id, d.text_content as text, d.reading from documents d join tasks t on t.org_id = d.org_id and t.kind = 'review_document' and t.entity_id = d.id and t.status = 'open' where d.org_id = $1 and d.reading->'raw'->>'currency' <> $2 order by d.on_date, d.id`, [ctx.org.id, HOME]), sys = asSystem(ctx);
   let n = 0;
-  for (const d of waiting) if ((await enterReading(sys, await check(sys, d.reading.raw, d.text, d.reading.readBy, null), d.id, d.mailed ? 'email' : 'upload')).invoiceId) n++;
+  for (const d of waiting) { const sent = await sentBy(sys, d.id); if ((await enterReading(sys, await check(sys, d.reading, d.text, sent?.all), d.id, sent)).invoiceId) n++; }
+  return n;
+}
+/** Papers waiting to be checked that came after Claude had read as many as it may in a day. It reads them now, and they go in if everything agrees. */
+export async function readAgain(ctx: Ctx): Promise<number> {
+  if (!aiOn(ctx.org)) return 0;
+  const sys = asSystem(ctx), ids = await ctx.db.q<{ id: string }>("select d.id from documents d join tasks t on t.org_id = d.org_id and t.kind = 'review_document' and t.entity_id = d.id and t.status = 'open' where d.org_id = $1 and d.reading->'limited' is not null order by d.on_date, d.id", [ctx.org.id]);
+  let n = 0;
+  for (const { id } of ids) {
+    const d = await one<{ content: Buffer; mime: string; text: string }>(ctx, 'select content, mime, text_content as text from documents where org_id = $1 and id = $2', [ctx.org.id, id]), t = await transcribe(ctx, { bytes: d.content, mime: d.mime, text: d.text });
+    if (t.limited) break;
+    await inTx(sys, async (c) => {
+      await remember(c, id, t);
+      // Somebody may have entered it, or set it aside, while it was being read.
+      if (!(await maybe(c, "select 1 from tasks where org_id = $1 and kind = 'review_document' and entity_id = $2 and status = 'open'", [c.org.id, id]))) return;
+      const sent = await sentBy(c, id); if ((await enterReading(c, await check(c, t, d.text, sent?.all), id, sent)).invoiceId) n++;
+    });
+  }
   return n;
 }
 
@@ -280,6 +314,10 @@ export async function deliver(ctx: Ctx, only?: string[], transport?: Transport):
     // Claimed first and sent afterwards, so a slow mail server never holds up anyone else, and two runs at once can't send the same message twice.
     const [m] = await ctx.db.q("update messages set claimed_at = now() where id = (select id from messages where org_id = $1 and direction = 'out' and status = 'queued' and to_addr is not null and (claimed_at is null or claimed_at < now() - interval '10 minutes') and ($2::uuid[] is null or id = any($2::uuid[])) order by created_at, subject, id limit 1 for update skip locked) returning *", [ctx.org.id, only ?? null]);
     if (!m) return sent;
+    if (!pretend && !(await mayEmail(ctx.db, ctx.org.id))) {
+      await ctx.db.q("update messages set claimed_at = case when id = $2 then null else claimed_at end, error = $3 where org_id = $1 and direction = 'out' and status = 'queued' and to_addr is not null and (id = $2 or claimed_at is null)", [ctx.org.id, m.id, TOO_MANY]);
+      return sent;
+    }
     let error: string | null = null;
     try {
       const f = await attachmentFor(ctx, m);
@@ -289,7 +327,7 @@ export async function deliver(ctx: Ctx, only?: string[], transport?: Transport):
       const x = e as { code?: string; responseCode?: number; message?: string };
       error = String(x.message ?? '').slice(0, 500) || 'The mail server refused it.';
       // The mail server is at fault, not the message, and nothing else would get through either. Everything waits for the next try.
-      if (AWAY.has(x.code ?? '') || x.responseCode === 421) { console.error('The mail server could not be used', x.code, error); await ctx.db.q('update messages set claimed_at = null, error = $2 where id = $1', [m.id, error]); return sent; }
+      if (AWAY.has(x.code ?? '') || x.responseCode === 421) { console.error('The mail server could not be used', x.code, error); await notEmailed(ctx.db, ctx.org.id); await ctx.db.q('update messages set claimed_at = null, error = $2 where id = $1', [m.id, error]); return sent; }
       // "Try again later" is how many servers answer a sender they don't know yet. The claim holds this one back for ten minutes.
       if (x.responseCode && x.responseCode >= 400 && x.responseCode < 500 && moment().getTime() - new Date(m.queued_at ?? m.created_at).getTime() < 3 * 86_400_000) { await ctx.db.q('update messages set error = $2 where id = $1', [m.id, error]); continue; }
     }

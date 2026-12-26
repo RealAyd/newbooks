@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { linkTo } from '@/components/list';
+import { STEP, limitOf, linkTo } from '@/components/list';
 import { Table } from '@/components/table';
 import { Empty, Go, Page, Sect } from '@/components/ui';
 import { allowed, hasModule } from '@/server/context';
@@ -9,9 +9,9 @@ import { searchArchive } from '@/server/domain/migration';
 import { Query, query, screen } from '@/server/session';
 import { isDay } from '@/lib/dates';
 
-const PATH = '/documents', MOST = 60;
+const PATH = '/documents';
 export default async function Search({ searchParams }: { searchParams: Query }) {
-  const c = await screen('documents.view'), q = await query(searchParams), text = (q.q ?? '').trim().slice(0, 200), from = isDay(q.from ?? '') ? q.from! : undefined, to = isDay(q.to ?? '') ? q.to! : undefined, kind = RECORDS.find((k) => k === q.kind), archive = q.kind === 'archive', n = Math.min(200, Number(q.n) || MOST);
+  const c = await screen('documents.view'), q = await query(searchParams), text = (q.q ?? '').trim().slice(0, 200), from = isDay(q.from ?? '') ? q.from! : undefined, to = isDay(q.to ?? '') ? q.to! : undefined, kind = RECORDS.find((k) => k === q.kind), archive = q.kind === 'archive', n = limitOf(q, STEP, 200);
   const [hits, exact, old, latest, [moved]] = await Promise.all([
     text && !archive ? search(c, text, n, { from, to, kind, pay: true }) : [], text && !archive ? findRecords(c, text, true) : [],
     archive || (text && !kind) ? searchArchive(c, text, n + 1, { from, to }) : [],

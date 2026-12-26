@@ -2,12 +2,12 @@ import Link from 'next/link';
 import { choosePassword, forgotten } from '../do';
 import { Field, Form, Secret, Send } from '@/components/form';
 import { linkWorks } from '@/server/auth';
+import { linksFrom } from '@/server/core';
 import { db } from '@/server/db/client';
-import { mailReady } from '@/server/domain/mail';
 import { Query, query } from '@/server/session';
 
 export default async function Forgotten({ searchParams }: { searchParams: Query }) {
-  const q = await query(searchParams), good = q.key ? await linkWorks(await db(), q.key) : false, can = mailReady() && !!process.env.NEWBOOKS_URL;
+  const q = await query(searchParams), good = q.key ? await linkWorks(await db(), q.key) : false, can = !!linksFrom();
   const [title, lead] = good ? ['Choose a new password', 'You will be signed in here, and signed out everywhere else.']
     : q.key ? ['That link has run out', 'Each link works once, for an hour. Ask for another and use the newest one.']
     : q.sent ? ['Check your email', 'If that address has an account here, a link is on its way. It works once, for an hour.']

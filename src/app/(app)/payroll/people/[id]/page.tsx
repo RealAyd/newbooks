@@ -19,6 +19,7 @@ import { type Query, found, idOf, query, screen } from '@/server/session';
 import { showDate } from '@/lib/dates';
 import { money, sum } from '@/lib/money';
 import { listed } from '@/lib/words';
+import { oneOf } from '@/lib/pick';
 
 const VIEWS = { pay: 'Pay', away: 'Time away', details: 'Details', forms: 'Forms and letters' } as const;
 type View = keyof typeof VIEWS;
@@ -33,7 +34,7 @@ export default async function OnPayroll({ params, searchParams }: { params: Prom
     eventsFor(c, [id]), payYears(c, year, [id]),
   ]);
   const unpaid = p.row.once && !p.past.length, [open] = unpaid ? await c.db.q<{ id: string; number: string }>("select r.id, r.number from payslips s join pay_runs r on r.id = s.run_id where s.org_id = $1 and s.employee_id = $2 and r.status in ('draft','submitted') order by r.pay_day limit 1", [c.org.id, id]) : [];
-  const view = (q.view && q.view in VIEWS ? q.view : 'pay') as View, path = `/payroll/people/${id}`, line = [...here, ...gone].find((x) => x.id === id), now = [...p.pay].sort((a, b) => (a.from < b.from ? 1 : -1)).find((r) => r.from <= c.today) ?? p.pay[0], y = years.get(id) ?? noPay(), missing = p.left && p.left < c.today && !unpaid ? [] : line?.missing ?? [], last = lastWord(p.row, c.today);
+  const view = oneOf(VIEWS, q.view) ?? 'pay', path = `/payroll/people/${id}`, line = [...here, ...gone].find((x) => x.id === id), now = [...p.pay].sort((a, b) => (a.from < b.from ? 1 : -1)).find((r) => r.from <= c.today) ?? p.pay[0], y = years.get(id) ?? noPay(), missing = p.left && p.left < c.today && !unpaid ? [] : line?.missing ?? [], last = lastWord(p.row, c.today);
   const href = (v: View) => linkTo(path, { view: v === 'pay' ? null : v });
   return <Page title={p.name} back={{ href: '/payroll/people', label: 'People on the payroll' }} lead={[[p.row.job, now && payText(now)].filter(Boolean).join(', '), last].filter(Boolean).map((x) => `${x}.`).join(' ')}>
     {missing.length > 0 && <Note tone="hold"><p>{`They have no ${listed(missing, 'or')} yet.`}</p>{run && view !== (ENTER[missing[0]] ?? 'details') && <Go plain href={href(ENTER[missing[0]] ?? 'details')}>Enter it</Go>}</Note>}

@@ -18,7 +18,10 @@ const config: NextConfig = {
     ];
     return [
       { source: '/:path*', headers: common },
-      { source: '/((?!api/documents/).*)', headers: [{ key: 'X-Frame-Options', value: 'DENY' }, { key: 'Content-Security-Policy', value: "frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'" }] },
+      // For a year, a browser that has been here over HTTPS won't go back to plain HTTP. It takes no notice of this over plain HTTP.
+      { source: '/:path*', has: [{ type: 'header', key: 'x-forwarded-proto', value: 'https.*' }], headers: [{ key: 'Strict-Transport-Security', value: 'max-age=31536000' }] },
+      // Pages get their own policy in src/proxy.ts. What is left here are downloads and answers, which never need to load anything.
+      { source: '/((?!api/documents/).*)', headers: [{ key: 'X-Frame-Options', value: 'DENY' }, { key: 'Content-Security-Policy', value: "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'" }] },
       // An invoice is shown beside the form it is checked against, so NewBooks itself may frame a stored file. Nothing else may.
       { source: '/api/documents/:id', headers: [{ key: 'X-Frame-Options', value: 'SAMEORIGIN' }, { key: 'Content-Security-Policy', value: "frame-ancestors 'self'" }] },
       // Accounts and computations are whole pages of their own. They are shown as they are, and can't run or load anything.

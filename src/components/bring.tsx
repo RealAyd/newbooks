@@ -1,10 +1,11 @@
 'use client';
 import { useRouter } from 'next/navigation';
 import { useRef, useState, useTransition } from 'react';
-import { tell } from './form';
+import { signedOut, tell } from './form';
 import { Mark } from './ui';
 import type { Imported } from '@/server/domain/pay-import';
 import { money } from '@/lib/money';
+import { SIGNED_OUT } from '@/lib/words';
 
 type Send = (f: FormData) => Promise<{ error?: string; read?: Imported }>;
 const people = (n: number): string => (n === 1 ? 'one person' : `${n} people`);
@@ -18,7 +19,7 @@ export function Bring({ send }: { send: Send }) {
       const data = new FormData();
       data.set('file', f); if (keep) data.set('keep', 'yes');
       let r: Awaited<ReturnType<Send>>;
-      try { r = await send(data); } catch { r = { error: 'NewBooks couldn\'t be reached, so nothing was brought in. Check your connection and try again.' }; }
+      try { r = await send(data); } catch (x) { r = { error: signedOut(x) ? SIGNED_OUT : 'NewBooks couldn\'t be reached, so nothing was brought in. Check your connection and try again.' }; }
       if (box.current) box.current.value = '';
       if (r.error) { setError(r.error); setRead(undefined); return; }
       if (r.read!.kept) { tell(`${people(r.read!.people).replace(/^o/, 'O')} brought in.`); router.push('/payroll/people'); router.refresh(); return; }

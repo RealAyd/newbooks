@@ -1,22 +1,25 @@
 import { z } from 'zod';
 import { Ctx } from '../context';
 import { FALLBACK, MODEL, aiOn } from '../ai';
+import { mayUseClaude } from '../limits';
 import { codeAbroad, vatOn } from './tax-codes';
 import { Day, parseDate } from '@/lib/dates';
 import { lineTotal, parseMoney, sum } from '@/lib/money';
-import { bare, distinctive, quoting } from '@/lib/words';
+import { bare, distinctive, listed, quoting } from '@/lib/words';
 import { HOME, SIGNS, amountIn, cash, inDollars, isCurrency, nameOf, signIs } from '@/lib/currency';
 import { currenciesOf } from '../context';
 
 export interface ReadLine { description: string; qty: number; unitPrice: number; net: number; vat: number; taxCode: string }
-export interface Reading { kind: 'invoice' | 'credit_note'; supplierId: string | null; supplierName: string | null; ref: string | null; date: Day | null; due: Day | null; poNumber: string | null; creditsRef: string | null; lines: ReadLine[]; /** What every amount here is in. */ currency: string; /** VAT in pounds, when a paper in another currency gives it. */ vatInPounds: number | null; net: number | null; vat: number | null; gross: number | null; problems: string[]; readBy: 'rules' | 'claude'; /** When it isn't a bill at all, what to call it. */ called?: string }
+export interface Reading { kind: 'invoice' | 'credit_note'; supplierId: string | null; supplierName: string | null; ref: string | null; date: Day | null; due: Day | null; poNumber: string | null; creditsRef: string | null; lines: ReadLine[]; /** What every amount here is in. */ currency: string; /** VAT in pounds, when a paper in another currency gives it. */ vatInPounds: number | null; net: number | null; vat: number | null; gross: number | null; problems: string[]; readBy: 'rules' | 'claude'; /** When it isn't a bill at all, what to call it. */ called?: string; /** Nothing is wrong with it, but somebody should know this before they enter it. */ caution?: string | null }
+/** A supplier or customer, as far as recognising one goes. */
+export interface Known { id: string; name: string }
 
 /** What the paper calls itself. Only the first two are ever entered. */
 export type Kind = 'invoice' | 'credit_note' | 'quote' | 'pro_forma';
 /** What a reader reports, before anything is trusted. Amounts stay as text until parseMoney has read them exactly. */
 export interface Raw { kind: Kind; supplierName: string | null; vatNumber: string | null; ref: string | null; date: string | null; due: string | null; poNumber: string | null; creditsRef: string | null; lines: { description: string; quantity: string; unitPrice: string; net: string; vatPercent: string | null }[]; net: string | null; vat: string | null; gross: string | null; /** Its three letters, "$" when only that is printed, "?" when the paper has several, or null when it says nothing. Readings kept from before other currencies were known have none. */ currency?: string | null; vatInPounds?: string | null }
 
-export interface Transcript { raw: Raw; readBy: Reading['readBy'] }
+export interface Transcript { raw: Raw; readBy: Reading['readBy']; /** Claude would have read it, but had been sent as much as it may be in a day. It is read again as soon as it can be. */ limited?: boolean }
 
 const DATE = String.raw`(\d{1,2}[/.\-]\d{1,2}[/.\-]\d{2,4}|\d{4}-\d{2}-\d{2}|\d{1,2}(?:st|nd|rd|th)?\s+[A-Za-z]{3,9}\.?,?\s+\d{4})`;
 const AMT = String.raw`(?:(?:${SIGNS})\s?)?(-?\(?[\d,]+\.\d{2}\)?)(?:\s?[A-Z]{3}\b)?`;
@@ -86,15 +89,17 @@ async function readByClaude(bytes: Uint8Array, mime: string, text: string): Prom
 }
 
 /** Reads a document, then checks everything it says against the records and its own arithmetic. */
-export async function readInvoice(ctx: Ctx, d: { bytes: Uint8Array; mime: string; text: string }, from?: { supplierId?: string | null }): Promise<Reading> {
+export async function readInvoice(ctx: Ctx, d: { bytes: Uint8Array; mime: string; text: string }): Promise<Reading> {
   const t = await transcribe(ctx, d);
-  return check(ctx, t.raw, d.text, t.readBy, from?.supplierId ?? null);
+  return check(ctx, t, d.text);
 }
 /** Only the copying out, with nothing checked. It can take several seconds, so it must never run inside a transaction. */
 export async function transcribe(ctx: Ctx, d: { bytes: Uint8Array; mime: string; text: string }): Promise<Transcript> {
-  if (aiOn(ctx.org)) try { const raw = await readByClaude(d.bytes, d.mime, d.text); if (raw) return { raw, readBy: 'claude' }; } catch (e) { console.error('Reading by Claude failed, so layout rules were used', (e as Error).name); }
-  return { raw: readByRules(d.text), readBy: 'rules' };
+  const limited = aiOn(ctx.org) && !(await mayUseClaude(ctx.db, ctx.org.id));
+  if (aiOn(ctx.org) && !limited) try { const raw = await readByClaude(d.bytes, d.mime, d.text); if (raw) return { raw, readBy: 'claude' }; } catch (e) { console.error('Reading by Claude failed, so layout rules were used', (e as Error).name); }
+  return { raw: readByRules(d.text), readBy: 'rules', ...(limited ? { limited } : {}) };
 }
+const LIMITED = 'Claude has read as many papers as it may today, so NewBooks read this one with its own rules.';
 
 /** These look like invoices, and entering one means paying twice when the real invoice comes. */
 const NOT_A_BILL: Partial<Record<Kind, { called: string; why: string }>> = { quote: { called: 'a quote', why: 'This is a quote, not an invoice. Add it to the request it is for, or set it aside.' }, pro_forma: { called: 'a pro forma', why: 'This is a pro forma. The VAT invoice that follows it is the one to enter.' } };
@@ -121,14 +126,17 @@ export function priceOf(raw: Raw, text: string, keepsVat: boolean): Price | null
   return { net, vat };
 }
 
-export async function check(ctx: Ctx, raw: Raw, text: string, readBy: Reading['readBy'], hint: string | null): Promise<Reading> {
+/** "from" is every supplier that whoever sent it could be. What the paper says comes first, and a paper that names somebody else is for a person to look at. */
+export async function check(ctx: Ctx, { raw, readBy, limited }: Transcript, text: string, from: Known[] = []): Promise<Reading> {
   const problems: string[] = [], not = NOT_A_BILL[raw.kind];
   const body = bare(text), mine = await ctx.db.q<{ id: string; name: string; vat_number: string | null; currency: string; abroad: string | null }>('select id, name, vat_number, currency, abroad from suppliers where org_id = $1 and active order by length(name) desc, name, id', [ctx.org.id]);
   const vatNo = raw.vatNumber ? bare(raw.vatNumber).replace(/^GB/, '') : null;
   const core = (n: string) => bare(n.replace(/\b(ltd|limited|plc|llp)\b/gi, ''));
-  const s = (vatNo && mine.find((x) => x.vat_number && bare(x.vat_number).replace(/^GB/, '') === vatNo)) || mine.find((x) => x.id === hint)
-    || (raw.supplierName && mine.find((x) => core(x.name) === core(raw.supplierName!))) || mine.find((x) => core(x.name).length > 4 && body.includes(core(x.name))) || null;
+  const sent = mine.filter((x) => from.some((f) => f.id === x.id)), mentioned = (all: typeof mine) => all.find((x) => core(x.name).length > 4 && body.includes(core(x.name)));
+  const s = (vatNo && mine.find((x) => x.vat_number && bare(x.vat_number).replace(/^GB/, '') === vatNo)) || (raw.supplierName && mine.find((x) => core(x.name) === core(raw.supplierName!)))
+    || (sent.length === 1 ? sent[0] : mentioned(sent)) || mentioned(mine) || null;
   if (!s) problems.push(raw.supplierName ? `${raw.supplierName} is not one of your suppliers yet.` : 'The supplier could not be identified.');
+  else if (from.length && !from.some((f) => f.id === s.id)) problems.push(`It came from ${listed(from.map((f) => f.name), 'or')}, but it says it is from ${s.name}. Check whose it is.`);
   const date = raw.date ? parseDate(raw.date) : null, due = raw.due ? parseDate(raw.due) : null;
   // Dollars are whichever the supplier is known to bill in. Nothing printed at all means what they usually bill in.
   const cur = raw.currency === '$' ? (inDollars(s?.currency) ? s!.currency : 'USD') : raw.currency && raw.currency !== '?' ? raw.currency.trim().toUpperCase() : s?.currency ?? HOME;
@@ -168,5 +176,5 @@ export async function check(ctx: Ctx, raw: Raw, text: string, readBy: Reading['r
   else if (!lines.length) { const taxCode = code(null); lines = [{ description: raw.ref ? `As invoice ${raw.ref}` : 'As invoice', qty: 1, unitPrice: net, net, taxCode: taxCode === '?' ? 'S' : taxCode, vat: vat ?? 0 }]; problems.push('The individual lines could not be read, so the total is on one line.'); }
   else if (total !== net) problems.push(`The lines add up to ${say(total)} and the net total says ${say(net)}.`);
   if (net !== null && vat !== null && gross !== null && net + vat !== gross) problems.push(`Net ${say(net)} and VAT ${say(vat)} do not add up to ${say(gross)}.`);
-  return { kind: raw.kind === 'credit_note' ? 'credit_note' : 'invoice', supplierId: s?.id ?? null, supplierName: s?.name ?? raw.supplierName, ref: raw.ref, date, due, poNumber: po, creditsRef: raw.creditsRef, lines, currency: isCurrency(cur) ? cur : HOME, vatInPounds: cur !== HOME && raw.vatInPounds ? plain(raw.vatInPounds) : null, net, vat, gross, problems: not ? [not.why] : problems, readBy, called: not?.called };
+  return { kind: raw.kind === 'credit_note' ? 'credit_note' : 'invoice', supplierId: s?.id ?? null, supplierName: s?.name ?? raw.supplierName, ref: raw.ref, date, due, poNumber: po, creditsRef: raw.creditsRef, lines, currency: isCurrency(cur) ? cur : HOME, vatInPounds: cur !== HOME && raw.vatInPounds ? plain(raw.vatInPounds) : null, net, vat, gross, problems: not ? [not.why] : limited && problems.length ? [...problems, LIMITED] : problems, readBy, called: not?.called };
 }

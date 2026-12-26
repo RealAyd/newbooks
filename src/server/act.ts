@@ -4,22 +4,25 @@ import { redirect } from 'next/navigation';
 import { after } from 'next/server';
 import { Ctx, LookAgain, UserError } from './context';
 import { deliver, keepsMail, mailReady } from './domain/mail';
-import { SAID, isId, me } from './session';
+import { SAID, isId, me, signedIn } from './session';
 import { Day, isDay, parseDate } from '@/lib/dates';
 import { Pence, parseMoney } from '@/lib/money';
 import { HOME, amountIn } from '@/lib/currency';
+import { SIGNED_OUT } from '@/lib/words';
 
 /** What a form hears back. An error keeps the person's typing in place. */
-export interface Said { error?: string; done?: string; /** Loads this address afresh. Used when the person or organisation changes, so nothing kept from before is shown. */ leave?: string; /** A file to keep, which the browser saves. */ save?: Kept }
+export interface Said { error?: string; done?: string; /** Loads this address afresh. Used when the person or organisation changes, so nothing kept from before is shown. */ leave?: string; /** A file to keep, which the browser saves. */ save?: Kept; show?: Shown }
+/** A link for the person to pass on to somebody. It can't be shown again, so it stays on the page until they have finished with it. */
+export interface Shown { text: string; link: string }
 /** A file that a form makes. Making it is kept on record, so it comes from a button and never from a link that another site could open. */
 export interface Kept { name: string; type: string; text: string }
 /** A sentence to confirm with, or somewhere to go next. */
-type Outcome = string | void | { go: string; said?: string } | /** Another service's own page. */ { leave: string } | /** Something was done, but not all that was asked for, so the page is shown afresh with what went wrong. */ { wrong: string } | { save: Kept; said: string };
+type Outcome = string | void | { go: string; said?: string } | /** Another service's own page. */ { leave: string } | /** Something was done, but not all that was asked for, so the page is shown afresh with what went wrong. */ { wrong: string } | { save: Kept; said: string } | { show: Shown };
 
 /** Reads a form. Anything the person could correct is reported in terms of the field they see. */
 export class Fields {
   constructor(private f: FormData) {}
-  text(k: string): string { const v = this.f.get(k); return typeof v === 'string' ? v.trim() : ''; }
+  text(k: string): string { const v = this.f.get(k); return typeof v === 'string' ? v.replaceAll('\0', '').trim() : ''; }
   maybe(k: string): string | null { return this.text(k) || null; }
   need(k: string, label: string): string { const v = this.text(k); if (!v) throw new UserError(`${label} is missing.`); return v; }
   id(k = 'id', label = 'That record'): string { const v = this.text(k); if (!isId(v)) throw new UserError(k === 'id' ? 'That record was not found.' : `Choose ${label}.`); return v; }
@@ -42,6 +45,7 @@ export class Fields {
 
 /** Runs a change for the signed-in person. Domain functions check permission, so this only turns the result into words. */
 export async function act(f: FormData, fn: (ctx: Ctx, v: Fields) => Promise<Outcome>): Promise<Said> {
+  if (!(await signedIn())) return { error: SIGNED_OUT };
   const ctx = await me();
   let out: Outcome;
   try { out = await fn(ctx, new Fields(f)); } catch (e) { if (e instanceof LookAgain) refresh(); return { error: inWords(e) }; }
@@ -49,6 +53,7 @@ export async function act(f: FormData, fn: (ctx: Ctx, v: Fields) => Promise<Outc
   if (out && typeof out === 'object' && 'leave' in out) return { leave: out.leave };
   if (out && typeof out === 'object' && 'wrong' in out) { refresh(); return { error: out.wrong }; }
   if (out && typeof out === 'object' && 'save' in out) { refresh(); return { done: out.said, save: out.save }; }
+  if (out && typeof out === 'object' && 'show' in out) { refresh(); return { show: out.show }; }
   if (out && typeof out === 'object') {
     if (out.said) (await cookies()).set(SAID, encodeURIComponent(out.said), { path: '/', maxAge: 30, sameSite: 'lax' });
     redirect(out.go);

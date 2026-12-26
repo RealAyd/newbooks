@@ -6,11 +6,12 @@ import { allowed } from '@/server/context';
 import { Query, query, screen } from '@/server/session';
 import { addDays, showDate } from '@/lib/dates';
 import { acc, money } from '@/lib/money';
+import { oneOf } from '@/lib/pick';
 
 const PATH = '/assets';
 const VIEWS: Record<string, [string, string]> = { use: ['In use', 'a.disposed_on is null'], unseen: ['Not seen for a year', 'a.disposed_on is null and (a.last_verified is null or a.last_verified < $3)'], gone: ['Disposed of', 'a.disposed_on is not null'] };
 export default async function Assets({ searchParams }: { searchParams: Query }) {
-  const c = await screen('assets.view', 'assets'), q = await query(searchParams), n = limitOf(q), find = q.q ? `%${q.q.replace(/[%_\\]/g, '\\$&')}%` : '%', year = addDays(c.today, -365), view = VIEWS[q.view] ? q.view : 'use';
+  const c = await screen('assets.view', 'assets'), q = await query(searchParams), n = limitOf(q), find = q.q ? `%${q.q.replace(/[%_\\]/g, '\\$&')}%` : '%', year = addDays(c.today, -365), view = oneOf(VIEWS, q.view) ?? 'use';
   const from = "from assets a left join departments d on d.id = a.department_id join accounts x on x.id = a.cost_account_id where a.org_id = $1 and (a.name ilike $2 or a.number ilike $2 or coalesce(a.serial, '') ilike $2 or coalesce(a.location, '') ilike $2)";
   const [[t], [m], rows, waiting] = await Promise.all([
     c.db.q(`select ${Object.entries(VIEWS).map(([k, [, w]]) => `count(*) filter (where ${w}) as ${k}`).join(', ')} ${from}`, [c.org.id, find, year]),
