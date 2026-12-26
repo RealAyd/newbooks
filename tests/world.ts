@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { afterAll } from 'vitest';
+import { afterAll, onTestFinished } from 'vitest';
 import { Db, migrate, openPglite, openPostgres } from '@/server/db/client';
 import { Ctx, Org, Role } from '@/server/context';
 import { addMember, createOrganisation, ctxFor, departments, saveDepartment, systemCtx } from '@/server/org';
@@ -20,11 +20,18 @@ process.env.SMTP_URL = 'smtp://localhost?jsonTransport=true'; process.env.MAIL_F
 // Whatever a test leaves open is closed when its file ends, so nothing is left behind on a real server.
 const open = new Set<Db>();
 afterAll(async () => { for (const d of open) await d.close(); });
-/** Every suite gets its own empty database: in memory by default, or on a real server when TEST_POSTGRES is set. */
-export async function freshDb(): Promise<Db> {
+/**
+ * Every suite gets its own empty database: in memory by default, or on a real server when TEST_POSTGRES is set.
+ * One made inside a test is closed when that test ends, because an in-memory one holds a couple of hundred megabytes and a file can
+ * make dozens. One made before the tests begin is shared by them, and stays until the file ends. So does one that a test says it keeps
+ * for the tests after it.
+ */
+export async function freshDb(keep = false): Promise<Db> {
   const d = await make(), close = d.close;
   const own: Db = { ...d, close: async () => { if (open.delete(own)) await close(); } };
-  open.add(own); return own;
+  open.add(own);
+  if (!keep) try { onTestFinished(() => own.close()); } catch { /* not inside a test */ }
+  return own;
 }
 async function make(): Promise<Db> {
   const server = process.env.TEST_POSTGRES;
@@ -50,8 +57,8 @@ const PEOPLE: [string, Role, string | null, number][] = [
   ['assistant', 'finance_assistant', null, 0], ['accountant', 'management_accountant', null, 0], ['manager', 'finance_manager', null, 5_000_000], ['director', 'finance_director', null, 50_000_000],
   ['ceo', 'ceo', null, 100_000_000], ['holder', 'budget_holder', 'IT', 500_000], ['staff', 'staff', 'IT', 0], ['auditor', 'auditor', null, 0], ['practice', 'practice_accountant', null, 0],
 ];
-export async function world(o: { sector?: Org['sector']; today?: Day; yearStart?: number; db?: Db; name?: string; vat?: string | null } = {}): Promise<World> {
-  const db = o.db ?? (await freshDb());
+export async function world(o: { sector?: Org['sector']; today?: Day; yearStart?: number; db?: Db; name?: string; vat?: string | null; /** The tests after this one carry on in it. */ keep?: boolean } = {}): Promise<World> {
+  const db = o.db ?? (await freshDb(o.keep));
   let today = o.today ?? T;
   const org = await createOrganisation(db, { name: o.name ?? 'Test Ltd', sector: o.sector ?? 'business', yearStartMonth: o.yearStart ?? 4, vatNumber: o.vat === undefined ? 'GB123456789' : o.vat }, today);
   const sys = systemCtx(db, org, today);

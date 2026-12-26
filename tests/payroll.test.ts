@@ -363,7 +363,7 @@ describe('moving payroll here part way through a year', () => {
     await expect(saveBefore(w.as('accountant'), anna, { year: 2027, taxable: 1, tax: 0, student: 0, postgrad: 0, pensionNet: 0, pensionOther: 0, ni: [] })).rejects.toThrow('was worked out from these figures');
   });
   it('asks for them, because tax without them would be wrong', async () => {
-    w = await world({ today: '2026-10-14' }); await setUp('2026-10-28');
+    w = await world({ today: '2026-10-14', keep: true }); await setUp('2026-10-28');
     const late = await add('Lara', { unknown: true }), fresh = await add('Nell', { details: { startedOn: '2026-10-01' } });
     const missing = async () => (await people(w.as('accountant'))).map((p) => [p.name, p.missing.includes('pay so far this year')]);
     expect(await missing()).toEqual([['Lara Tester', true], ['Nell Tester', false]]);
@@ -437,7 +437,7 @@ describe('records', () => {
     expect((await wageList(w.as('accountant'), r)).lines.find((l) => l.employeeId === id)).toMatchObject({ sortCode: '200000', moved: true });
   });
   it('take what a court says, and stop when it is paid', async () => {
-    w = await world({ today: '2026-04-20' }); await setUp('2026-04-28', { allowance: false });
+    w = await world({ today: '2026-04-20', keep: true }); await setUp('2026-04-28', { allowance: false });
     const id = await add('Omar');
     await addOrder(w.as('accountant'), id, { kind: 'court', payee: 'Leeds Magistrates\' Court', reference: 'L1', received: '2026-04-10', amount: 40_000, protect: 100_000, owed: 70_000, fee: true });
     const april = await month('2026-04-20'); await pass(april);
@@ -519,7 +519,7 @@ describe('leaving', () => {
     expect(await why()).toEqual([null]);
   });
   it('gives adoption pay up for sick pay, and never the other way round', async () => {
-    w = await world({ today: '2026-06-18' }); await setUp('2026-06-28', { allowance: false });
+    w = await world({ today: '2026-06-18', keep: true }); await setUp('2026-06-28', { allowance: false });
     const ida = await add('Ida'), rows = async () => (await person(w.as('accountant'), ida)).absenceRows, leave = { kind: 'adoption', about: '2026-06-10', average: 60_000 } as const;
     const first = await recordAbsence(w.as('accountant'), ida, { ...leave, from: '2026-07-06', to: null }), ill = { kind: 'sick', from: '2026-08-05', to: '2026-08-11', average: 60_000 } as const;
     await expect(recordAbsence(w.as('accountant'), ida, ill)).rejects.toThrow('Sick pay takes the place of adoption pay in any week they are sick.');
@@ -546,7 +546,7 @@ describe('leaving', () => {
 
 describe('what is different from last time', () => {
   it('is said once for each person, in words, and only when something changed', async () => {
-    w = await world({ today: '2026-04-20' });
+    w = await world({ today: '2026-04-20', keep: true });
     await setUp('2026-04-28', { allowance: false });
     const anna = await add('Anna'), ben = await add('Ben', { pay: { basis: 'hourly', amount: 1_350, hours: null } }), cara = await add('Cara'), dev = await add('Dev'), finn = await add('Finn'), gina = await add('Gina'), hugo = await add('Hugo'); await add('Idris');
     const april = await month('2026-04-20'), why = async (id: string) => Object.fromEntries((await compared(w.as('accountant'), id)).map((x) => [x.name.split(' ')[0], x.why]));

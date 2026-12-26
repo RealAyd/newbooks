@@ -1,13 +1,16 @@
-import { afterAll, beforeEach, describe, expect, it } from 'vitest';
-import { World, invariants, world } from './world';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { World, freshDb, invariants, world } from './world';
+import type { Db } from '@/server/db/client';
 import { cashForecast } from '@/server/domain/banking';
 import { chargeOf, contractFor, contracts, decideContract, regular, saveContract, worthReviewing, ContractIn } from '@/server/domain/contracts';
 import { captureInvoice } from '@/server/domain/payables';
 
 describe('a supplier with more than one contract', () => {
-  let w: World, n = 0;
-  beforeEach(async () => { w = await world(w ? { db: w.db } : {}); });
-  afterAll(() => w.db.close());
+  let w: World, db: Db, n = 0;
+  // One database for the file, and a new organisation in it for each test.
+  beforeAll(async () => { db = await freshDb(); });
+  beforeEach(async () => { w = await world({ db }); });
+  afterAll(() => db.close());
   const contract = (title: string, supplier: string, annualValue: number, o: Partial<ContractIn> = {}) =>
     saveContract(w.as('accountant'), { title, supplierId: w.supplier[supplier], departmentId: w.dept('OPS'), start: '2026-04-01', end: '2027-03-31', noticeDays: 30, autoRenews: false, annualValue, ...o });
   /** What became of a bill with no order: its state, what it was matched to, and whose budget it went to. */
