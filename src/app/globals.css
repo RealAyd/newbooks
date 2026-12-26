@@ -112,7 +112,7 @@ input, select, textarea, button { font: inherit; color: inherit; }
 .good { color: var(--tick); } .hold { color: var(--amber); } .bad { color: var(--red); } .wait, .quiet { color: var(--ink-2); }
 .note { border-left: 4px solid var(--line-2); background: #F5F7F9; padding: 11px 15px; max-width: 80ch; color: var(--ink); }
 .note.hold { border-color: #C98A00; background: #FFF9DD; color: var(--ink); } .note.bad { border-color: var(--red); background: #FDF1F2; color: var(--ink); } .note.good { border-color: var(--tick); background: #F0F8F1; color: var(--ink); }
-.note + .note { margin-top: 8px; } .note + .tabs, .note + form { margin-top: 20px; }
+.note + .note { margin-top: 8px; } .note + .tabs, .note + form { margin-top: 20px; } .note + .plain-form > .buttons { margin-top: 14px; }
 /* Reading a move's figures from the system that is being left, above the place where files are dropped. */
 .source { display: grid; gap: 10px; max-width: 80ch; padding: 14px 18px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); margin-bottom: 18px; }
 .source .reading { color: var(--ink-2); } .source .notes { font-size: 14.5px; color: var(--ink-2); } .source .notes li + li { margin-top: 4px; } .source .field { max-width: 44ch; }

@@ -5,7 +5,7 @@ import type { StandIn } from './index';
 /** A payment as the practice bank remembers it. */
 export interface PracticePayment { id: string; key: string; body: string; status: 'authorization_required' | 'authorizing' | 'authorized' | 'executed' | 'failed'; reason?: string; amount: number; name: string; sort: string; account: string; reference: string; back: string; made: string; done?: string; from?: { sort: string; account: string } }
 /** `next` is set by a test: what the next request is answered with instead. "lost" takes the payment and loses the answer. */
-export interface PracticePay extends State { payments: PracticePayment[]; next?: 'busy' | 'lost' | 'refused'; /** Set by a test: a payment that is agreed waits before the bank makes it. */ slow?: boolean; /** Set by a test: the bank doesn't say which account it was paid from. */ quiet?: boolean }
+export interface PracticePay extends State { payments: PracticePayment[]; next?: 'busy' | 'lost' | 'refused'; /** Set by a test: a payment that is agreed waits before the bank makes it. */ slow?: boolean; /** Set by a test: the bank doesn't say which account it was paid from. */ quiet?: boolean; /** Set by a test: what happens elsewhere while the next payment is being set up. */ during?: () => Promise<unknown> }
 
 const no = (status: number, title: string, detail: string, errors?: Record<string, string[]>): Response => new Response(JSON.stringify({ type: `https://docs.truelayer.com/docs/error-types#${title.toLowerCase().replace(/ /g, '-')}`, title, status, trace_id: randomUUID().replace(/-/g, ''), detail, ...(errors ? { errors } : {}) }), { status, headers: { 'content-type': 'application/problem+json' } });
 const LASTS = 15 * 60_000;
@@ -69,6 +69,7 @@ export const bankPay: StandIn = {
         s.payments.push(p);
       }
       if (next === 'lost') { delete s.next; throw new Error('lost'); }
+      const { during } = s; if (during) { delete s.during; await during(); }
       const page = u.host === 'practice.invalid' ? `/connect/practice/pay?payment=${p.id}` : `${u.origin}/bank_pay/page?payment=${p.id}`;
       return json(201, { id: p.id, user: { id: randomUUID() }, resource_token: randomUUID(), status: 'authorization_required', hosted_page: { uri: page } });
     }

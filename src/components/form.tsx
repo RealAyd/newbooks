@@ -6,6 +6,13 @@ const Busy = createContext(false);
 /** Confirms something in the corner of the screen, even when the form that did it has gone. */
 export const tell = (text: string): void => { window.dispatchEvent(new CustomEvent('newbooks', { detail: text })); };
 
+/** Gives the person a file that the server has just made, under its own name. */
+function keepFile(f: NonNullable<Said['save']>): void {
+  const at = URL.createObjectURL(new Blob([f.text], { type: `${f.type};charset=utf-8` })), a = document.createElement('a');
+  a.href = at; a.download = f.name; document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(at), 60_000);
+}
+
 type Action = (f: FormData) => Promise<Said>;
 export function Form({ act, children, className, keep, sure, label }: { act: Action; children: ReactNode; className?: string; /** Leaves the values in place afterwards, for settings. */ keep?: boolean; /** Asked before anything that can't be undone. */ sure?: string; label?: string }) {
   const [busy, start] = useTransition(), [error, setError] = useState<string>(), note = useRef<HTMLParagraphElement>(null), late = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -25,7 +32,7 @@ export function Form({ act, children, className, keep, sure, label }: { act: Act
         // What went wrong can change the page so that this form is no longer on it.
         late.current = setTimeout(() => { if (!form.isConnected) tell(why); }, 400);
       }
-      else if (r) { if (r.done) tell(r.done); if (!keep) form.reset(); form.dispatchEvent(new Event('sent', { bubbles: true })); }
+      else if (r) { if (r.save) keepFile(r.save); if (r.done) tell(r.done); if (!keep) form.reset(); form.dispatchEvent(new Event('sent', { bubbles: true })); }
     });
   };
   return <form action={act as unknown as (f: FormData) => void} onSubmit={submit} className={className ?? 'form'} aria-label={label} aria-busy={busy}>

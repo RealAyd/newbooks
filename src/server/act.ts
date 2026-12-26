@@ -2,7 +2,7 @@ import { refresh } from 'next/cache';
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { after } from 'next/server';
-import { Ctx, UserError } from './context';
+import { Ctx, LookAgain, UserError } from './context';
 import { deliver, keepsMail, mailReady } from './domain/mail';
 import { SAID, isId, me } from './session';
 import { Day, isDay, parseDate } from '@/lib/dates';
@@ -10,9 +10,11 @@ import { Pence, parseMoney } from '@/lib/money';
 import { HOME, amountIn } from '@/lib/currency';
 
 /** What a form hears back. An error keeps the person's typing in place. */
-export interface Said { error?: string; done?: string; /** Loads this address afresh. Used when the person or organisation changes, so nothing kept from before is shown. */ leave?: string }
+export interface Said { error?: string; done?: string; /** Loads this address afresh. Used when the person or organisation changes, so nothing kept from before is shown. */ leave?: string; /** A file to keep, which the browser saves. */ save?: Kept }
+/** A file that a form makes. Making it is kept on record, so it comes from a button and never from a link that another site could open. */
+export interface Kept { name: string; type: string; text: string }
 /** A sentence to confirm with, or somewhere to go next. */
-type Outcome = string | void | { go: string; said?: string } | /** Another service's own page. */ { leave: string } | /** Something was done, but not all that was asked for, so the page is shown afresh with what went wrong. */ { wrong: string };
+type Outcome = string | void | { go: string; said?: string } | /** Another service's own page. */ { leave: string } | /** Something was done, but not all that was asked for, so the page is shown afresh with what went wrong. */ { wrong: string } | { save: Kept; said: string };
 
 /** Reads a form. Anything the person could correct is reported in terms of the field they see. */
 export class Fields {
@@ -29,6 +31,8 @@ export class Fields {
   dayOr(k: string): Day | null { const v = this.text(k); return isDay(v) ? v : parseDate(v); }
   number(k: string, label: string): number { const v = Number(this.text(k).replace(/,/g, '')); if (!this.text(k) || !Number.isFinite(v)) throw new UserError(`${label} needs a number.`); return v; }
   numberOr(k: string, label: string): number | null { return this.text(k) ? this.number(k, label) : null; }
+  /** A whole number that the page itself put there, such as how many of something it showed. */
+  count(k: string): number { const n = Number(this.text(k)); return Number.isInteger(n) && n > 0 ? n : 0; }
   yes(k: string): boolean { return ['on', 'yes', 'true', '1'].includes(this.text(k)); }
   all(k: string): string[] { return this.f.getAll(k).filter((v): v is string => typeof v === 'string'); }
   /** Rows kept by a line editor. Their shape is checked again by whatever uses them. */
@@ -40,10 +44,11 @@ export class Fields {
 export async function act(f: FormData, fn: (ctx: Ctx, v: Fields) => Promise<Outcome>): Promise<Said> {
   const ctx = await me();
   let out: Outcome;
-  try { out = await fn(ctx, new Fields(f)); } catch (e) { return { error: inWords(e) }; }
+  try { out = await fn(ctx, new Fields(f)); } catch (e) { if (e instanceof LookAgain) refresh(); return { error: inWords(e) }; }
   await send(ctx);
   if (out && typeof out === 'object' && 'leave' in out) return { leave: out.leave };
   if (out && typeof out === 'object' && 'wrong' in out) { refresh(); return { error: out.wrong }; }
+  if (out && typeof out === 'object' && 'save' in out) { refresh(); return { done: out.said, save: out.save }; }
   if (out && typeof out === 'object') {
     if (out.said) (await cookies()).set(SAID, encodeURIComponent(out.said), { path: '/', maxAge: 30, sameSite: 'lax' });
     redirect(out.go);

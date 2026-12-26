@@ -45,6 +45,8 @@ export const byOnePerson = (o: Pick<Org, 'settings'>): boolean => o.settings?.al
 /** A problem the user can understand and fix. Anything else is a bug and is not shown to them. */
 export class UserError extends Error { override name = 'UserError'; }
 export class Forbidden extends UserError { override name = 'Forbidden'; }
+/** Something has happened since the page was shown that changes what the person is deciding, so they are shown it again. */
+export class LookAgain extends UserError { override name = 'LookAgain'; }
 
 export function need(ctx: Ctx, p: Permission): void {
   if (!can(ctx.role, p)) throw new Forbidden(`Your role (${ROLES[ctx.role]}) doesn't allow this.`);

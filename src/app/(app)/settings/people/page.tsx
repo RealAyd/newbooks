@@ -18,7 +18,7 @@ export default async function People() {
     <Table caption="People" rows={[...on, ...all.filter((m) => !m.active)]} keyOf={(m) => m.user_id} href={(m) => `/settings/people/${m.user_id}`} cols={[
       { key: 'name', label: 'Name' }, { key: 'email', label: 'Email' }, { key: 'role', label: 'Role', cell: (m) => (m.active ? ROLES[m.role] : <Tell tone="quiet">No longer has access</Tell>) },
       { key: 'department', label: 'Department or supplier', cell: (m) => m.department ?? suppliers.find((s) => s.id === m.supplier_id)?.label ?? '' },
-      { key: 'approval_limit', label: 'Approves up to', kind: 'money', cell: (m) => (m.active && m.approval_limit && roles.some((r) => r.id === m.role && r.limit) ? acc(m.approval_limit) : null) }]} />
+      { key: 'approval_limit', label: 'Approves up to', kind: 'money', cell: (m) => (m.active && roles.some((r) => r.id === m.role && r.limit) ? (m.approval_limit ? acc(m.approval_limit) : 'Nothing') : null) }]} />
     <Sect title="Add someone"><Open label="Add a person"><PersonForm roles={roles.filter((r) => c.role === 'finance_director' || !['finance_director', 'ceo'].includes(r.id))} departments={departments} suppliers={suppliers} /></Open>{c.role !== 'finance_director' && <p className="more">Only a finance director can add another finance director or a chief executive.</p>}</Sect>
     <Sect title="What each role can do"><dl className="roles">{roles.map((r) => <div key={r.id}><dt>{ROLES[r.id as Role]}</dt><dd>{r.what}</dd></div>)}</dl><p className="more">For a list to keep or give to an auditor, open <Link href="/reports/access">Who can do what</Link>.</p></Sect>
   </Page>;

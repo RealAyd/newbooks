@@ -53,7 +53,7 @@ test('one person checks it, another sends it back with a reason, and then approv
 });
 
 test('the list for the bank has everybody on it, and a payment recorded by mistake is taken back by somebody who can approve pay', async () => {
-  await tom.goto(run); const [got] = await Promise.all([tom.waitForEvent('download'), tom.getByRole('link', { name: 'Download the file for the bank' }).click()]); const rows = (await (await got.createReadStream()).toArray()).join('').trim().split(/\r?\n/);
+  await tom.goto(run); const [got] = await Promise.all([tom.waitForEvent('download'), tom.getByRole('button', { name: 'Download the file for the bank' }).click()]); const rows = (await (await got.createReadStream()).toArray()).join('').trim().split(/\r?\n/);
   // The bank's own layout: a line for the whole of it, then one for each person, that together come to what was approved.
   expect(rows).toHaveLength(23); expect(rows.join('\n')).toContain('Maya Fenwick'); expect(rows.reduce((n, r) => n + Math.round(Number(r.split(',')[16] || 0) * 100), 0)).toBe(4_433_774);
   await tom.getByRole('button', { name: 'Record as paid' }).click(); await expect(tom.locator('.doc-head')).toContainText('paid on 25 Dec 2026'); await expect(tom.getByRole('button', { name: 'It was never paid' })).toHaveCount(0);

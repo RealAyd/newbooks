@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Ctx, UserError, asSystem, inTx, need } from '../context';
-import { audit, automated, finishTasks, insertAll, maybe, nextNumber, one, raiseTask, signOff, turnedDown, unsend } from '../core';
+import { audit, automated, finishTasks, insertAll, knowsFiles, maybe, nextNumber, one, raiseTask, signOff, turnedDown, unsend } from '../core';
 import { NewJournal, post, postingDate, reverse } from './ledger';
 import { onPaper, paperwork, sendSlips, takeBack } from './pay-papers';
 import { remindHmrc } from './paye-filing';
@@ -19,7 +19,7 @@ import { parseCsv } from '@/lib/csv';
 import { bp, lineTotal, money, parseHours, sum } from '@/lib/money';
 import { few, linesOf, listed, plain, upper } from '@/lib/words';
 
-export interface Run { /** Whether it leaves the bank as one amount, once a file has been made for it. */ as_one: boolean | null;
+export interface Run { /** Whether it leaves the bank as one amount, once a file has been made for it. */ as_one: boolean | null; files: number; filed_at: string | null; filed_by: string | null;
   id: string; number: string; schedule_id: string; kind: 'regular' | 'extra'; starts_on: Day; ends_on: Day; pay_day: Day; bank_day: Day; tax_year: number; tax_month: number;
   status: 'draft' | 'submitted' | 'approved' | 'paid' | 'cancelled'; submitted_by: string | null; approved_by: string | null; one_person: boolean; sent_back_by: string | null; sent_back_why: string | null; cancelled_why: string | null;
   allowance: number; recovered: number; compensation: number; levy: number; flags: RunFlag[]; bank_account_id: string | null; journal_id: string | null; paid_on: Day | null;
@@ -445,8 +445,8 @@ async function enrolments(c: Ctx, r: Run, w: Worked): Promise<void> {
     await raiseTask(sys, { kind: 'pension_duty', title: 'Tell The Pensions Regulator that you have re-enrolled your staff', detail: `Re-enrolment was on ${showDate(e.reenrol_on)}. You have to complete the re-declaration by ${showDate(addDays(addMonths(e.reenrol_on, 5), -1))}, even if nobody was put back. The next one is on ${showDate(addMonths(e.reenrol_on, 36))}.`, entity: 'pay_run', entityId: r.id, role: 'management_accountant', due: addDays(addMonths(e.reenrol_on, 5), -1) });
   }
 }
-/** Stops a run that nobody has been paid from yet. One that was approved comes out of the ledger, so it can be worked out again. */
-export async function cancelPay(ctx: Ctx, runId: string, why = ''): Promise<void> {
+/** Stops a run that nobody has been paid from yet. One that was approved comes out of the ledger, so it can be worked out again. `files` is how many files for the bank whoever asks has been told about. */
+export async function cancelPay(ctx: Ctx, runId: string, why = '', files = 0): Promise<void> {
   await inTx(ctx, async (c) => {
     const r = await getRun(c, runId), was = r.status;
     need(c, was === 'approved' ? 'payroll.approve' : 'payroll.run');
@@ -454,6 +454,9 @@ export async function cancelPay(ctx: Ctx, runId: string, why = ''): Promise<void
     if (was === 'cancelled') throw new UserError(`${r.number} is already cancelled.`);
     if (was === 'approved') {
       if (!why.trim()) throw new UserError('Say why it is being cancelled.');
+      // Working it out again would pay these people a second time.
+      if (await maybe(c, 'select 1 from pay_payments where org_id = $1 and run_id = $2 and cancelled_on is null group by employee_id having sum(amount) > 0 limit 1', [c.org.id, r.id])) throw new UserError(`Some of ${r.number} has been paid, so it can't be cancelled. If that money came back, or never went, record that first. Otherwise pay the rest, and put anything wrong right in the next pay run.`);
+      await knowsFiles(c, r, files, 'everybody in it will still be paid.');
       const next = await maybe<{ number: string }>(c, `select x.number from pay_runs x where x.org_id = $1 and x.status in ${STANDS} and x.id <> $2 and (x.pay_day, x.number) > ($3, $4) and exists (select 1 from payslips a join payslips b on b.employee_id = a.employee_id where a.run_id = $2 and b.run_id = x.id) order by x.pay_day limit 1`, [c.org.id, r.id, r.pay_day, r.number]);
       if (next) throw new UserError(`${next.number} has been approved since, and carries on from this one. Put anything wrong right in the next pay run.`);
       const j = await one<{ date: Day }>(c, 'select date from journals where org_id = $1 and id = $2', [c.org.id, r.journal_id]);

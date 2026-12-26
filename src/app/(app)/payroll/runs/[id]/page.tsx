@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { cameBack, cancelRun, decide, hoursFile, hoursForm, notPaid, paid, submit } from '../../do';
+import { bankFile, cameBack, cancelRun, decide, hoursFile, hoursForm, notPaid, paid, submit } from '../../do';
 import { Choose, When } from '@/components/choose';
 import { Declined } from '@/components/declined';
 import { Field, Form, Open, Send } from '@/components/form';
@@ -60,7 +60,7 @@ async function PayThem({ c, r, lines, home }: { c: Ctx; r: Run; lines: PayTo[]; 
   return <Sect title="Pay them at your bank" lead={`Make ${left.length === 1 ? 'the payment' : 'the payments'} at your bank so that ${left.length === 1 ? 'it arrives' : 'they arrive'} on ${showDate(r.bank_day)}, then record ${left.length === 1 ? 'it' : 'them'} here.`}>
     {none.length > 0 && <Note tone="hold"><p>{names(none)}{` ${none.length === 1 ? 'has' : 'have'} no bank details on this pay run, so pay ${none.length === 1 ? 'them' : 'each of them'} another way.`}</p></Note>}
     {moved.length > 0 && <Note tone="hold"><p>{names(moved)}{`: bank details have changed since this was approved. The list has the ones that were approved, so check which are right before you pay ${moved.length === 1 ? 'them' : 'anybody'}.`}</p></Note>}
-    {left.length > none.length && <FileFor p={await wagePlan(c, r.id)} href={`/api/payroll/runs/${r.id}`} many={left.length > 1} />}
+    {left.length > none.length && <FileFor p={await wagePlan(c, r.id)} id={r.id} make={bankFile} many={left.length > 1} />}
     <Form act={paid} className="form below" label="Record the payment"><input type="hidden" name="id" value={r.id} />
       <div className="row"><Field label="Day they were paid"><input type="date" name="date" defaultValue={r.bank_day < c.today ? r.bank_day : c.today} max={c.today} required /></Field><Field label="From"><select name="bank" defaultValue={home ?? undefined}><Options list={banks} /></select></Field></div>
       {left.length > 1 && <Choose name="some" label="Who has been paid" value="no" list={[{ id: 'no', label: `Everybody, ${money(sum(left, (l) => l.amount))}`, what: count(left.length, 'person', 'people') }, { id: 'yes', label: 'Only some of them', what: 'For example, when the bank has turned one down.' }]}><When is="yes"><Who name="person" label="Tick each person who has been" list={left.map((l) => ({ id: l.employeeId, name: l.name, what: `${l.number}, ${money(l.amount)}` }))} /></When></Choose>}
@@ -115,7 +115,7 @@ export default async function PayRun({ params, searchParams }: { params: Promise
           {!stands && us?.allowance && r.status !== 'cancelled' && <p className="sub below">The Employment Allowance is taken off when it is approved.</p>}</Sect>
         <Sect title="Details"><Facts items={[['Pay day', showDate(r.pay_day)], ['Pays for', extra ? null : `${showDate(r.starts_on)} to ${showDate(r.ends_on)}`], ['Paid', r.schedule.name], ['Checked by', r.sent], ['Approved by', r.approver && `${r.approver}${r.one_person ? ', who also checked it' : ''}`], ['Paid from', r.bank], ['Still to pay', stands && left ? money(left) : null]]} />
           {allowed(c, 'audit.view') && r.status !== 'cancelled' && <p className="more below"><a href={`/api/evidence/pay_run/${id}`} download>Download the evidence</a></p>}
-          {cancel && <Open label="Cancel this run" kind="stop" small><Form act={cancelRun}><input type="hidden" name="id" value={id} /><p className="sub">{cancel === 'approved' ? 'Its entry comes out of the ledger, and the payslips people have been sent no longer count.' : 'The pay can be worked out again afterwards.'}</p><Field label="Why" hint={cancel === 'approved' ? undefined : 'If you want to say'}><input name="why" maxLength={300} required={cancel === 'approved'} /></Field><div className="buttons"><Send kind="stop">Cancel it</Send></div></Form></Open>}</Sect>
+          {cancel && <Open label="Cancel this run" kind="stop" small><Form act={cancelRun}><input type="hidden" name="id" value={id} /><input type="hidden" name="seen" value={r.files} />{r.files > 0 && <Note tone="hold">{`${r.files === 1 ? 'A file has' : `${r.files} files have`} been made for this. If one has gone to the bank, everybody in it will still be paid.`}</Note>}<p className="sub">{cancel === 'approved' ? 'Its entry comes out of the ledger, and the payslips people have been sent no longer count.' : 'The pay can be worked out again afterwards.'}</p><Field label="Why" hint={cancel === 'approved' ? undefined : 'If you want to say'}><input name="why" maxLength={300} required={cancel === 'approved'} /></Field><div className="buttons"><Send kind="stop">Cancel it</Send></div></Form></Open>}</Sect>
         <Sect title="Files"><Papers c={c} type="pay_run" id={id} add={run && r.status !== 'cancelled'} none={run ? 'Add anything that shows why somebody was paid what they were, such as a timesheet. Only people who look after payroll can open these.' : 'None have been added.'} /></Sect>
       </div>
     </div>

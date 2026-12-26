@@ -149,7 +149,7 @@ async function matchOnce(ctx: Ctx, bankId: string): Promise<number> {
     const run = !cs.length && !sure.length ? runPaid(runs, tx, everyone) : null;
     if (run) {
       // If something has changed since it was approved, a person has to look at it before it is recorded.
-      const made = await releaseRun(payer, run.id, {}, { date: tx.date, asOne: run.whole, suppliers: run.suppliers, bankAccountId: bankId }).catch((e) => { if (e instanceof UserError) return null; throw e; });
+      const made = await releaseRun(payer, run.id, {}, { date: tx.date, seen: true, asOne: run.whole, suppliers: run.suppliers, bankAccountId: bankId }).catch((e) => { if (e instanceof UserError) return null; throw e; });
       if (made) { await matched(tx, made.entries[0].id, `paid as ${run.text}`); runs = await runsToPay(ctx); continue; }
     }
     if (sure.length || may.length) { await suggest(ctx, tx, { kind: 'pay', id: '', text: `This is the amount owed for ${listed((sure.length ? sure : may).map((x) => x.text), 'or')}. If that is what it paid, say so and it will be recorded.` }); continue; }

@@ -7,6 +7,7 @@ import { type Owes, payEach, payOwed, undoOwed } from '@/server/domain/pay-owed'
 import { dropP45, gaveForms, gaveSsp1, makeP45, makeP60s, sendPension, toldPension } from '@/server/domain/pay-papers';
 import { type Imported, importPeople } from '@/server/domain/pay-import';
 import { employer } from '@/server/domain/pay-records';
+import { wageFile } from '@/server/domain/paying';
 import { approvePay, bringHours, cancelPay, clearLine, payOnce, prepareExtra, prepareRun, recordPaid, returnPay, sendBack, submitPay, typeHours, typeLine, undoPaid } from '@/server/domain/payroll';
 import type { OrderKind, PensionOn, Relief } from '@/server/payroll/deductions';
 import type { Frequency } from '@/server/payroll/calendar';
@@ -215,7 +216,10 @@ export async function decide(f: FormData): Promise<Said> {
     return `Approved: ${money(r.net)} for ${count(r.people, 'person', 'people')}. The cost is in the ledger, and payslips are on their way.`;
   });
 }
-export async function cancelRun(f: FormData): Promise<Said> { return act(f, async (c, v) => { await cancelPay(c, v.id(), v.text('why')); return 'Cancelled.'; }); }
+export async function cancelRun(f: FormData): Promise<Said> { return act(f, async (c, v) => { await cancelPay(c, v.id(), v.text('why'), v.count('seen')); return 'Cancelled.'; }); }
+export async function bankFile(f: FormData): Promise<Said> {
+  return act(f, async (c, v) => { const { name, type, text, upload } = await wageFile(c, v.id(), v.count('seen')); return { save: { name, type, text }, said: upload ? 'The file is in your downloads. Upload it at your bank once.' : 'The list is in your downloads.' }; });
+}
 export async function paid(f: FormData): Promise<Said> {
   return act(f, async (c, v) => {
     const some = v.all('person').filter(isId);

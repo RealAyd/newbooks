@@ -53,7 +53,9 @@ describe('recording a run', () => {
     await expect(releaseRun(w.as('assistant'), r.id, {}, { suppliers: [w.supplier.clean] })).rejects.toThrow(/Choose who was paid/);
     // The file that comes next only has the two who are left.
     expect((await runFile(w.as('assistant'), r.id)).text).not.toMatch(/Brightway/);
-    expect(await finishRun(w.as('assistant'), r.id)).toBe(2);
+    // That file may be at the bank, so whoever leaves them out has to have been told about it.
+    await expect(finishRun(w.as('assistant'), r.id)).rejects.toThrow(/A file has been made for RUN-\d+.*will still be paid/);
+    expect(await finishRun(w.as('assistant'), r.id, 1)).toBe(2);
     expect(await status(w, r.id)).toBe('released'); expect(await tasks(w)).toEqual([]);
     // What was left out is owed, and goes into the next run.
     const next = await proposeRun(w.as('assistant'), DAY, w.bank); await approveRun(w.as('manager'), next.id);

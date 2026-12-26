@@ -1,5 +1,5 @@
 import { Ctx, UserError, asSystem, inTx, need, allowed, byOnePerson } from '../context';
-import { audit, automated, finishTasks, maybe, nextNumber, one, raiseTask, readdress, remind, second, sendMessage, signOff, turnedDown, unsend, whose } from '../core';
+import { audit, automated, finishTasks, knowsFiles, maybe, nextNumber, one, raiseTask, readdress, remind, second, sendMessage, signOff, turnedDown, unsend, whose } from '../core';
 import { control, post, postingDate, reverse, withdrawAccruals, Line } from './ledger';
 import { exchangeLine, linesInPounds, mayUse, rateOn } from './currencies';
 import { afterCredit } from './advance';
@@ -9,6 +9,7 @@ import { TAX, costOf, isTaxCode, reclaims, reverseVat, sellOnly, vatOn } from '.
 import { Contract, agreedCharge, couldBe, unsettled } from './contracts';
 import { askReceiver } from './purchasing';
 import { repriced, stockAccount } from './stock';
+import { dashed, inShort } from '@/lib/bank';
 import { addDays, Day, isDay, relative, showDate } from '@/lib/dates';
 import { HOME, both, cash, foreign, inOwn, nameOf, own, rateFrom, rateText, toPounds } from '@/lib/currency';
 import { lineTotal, money, qtyText, sum } from '@/lib/money';
@@ -325,7 +326,7 @@ export async function decideInvoice(ctx: Ctx, id: string, approve: boolean, comm
     if (!approve && !comment.trim()) throw new UserError('Say why the invoice should not be paid.');
     // A limit is for what something costs, which includes any VAT that can't be reclaimed.
     const [{ cost }] = await c.db.q<{ cost: number }>('select coalesce(sum(l.net + case when a.vat_blocked or not $3::boolean then l.vat else 0 end),0) as cost from ap_invoice_lines l join accounts a on a.id = l.account_id where l.org_id = $1 and l.invoice_id = $2', [c.org.id, id, reclaims(c.org, inv.invoice_date)]);
-    if (approve && t?.assignee_id === c.userId && c.approvalLimit > 0 && cost > c.approvalLimit && !allowed(c, 'ap.override')) {
+    if (approve && t?.assignee_id === c.userId && cost > c.approvalLimit && !allowed(c, 'ap.override')) {
       await c.db.q("update ap_invoices set hold_reason = $2 where id = $1", [id, `Approved by ${c.userName}. Above their limit, so finance approves as well.`]);
       await audit(c, 'ap_invoice', id, 'approved', `${inv.number} approved by the budget holder, above their ${money(c.approvalLimit, { round: true })} limit`);
       await raiseTask(asSystem(c), { not: [c.userId, await enteredBy(c, id)], kind: 'approve_invoice', title: t.title, detail: `${t.detail} Already approved by ${c.userName}, above their limit.`, entity: 'ap_invoice', entityId: id, role: 'finance_manager', due: addDays(c.today, 2) });
@@ -382,16 +383,25 @@ export async function acceptDifference(ctx: Ctx, id: string, reason: string, acc
   });
 }
 
-export async function setDispute(ctx: Ctx, id: string, disputed: boolean, reason = '', tell = false): Promise<void> {
+/** Says what became of it if it was in a payment run, because the money may be on its way already. */
+export async function setDispute(ctx: Ctx, id: string, disputed: boolean, reason = '', tell = false): Promise<string> {
   need(ctx, 'ap.process');
   if (disputed && !reason.trim()) throw new UserError('Say what is in dispute.');
-  await inTx(ctx, async (c) => {
+  return inTx(ctx, async (c) => {
     const inv = await getInvoice(c, id, true);
-    if (['paid', 'rejected'].includes(inv.status)) throw new UserError(`${inv.number} is already ${inv.status}.`);
+    // One that was paid all the same can still be settled.
+    if (inv.status === 'rejected' || (inv.status === 'paid' && (disputed || !inv.disputed))) throw new UserError(`${inv.number} is already ${inv.status}.`);
     await c.db.q('update ap_invoices set disputed = $2, hold_reason = $3 where id = $1', [id, disputed, disputed ? `In dispute: ${reason}` : null]);
     await audit(c, 'ap_invoice', id, disputed ? 'disputed' : 'dispute_settled', `${inv.number} ${disputed ? `marked as disputed: ${reason}` : 'is no longer disputed'}`);
     if (disputed && tell) await writeAbout(asSystem(c), inv, 'disputed', reason);
-    if (!disputed) { await unsend(c, 'about_bill', id); await evaluate(asSystem(c), id); }
+    if (!disputed) { await unsend(c, 'about_bill', id); await evaluate(asSystem(c), id); return ''; }
+    const x = await maybe<{ item: string; run_id: string }>(c, "select x.id as item, x.run_id from payment_run_items x join payment_runs r on r.id = x.run_id where x.org_id = $1 and x.invoice_id = $2 and x.included and r.status in ('proposed','approved') limit 1", [c.org.id, id]);
+    if (!x) return '';
+    const run = await lockRun(c, x.run_id);
+    try { return await takeOut(asSystem(c), run, x.item, { why: 'it is in dispute' }); } catch (e) {
+      if (!(e instanceof UserError)) throw e;
+      return `${run.files ? `${run.files === 1 ? 'A file has' : `${run.files} files have`} been made for ${run.number} with it in. If one is at the bank already, it will still be paid.` : e.message} Nothing more can be sent to the bank from ${run.number} until this is settled or taken out.`;
+    }
   });
 }
 
@@ -483,12 +493,12 @@ export async function rematch(ctx: Ctx, poId: string): Promise<string[]> {
 // Payment runs ---------------------------------------------------------------------------------
 
 export interface Eligible { id: string; number: string; kind: string; supplier_id: string; supplier: string; supplier_ref: string; due_date: Day; /** In pounds, as it is in the books. */ outstanding: number; currency: string; /** What is owed in its own currency. */ left: number; reason: string | null }
-/** Every unpaid invoice, with either a clear run to payment or the one reason it can't be paid yet. */
-export async function eligibility(ctx: Ctx, payDate: Day): Promise<Eligible[]> {
+/** Every unpaid invoice that is due by a day, with either a clear run to payment or the one reason it can't be paid yet. `payOn` is when the money would leave, if that is sooner. */
+export async function eligibility(ctx: Ctx, upTo: Day, payOn: Day = upTo): Promise<Eligible[]> {
   const rows = await ctx.db.q(
-    `select i.id, i.number, i.kind, i.supplier_id, s.name as supplier, i.supplier_ref, i.due_date, i.gross - i.paid as outstanding, i.currency, coalesce(i.fx_gross - i.fx_paid, i.gross - i.paid) as own_left, i.status, i.hold_reason, i.disputed, s.active, s.bank_verified, coalesce(s.bank_iban, case when s.bank_sort_code is not null then s.bank_account end) as pay_to,
+    `select j.date as entered, i.id, i.number, i.kind, i.supplier_id, s.name as supplier, i.supplier_ref, i.due_date, i.gross - i.paid as outstanding, i.currency, coalesce(i.fx_gross - i.fx_paid, i.gross - i.paid) as own_left, i.status, i.hold_reason, i.disputed, s.active, s.bank_verified, coalesce(s.bank_iban, case when s.bank_sort_code is not null then s.bank_account end) as pay_to,
        exists (select 1 from payment_run_items x join payment_runs r on r.id = x.run_id where x.invoice_id = i.id and x.included and r.status in ('proposed','approved')) as in_run
-     from ap_invoices i join suppliers s on s.id = i.supplier_id
+     from ap_invoices i join suppliers s on s.id = i.supplier_id left join journals j on j.id = i.journal_id
      where i.org_id = $1 and i.status in ('captured','on_hold','approval','posted') and i.gross > i.paid order by s.name, i.due_date, i.number`, [ctx.org.id]);
   const net = new Map<string, number>();
   const out: Eligible[] = rows.map((r) => {
@@ -498,7 +508,9 @@ export async function eligibility(ctx: Ctx, payDate: Day): Promise<Eligible[]> {
     else if (r.in_run) reason = 'Already in another payment run.';
     else if (!r.pay_to) reason = 'No bank details are held for this supplier.';
     else if (!r.bank_verified) reason = 'The supplier\'s bank details have not been verified.';
-    else if (r.kind === 'invoice' && r.due_date > payDate) reason = `Not due until ${showDate(r.due_date)}.`;
+    else if (r.kind === 'invoice' && r.due_date > upTo) reason = `Not due until ${showDate(r.due_date)}.`;
+    // Until it is in the books there is nothing for the money to pay off, or for a credit to come off.
+    else if (r.entered && r.entered > payOn) reason = `It is dated ${showDate(r.entered)}, which is after the payment.`;
     if (!reason) net.set(r.supplier_id + r.currency, (net.get(r.supplier_id + r.currency) ?? 0) + (r.kind === 'credit_note' ? -r.own_left : r.own_left));
     return { id: r.id, number: r.number, kind: r.kind, supplier_id: r.supplier_id, supplier: r.supplier, supplier_ref: r.supplier_ref, due_date: r.due_date, outstanding: r.outstanding, currency: r.currency, left: r.own_left, reason };
   });
@@ -514,7 +526,7 @@ export async function proposeRun(ctx: Ctx, payDate: Day, bankAccountId: string, 
     const bank = await one<{ name: string; currency: string }>(c, 'select name, currency from bank_accounts where org_id = $1 and id = $2', [c.org.id, bankAccountId], 'Choose the account to pay from.'), cur = currency || bank.currency;
     if (bank.currency !== HOME && cur !== bank.currency) throw new UserError(`${bank.name} holds ${nameOf(bank.currency)}, so it can only pay bills in them. Choose another account for ${nameOf(cur)}.`);
     // A run in pounds says which bills it can't hold. One in euros is only about bills in euros.
-    const all = (await eligibility(c, upTo)).filter((e) => cur === HOME || e.currency === cur).map((e) => (e.reason || e.currency === cur ? e : { ...e, reason: `It is in ${nameOf(e.currency)}, so it needs a run of its own.` }));
+    const all = (await eligibility(c, upTo, payDate)).filter((e) => cur === HOME || e.currency === cur).map((e) => (e.reason || e.currency === cur ? e : { ...e, reason: `It is in ${nameOf(e.currency)}, so it needs a run of its own.` }));
     const ok = all.filter((e) => !e.reason);
     if (!ok.length) throw new UserError(all.length ? `Nothing can be paid by then. ${all.length} unpaid invoice${all.length === 1 ? ' is' : 's are'} listed under Payables with the reason.` : 'There are no unpaid invoices.');
     const number = await nextNumber(c, 'run');
@@ -526,24 +538,83 @@ export async function proposeRun(ctx: Ctx, payDate: Day, bankAccountId: string, 
       await c.db.q('insert into payment_run_items (org_id, run_id, invoice_id, amount, fx_amount) values ($1,$2,$3,$4,$5)', [c.org.id, r.id, e.id, signed(e, e.outstanding), cur === HOME ? null : signed(e, e.left)]);
       await automated(sys, 'payment_select', 'ap_invoice', e.id);
     }
-    const total = sum(ok, (e) => signed(e, e.left)), said = `${plural(ok.length, 'item')}, ${cash(total, cur)}${cur === HOME ? '' : ` (${money(sum(ok, (e) => signed(e, e.outstanding)))})`}, to pay on ${showDate(payDate)}`;
-    await audit(c, 'payment_run', r.id, 'proposed', `${number} proposed: ${said}`);
-    await raiseTask(sys, { not: [c.userId], kind: 'approve_run', title: `Approve payment run ${number}`, detail: `${said}. Prepared by ${c.userName}.`, entity: 'payment_run', entityId: r.id, role: 'finance_manager', due: payDate, high: true });
+    const total = sum(ok, (e) => signed(e, e.left));
+    await audit(c, 'payment_run', r.id, 'proposed', `${number} proposed: ${await askToApprove(c, r.id)}`);
     // A run that was turned down has been put right once its preparer proposes another.
     await c.db.q("update tasks set status = 'done', done_at = nb_now(), done_by = $2 where org_id = $1 and kind = 'turned_down' and entity_type = 'payment_run' and assignee_id = $2 and status = 'open'", [c.org.id, c.userId]);
     return { id: r.id, number, count: ok.length, total, currency: cur };
   });
 }
 
-export async function toggleRunItem(ctx: Ctx, runId: string, itemId: string, included: boolean): Promise<void> {
-  need(ctx, 'pay.prepare');
-  await inTx(ctx, async (c) => {
-    const run = await one(c, 'select * from payment_runs where org_id = $1 and id = $2 for update', [c.org.id, runId]);
-    if (run.status !== 'proposed') throw new UserError(`${run.number} has already been ${run.status}, so it can't be changed.`);
-    const it = await one(c, 'select x.*, i.supplier_ref from payment_run_items x join ap_invoices i on i.id = x.invoice_id where x.org_id = $1 and x.run_id = $2 and x.id = $3', [c.org.id, runId, itemId]);
-    await c.db.q('update payment_run_items set included = $2 where id = $1', [itemId, included]);
-    await audit(c, 'payment_run', runId, included ? 'item_added' : 'item_removed', `${it.supplier_ref} ${included ? 'put back into' : 'taken out of'} ${run.number}`);
+/** Puts a run on the list of somebody who can approve it, or brings what their list says about it up to date. Gives what is in it, in words. */
+async function askToApprove(c: Ctx, runId: string): Promise<string> {
+  const run = await one<{ number: string; currency: string; pay_date: Day; prepared_by: string | null; by: string | null; n: number; total: number; pay: number }>(c, 'select r.number, r.currency, r.pay_date, r.prepared_by, u.name as by, count(x.id)::int as n, coalesce(sum(x.amount), 0) as total, coalesce(sum(coalesce(x.fx_amount, x.amount)), 0) as pay from payment_runs r left join users u on u.id = r.prepared_by left join payment_run_items x on x.run_id = r.id and x.included where r.org_id = $1 and r.id = $2 group by r.id, u.id', [c.org.id, runId]);
+  const said = `${plural(run.n, 'item')}, ${paySaid(run, [run])}, to pay on ${showDate(run.pay_date)}`;
+  await raiseTask(asSystem(c), { not: run.prepared_by ? [run.prepared_by] : undefined, kind: 'approve_run', title: `Approve payment run ${run.number}`, detail: `${said}.${run.by ? ` Prepared by ${run.by}.` : ''}`, entity: 'payment_run', entityId: runId, role: 'finance_manager', due: run.pay_date, high: true });
+  return said;
+}
+interface RunRow { id: string; number: string; status: 'proposed' | 'approved' | 'released' | 'cancelled'; currency: string; pay_date: Day; prepared_by: string | null; files: number; filed_at: string | null; filed_by: string | null }
+const lockRun = (c: Ctx, id: string): Promise<RunRow> => one<RunRow>(c, 'select * from payment_runs where org_id = $1 and id = $2 for update', [c.org.id, id], 'That payment run was not found.');
+interface Stuck { id: string; ref: string; supplier: string; why: string }
+/** The bills in a run that can't be paid from it as they stand, and why. `also` is one that has been taken out, to see whether it could go back. */
+async function stuckIn(ctx: Ctx, runId: string, also: string | null = null): Promise<Stuck[]> {
+  const rows = await ctx.db.q<{ id: string; supplier_ref: string; supplier: string; status: string; disputed: boolean; same: boolean; payment: string | null; other: string | null }>(
+    `select x.id, i.supplier_ref, s.name as supplier, i.status, i.disputed, i.gross - i.paid = abs(x.amount) as same,
+       (select p.number from payment_allocations a join payments p on p.id = a.payment_id where a.org_id = x.org_id and a.invoice_id = i.id and p.cancelled_on is null order by p.date desc, p.number desc limit 1) as payment,
+       (select o.number from payment_run_items y join payment_runs o on o.id = y.run_id where y.org_id = x.org_id and y.invoice_id = i.id and y.included and y.run_id <> x.run_id and o.status in ('proposed','approved') order by o.number limit 1) as other
+     from payment_run_items x join ap_invoices i on i.id = x.invoice_id join suppliers s on s.id = i.supplier_id
+     where x.org_id = $1 and x.run_id = $2 and (x.included or x.id = $3) and not exists (select 1 from payments p where p.run_id = x.run_id and p.supplier_id = i.supplier_id)
+     order by s.name, i.supplier_ref, i.number`, [ctx.org.id, runId, also]);
+  return rows.flatMap((r) => {
+    const why = r.status === 'paid' ? `has been paid${r.payment ? ` by ${r.payment}` : ''}` : r.disputed ? 'is in dispute' : r.other ? `is in ${r.other}` : r.status !== 'posted' || !r.same ? 'is no longer owed as it was' : null;
+    return why ? [{ id: r.id, ref: r.supplier_ref, supplier: r.supplier, why }] : [];
   });
+}
+/** Takes a bill out of a run, or puts it back before the run has been approved. Says what that did. */
+export async function toggleRunItem(ctx: Ctx, runId: string, itemId: string, included: boolean, files = 0): Promise<string> {
+  need(ctx, 'pay.prepare');
+  return inTx(ctx, async (c) => {
+    const run = await lockRun(c, runId);
+    if (!included) return takeOut(c, run, itemId, { files });
+    if (run.status !== 'proposed') throw new UserError(`${run.number} has been ${run.status}, so nothing can be added to it. Prepare another run.`);
+    const it = await one(c, 'select x.included, i.supplier_ref from payment_run_items x join ap_invoices i on i.id = x.invoice_id where x.org_id = $1 and x.run_id = $2 and x.id = $3', [c.org.id, runId, itemId]);
+    if (it.included) return `${it.supplier_ref} is already in ${run.number}.`;
+    const no = (await stuckIn(c, runId, itemId)).find((x) => x.id === itemId);
+    if (no) throw new UserError(`${no.ref} ${no.why}, so it can't go back into ${run.number}.`);
+    await c.db.q('update payment_run_items set included = true where id = $1', [itemId]);
+    await audit(c, 'payment_run', runId, 'item_added', `${it.supplier_ref} put back into ${run.number}`);
+    await askToApprove(c, runId);
+    return `${it.supplier_ref} put back into ${run.number}.`;
+  });
+}
+/**
+ * Takes a bill out. A run that has been approved can only ever pay less than was approved, so it needs no second approval, and nothing
+ * that may be on its way at the bank can come out. A run with nobody left to pay is over.
+ */
+async function takeOut(c: Ctx, run: RunRow, itemId: string, o: { files?: number; why?: string } = {}): Promise<string> {
+  const approved = run.status === 'approved';
+  if (!approved && run.status !== 'proposed') throw new UserError(`${run.number} has already been ${run.status}, so it can't be changed.`);
+  const all = await c.db.q<{ id: string; amount: number; supplier_ref: string; supplier_id: string; supplier: string; kind: string }>('select x.id, x.amount, i.supplier_ref, i.supplier_id, s.name as supplier, i.kind from payment_run_items x join ap_invoices i on i.id = x.invoice_id join suppliers s on s.id = i.supplier_id where x.org_id = $1 and x.run_id = $2 and x.included order by i.invoice_date, i.number', [c.org.id, run.id]);
+  const it = all.find((x) => x.id === itemId);
+  if (!it) return `That invoice isn't in ${run.number} any more.`;
+  if (approved) {
+    if (await maybe(c, 'select 1 from payments where org_id = $1 and run_id = $2 and supplier_id = $3', [c.org.id, run.id, it.supplier_id])) throw new UserError(`${it.supplier} has been paid from ${run.number}, so ${it.supplier_ref} can't come out of it.`);
+    await notAtBank(c, run, it.supplier_id);
+    await knowsFiles(c, run, o.files ?? 0, `${it.supplier} will still be paid.`);
+    if (it.kind === 'credit_note') throw new UserError(`Without ${it.supplier_ref}, ${it.supplier} would be paid more than was approved. Cancel ${run.number} and prepare another.`);
+  }
+  // Somebody going through a run that hasn't been approved may be about to take out more, so it is left as they leave it.
+  const settle = approved || !!o.why, rest = all.filter((x) => x.supplier_id === it.supplier_id && x !== it), with1 = settle && rest.length && sum(rest, (x) => x.amount) <= 0 ? rest : [];
+  await c.db.q('update payment_run_items set included = false where id = any($1::uuid[])', [[it, ...with1].map((x) => x.id)]);
+  await audit(c, 'payment_run', run.id, 'item_removed', `${it.supplier_ref} taken out of ${run.number}${o.why ? ` because ${o.why}` : ''}`);
+  for (const x of with1) await audit(c, 'payment_run', run.id, 'item_removed', `${x.supplier_ref} taken out of ${run.number} because there is nothing left for it to come off`);
+  const said = `${it.supplier_ref} taken out of ${run.number}${with1.length ? `, and ${listed(with1.map((x) => x.supplier_ref))} with it` : ''}.`;
+  if (!settle || (await runTotals(c, run.id)).length) { await (approved ? askToPay : askToApprove)(c, run.id); return said; }
+  const some = !!(await maybe(c, 'select 1 from payments where org_id = $1 and run_id = $2 and cancelled_on is null', [c.org.id, run.id]));
+  await c.db.q(some ? "update payment_runs set status = 'released', released_at = nb_now(), as_one = false where id = $1" : "update payment_runs set status = 'cancelled' where id = $1", [run.id]);
+  await finishTasks(c, ['approve_run', 'pay_run'], run.id, some ? 'done' : 'cancelled');
+  await audit(c, 'payment_run', run.id, some ? 'finished' : 'cancelled', some ? `${run.number} finished, because everybody left in it has been paid` : `${run.number} cancelled, because nothing is left in it`);
+  return `${said} ${some ? 'Everybody left in it has been paid, so it is finished.' : 'Nothing is left in it, so it has been cancelled.'}`;
 }
 
 /** What each supplier is still to be paid: `total` in pounds, as the bills are in the books, and `pay` in the run's currency. */
@@ -557,6 +628,8 @@ export async function approveRun(ctx: Ctx, runId: string): Promise<void> {
     const run = await one(c, 'select * from payment_runs where org_id = $1 and id = $2 for update', [c.org.id, runId]);
     if (run.status !== 'proposed') throw new UserError(`${run.number} is not waiting for approval.`);
     const alone = await signOff(c, 'pay.approve', run.prepared_by, 'You prepared this payment run, so someone else needs to approve it.');
+    const [no] = await stuckIn(c, runId);
+    if (no) throw new UserError(`${no.ref} from ${no.supplier} ${no.why}, so it has to come out of this run before anybody approves it.`);
     const totals = await runTotals(c, runId);
     const total = sum(totals, (t) => t.total);
     if (!totals.length) throw new UserError('Every item has been taken out of this run.');
@@ -565,6 +638,8 @@ export async function approveRun(ctx: Ctx, runId: string): Promise<void> {
     const unverified = totals.find((t) => !t.verified);
     if (unverified) throw new UserError(`${unverified.name}'s bank details changed after this run was prepared and have not been verified.`);
     if (total > c.approvalLimit) throw new UserError(`This run is ${paySaid(run, totals)}, above your ${money(c.approvalLimit)} limit. A finance director or chief executive with a higher limit needs to approve it.`);
+    // What is approved is a payment to an account, not only to a name, so the accounts are kept with the run.
+    await c.db.q('insert into payment_run_payees (org_id, run_id, supplier_id, sort_code, account, iban, bic) select org_id, $2, id, bank_sort_code, bank_account, bank_iban, bank_bic from suppliers where org_id = $1 and id = any($3::uuid[])', [c.org.id, runId, totals.map((t) => t.supplier_id)]);
     await c.db.q("update payment_runs set status = 'approved', approved_by = $2, approved_at = nb_now(), one_person = $3 where id = $1", [runId, c.userId, !!alone]);
     await finishTasks(c, 'approve_run', runId);
     await audit(c, 'payment_run', runId, 'approved', `${run.number} approved${alone}: ${paySaid(run, totals)} to ${plural(totals.length, 'supplier')}`);
@@ -598,18 +673,31 @@ export const declinedBefore = (ctx: Ctx, runId: string): Promise<{ id: string; n
   ctx.db.q(`select r.id, r.number, u.name as by, r.declined_why as why, count(*)::int as n from payment_runs r join payment_run_items y on y.run_id = r.id and y.included join payment_run_items x on x.run_id = $2 and x.invoice_id = y.invoice_id and x.included left join users u on u.id = r.declined_by
     where r.org_id = $1 and r.declined_by is not null and r.id <> $2 group by r.id, r.number, u.name, r.declined_why order by r.number desc limit 3`, [ctx.org.id, runId]);
 export interface PayLine { supplier_id: string; name: string; sort_code: string; account: string; /** An account abroad has these instead. */ iban: string; bic: string; /** In the run's currency. */ amount: number; reference: string }
+export interface ToPay { number: string; currency: string; lines: (PayLine & { /** What has happened to the supplier's details since the run was approved: they are others now, or have to be checked again. */ since: 'changed' | 'unsure' | null })[]; /** Why nothing more can be sent to the bank as it stands. */ stop: string | null }
 /** What to pay at the bank, one line for each supplier. NewBooks never moves money itself, so an approved run is paid from this list. */
 export async function payList(ctx: Ctx, runId: string): Promise<{ number: string; currency: string; lines: PayLine[] }> {
+  const { number, currency, lines, stop } = await toPay(ctx, runId);
+  if (stop) throw new UserError(stop);
+  return { number, currency, lines: lines.map(({ since, ...l }) => l) };
+}
+/** An account that was approved, by enough of it to recognise it. */
+export const toWhere = (l: Pick<PayLine, 'sort_code' | 'account' | 'iban' | 'bic'>): string => (l.iban ? inShort(l) : l.account ? `${dashed(l.sort_code)} ending ${l.account.slice(-4)}` : '');
+/** The same for whoever is looking at the run or recording what has been paid, who has to see it even when no more can be sent. */
+export async function toPay(ctx: Ctx, runId: string): Promise<ToPay> {
   if (!allowed(ctx, 'pay.approve')) need(ctx, 'pay.prepare');
   const run = await one(ctx, 'select * from payment_runs where org_id = $1 and id = $2', [ctx.org.id, runId], 'That payment run was not found.');
   if (!['approved', 'released'].includes(run.status)) throw new UserError(`${run.number} has to be approved before it can be paid.`);
-  // Once it has been paid the list shows the accounts the money went to, whatever the supplier's record says now.
+  // Once it has been paid the list shows the accounts the money went to, and until then the ones that were approved, whatever the supplier's record says now.
   const rows = run.status === 'released'
-    ? await ctx.db.q('select s.id as supplier_id, s.name, p.to_sort_code as sort_code, p.to_account as account, p.to_iban as iban, p.to_bic as bic, true as verified, coalesce(p.fx_amount, p.amount) as amount from payments p join suppliers s on s.id = p.supplier_id where p.org_id = $1 and p.run_id = $2 order by s.name, s.id', [ctx.org.id, runId])
-    : await ctx.db.q('select s.id as supplier_id, s.name, s.bank_sort_code as sort_code, s.bank_account as account, s.bank_iban as iban, s.bank_bic as bic, s.bank_verified as verified, sum(coalesce(x.fx_amount, x.amount)) as amount from payment_run_items x join ap_invoices i on i.id = x.invoice_id join suppliers s on s.id = i.supplier_id where x.org_id = $1 and x.run_id = $2 and x.included and not exists (select 1 from payments p where p.run_id = x.run_id and p.supplier_id = s.id) group by s.id order by s.name, s.id', [ctx.org.id, runId]);
-  const bad = rows.find((r) => run.status === 'approved' && (!r.verified || !(r.iban || (r.account && r.sort_code))));
-  if (bad) throw new UserError(`${bad.name}'s bank details changed after approval. Verify them, or cancel the run and prepare a new one.`);
-  return { number: run.number, currency: run.currency, lines: rows.map((r) => ({ supplier_id: r.supplier_id, name: r.name, sort_code: r.sort_code ?? '', account: r.account ?? '', iban: r.iban ?? '', bic: r.bic ?? '', amount: r.amount, reference: run.number })) };
+    ? await ctx.db.q('select s.id as supplier_id, s.name, p.to_sort_code as sort_code, p.to_account as account, p.to_iban as iban, p.to_bic as bic, true as verified, true as same, coalesce(p.fx_amount, p.amount) as amount from payments p join suppliers s on s.id = p.supplier_id where p.org_id = $1 and p.run_id = $2 order by s.name, s.id', [ctx.org.id, runId])
+    : await ctx.db.q(`select s.id as supplier_id, s.name, f.sort_code, f.account, f.iban, f.bic, s.bank_verified as verified, f.run_id is not null and (f.sort_code, f.account, f.iban, f.bic) is not distinct from (s.bank_sort_code, s.bank_account, s.bank_iban, s.bank_bic) as same, sum(coalesce(x.fx_amount, x.amount)) as amount
+        from payment_run_items x join ap_invoices i on i.id = x.invoice_id join suppliers s on s.id = i.supplier_id left join payment_run_payees f on f.run_id = x.run_id and f.supplier_id = s.id
+        where x.org_id = $1 and x.run_id = $2 and x.included and not exists (select 1 from payments p where p.run_id = x.run_id and p.supplier_id = s.id) group by s.id, f.run_id, f.supplier_id order by s.name, s.id`, [ctx.org.id, runId]);
+  const moved = rows.find((r) => !r.same), unsure = rows.find((r) => !r.verified), [held] = run.status === 'approved' && !moved && !unsure ? await stuckIn(ctx, runId) : [];
+  const stop = moved ? `${moved.name}'s bank details changed after ${run.number} was approved, so it can't pay them. If they asked for the change, take their invoices out of this run and prepare another for them. If they didn't, refuse the change on their page.`
+    : unsure ? `${unsure.name}'s bank details have to be checked again before ${run.number} can pay them.`
+      : held ? `${held.ref} from ${held.supplier} ${held.why}, so nothing more can be sent to the bank from ${run.number} until it is ${held.why === 'is in dispute' ? 'settled or ' : ''}taken out.` : null;
+  return { number: run.number, currency: run.currency, stop, lines: rows.map((r) => ({ supplier_id: r.supplier_id, name: r.name, sort_code: r.sort_code ?? '', account: r.account ?? '', iban: r.iban ?? '', bic: r.bic ?? '', amount: r.amount, reference: run.number, since: !r.same ? 'changed' : !r.verified ? 'unsure' : null })) };
 }
 /**
  * What each payment in another currency should take from the bank, in pounds, at the rate for the day it is sent. The bank's own
@@ -629,6 +717,8 @@ export interface Release {
   /** The day the money left, when the bank has said. Otherwise the day the run was for, or today if that has passed. */ date?: Day;
   /** It left the bank as one amount, so it is one entry that one line on the statement belongs to. Otherwise there is one for each supplier. */ asOne?: boolean;
   /** Only these have been paid, and the rest of the run is still to pay. */ suppliers?: string[];
+  /** Somebody says that the money did go to the account that was approved, though the supplier's details have changed since. */ went?: boolean;
+  /** The day comes from the bank, so it is taken as it is. Somebody typing one is told when it can't be right. */ seen?: boolean;
   /** A payment that somebody agreed at the bank from here, with the account it went to and the one it came from. */ via?: { id: string; supplier_id: string; to_sort_code: string; to_account: string }; bankAccountId?: string;
 }
 export interface Released { payments: string[]; /** In the run's currency. */ total: number; currency: string; entries: { id: string; number: string; suppliers: string[]; amount: number }[]; /** How many suppliers are still to be paid. */ left: number }
@@ -642,35 +732,41 @@ export async function releaseRun(ctx: Ctx, runId: string, took: Record<string, n
     if (!totals.length) throw new UserError('Choose who was paid.');
     const atBank = o.via ? [] : await c.db.q<{ name: string }>(`select s.name from bank_payments b join suppliers s on s.id = b.supplier_id where b.org_id = $1 and b.run_id = $2 and b.supplier_id = any($3::uuid[]) and ${UNSETTLED} order by s.name`, [c.org.id, runId, totals.map((t) => t.supplier_id)]);
     if (atBank.length) throw new UserError(`A payment to ${listed(atBank.map((x) => x.name))} that was started from here is still with the bank. NewBooks records it once the bank has made it. If nobody is going to agree it, stop it first.`);
-    const date = await postingDate(c, o.date ?? (run.pay_date < c.today ? c.today : run.pay_date));
-    const sys = asSystem(c), rate = await rateOn(c, run.currency, date < c.today ? date : c.today), fx = run.currency !== HOME, asOne = !fx && totals.length > 1 && (o.asOne ?? run.as_one ?? run.pay_as_one), shared: { id: string; line: Line }[] = [];
+    const accounts = new Map((await toPay(c, runId)).lines.map((l) => [l.supplier_id, l])), moved = o.via || o.went ? undefined : totals.map((t) => accounts.get(t.supplier_id)!).find((l) => l.since);
+    if (moved) throw new UserError(`${moved.name}'s bank details ${moved.since === 'changed' ? `changed after ${run.number} was approved` : `have to be checked again since ${run.number} was approved`}. ${toWhere(moved) ? `It was to pay ${toWhere(moved)}. If the money did go there, say so when you record it.` : 'If they have been paid, say so when you record it.'} If nobody has sent it, take their invoices out of this run instead.`);
+    const fx = run.currency !== HOME, asOne = !fx && totals.length > 1 && (o.asOne ?? run.as_one ?? run.pay_as_one), left0 = o.date ?? (run.pay_date < c.today ? c.today : run.pay_date), entered = await postingDate(c, left0);
+    // A bill can't be paid off before it is in the books. The bank's word for the day is taken, and the entry waits for the bill.
+    const bills = await c.db.q<{ supplier_id: string; supplier_ref: string; invoice_date: Day; on: Day }>('select i.supplier_id, i.supplier_ref, i.invoice_date, j.date as on from payment_run_items x join ap_invoices i on i.id = x.invoice_id join journals j on j.id = i.journal_id where x.org_id = $1 and x.run_id = $2 and x.included and i.supplier_id = any($3::uuid[]) and j.date > $4 order by j.date desc, i.supplier_ref', [c.org.id, runId, totals.map((t) => t.supplier_id), entered]);
+    if (bills.length && !o.via && !o.seen) throw new UserError(`${bills[0].supplier_ref} is ${bills[0].on === bills[0].invoice_date ? 'dated' : 'in the books from'} ${showDate(bills[0].on)}, so that is the earliest day it can be recorded as paid.`);
+    const dates = new Map(totals.map((t) => [t.supplier_id, bills.find((b) => asOne || b.supplier_id === t.supplier_id)?.on ?? entered]));
+    const sys = asSystem(c), rate = await rateOn(c, run.currency, entered < c.today ? entered : c.today), shared: { id: string; line: Line }[] = [];
     for (const t of totals) {
-      if (!t.verified && !o.via) throw new UserError(`${t.name}'s bank details changed after approval. Verify them, or cancel the run and prepare a new one.`);
-      const number = await nextNumber(c, 'payment');
+      const number = await nextNumber(c, 'payment'), date = dates.get(t.supplier_id)!, to = accounts.get(t.supplier_id)!;
       // The bills leave at what they were worth when they arrived. The money leaves at what it is worth now, and the difference is a gain or a loss.
       const left = !fx ? t.total : run.bank_currency === HOME ? took[t.supplier_id] ?? toPounds(t.pay, rate!) : toPounds(t.pay, rate!);
       if (fx && !(left > 0)) throw new UserError(`Enter what the bank took for ${t.name}.`);
       if (fx) await rateOn(c, run.currency, date < c.today ? date : c.today, rateFrom(t.pay, left));
-      const [p] = await c.db.q('insert into payments (org_id, number, run_id, supplier_id, date, amount, currency, fx_amount, to_sort_code, to_account, to_iban, to_bic) select $1,$2,$3,s.id,$5,$6,$7,$8,coalesce($9,s.bank_sort_code),coalesce($10,s.bank_account),case when $9::text is null then s.bank_iban end,case when $9::text is null then s.bank_bic end from suppliers s where s.id = $4 returning id', [c.org.id, number, runId, t.supplier_id, date, left, run.currency, fx ? t.pay : null, o.via?.to_sort_code ?? null, o.via?.to_account ?? null]);
+      const went = o.via ? [o.via.to_sort_code, o.via.to_account, null, null] : [to.sort_code || null, to.account || null, to.iban || null, to.bic || null];
+      const [p] = await c.db.q('insert into payments (org_id, number, run_id, supplier_id, date, amount, currency, fx_amount, to_sort_code, to_account, to_iban, to_bic) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) returning id', [c.org.id, number, runId, t.supplier_id, date, left, run.currency, fx ? t.pay : null, ...went]);
       if (asOne) shared.push({ id: p.id, line: { accountId: ap.id, debit: t.total, supplierId: t.supplier_id, description: `Payment ${number} to ${t.name}` } });
       const j = asOne ? null : await post(sys, { date, description: `Payment ${number} to ${t.name}`, source: 'payment', sourceId: p.id, lines: [{ accountId: ap.id, debit: t.total, supplierId: t.supplier_id }, { accountId: run.bank_gl, credit: left, supplierId: t.supplier_id, fxAmount: run.bank_currency === HOME ? null : -t.pay }, ...(await exchangeLine(c, left - t.total, `Change in exchange rate on ${number} to ${t.name}`, { supplierId: t.supplier_id }))] });
       if (j) { await c.db.q('update payments set journal_id = $2 where id = $1', [p.id, j.id]); entries.push({ id: j.id, number: j.number, suppliers: [t.supplier_id], amount: left }); }
-      const items = await c.db.q('select x.amount, x.fx_amount, i.id, i.number, i.kind, i.supplier_ref, i.invoice_date, i.gross, i.paid, i.status from payment_run_items x join ap_invoices i on i.id = x.invoice_id where x.run_id = $1 and x.included and i.supplier_id = $2 order by i.invoice_date, i.number for update of i', [runId, t.supplier_id]);
+      const items = await c.db.q('select x.amount, x.fx_amount, i.id, i.number, i.kind, i.supplier_ref, i.invoice_date, i.gross, i.paid, i.status, i.disputed from payment_run_items x join ap_invoices i on i.id = x.invoice_id where x.run_id = $1 and x.included and i.supplier_id = $2 order by i.invoice_date, i.number for update of i', [runId, t.supplier_id]);
       for (const it of items) {
         if (it.status !== 'posted' || it.gross - it.paid !== Math.abs(it.amount)) throw new UserError(`${it.number} has changed since the run was approved. Cancel the run and prepare a new one.`);
         await c.db.q('insert into payment_allocations (org_id, payment_id, invoice_id, amount, fx_amount) values ($1,$2,$3,$4,$5)', [c.org.id, p.id, it.id, it.amount, it.fx_amount]);
         await c.db.q("update ap_invoices set paid = gross, fx_paid = fx_gross, status = 'paid' where id = $1", [it.id]);
-        await audit(sys, 'ap_invoice', it.id, 'paid', `${it.number} ${it.kind === 'credit_note' ? 'set against' : 'paid by'} ${number}`);
+        await audit(sys, 'ap_invoice', it.id, 'paid', `${it.number} ${it.kind === 'credit_note' ? 'set against' : 'paid by'} ${number}${it.disputed ? ', while it was in dispute' : ''}`);
       }
       await sendMessage(sys, {
         kind: 'remittance', to: t.email, status: 'queued', entity: 'payment', entityId: p.id, supplierId: t.supplier_id, subject: `Remittance advice ${number} from ${c.org.name}`,
-        body: `We have paid ${cash(t.pay, run.currency)} to your account on ${showDate(date)}.\n\n${items.map((it) => `${it.kind === 'credit_note' ? 'Credit note' : 'Invoice'} ${it.supplier_ref}, ${showDate(it.invoice_date)}: ${cash(inOwn(it, 'amount'), run.currency)}`).join('\n')}\n\nTotal ${cash(t.pay, run.currency)}\nOur reference ${number}\n\n${c.org.name}`,
+        body: `We have paid ${cash(t.pay, run.currency)} to your account on ${showDate(o.seen || o.via ? left0 : date)}.\n\n${items.map((it) => `${it.kind === 'credit_note' ? 'Credit note' : 'Invoice'} ${it.supplier_ref}, ${showDate(it.invoice_date)}: ${cash(inOwn(it, 'amount'), run.currency)}`).join('\n')}\n\nTotal ${cash(t.pay, run.currency)}\nOur reference ${number}\n\n${c.org.name}`,
       });
       await automated(sys, 'remittance', 'payment', p.id);
       paid.push(p.id);
     }
     if (asOne) {
-      const j = await post(sys, wholeRun(run, date, shared.map((x) => x.line)));
+      const j = await post(sys, wholeRun(run, dates.get(totals[0].supplier_id)!, shared.map((x) => x.line)));
       await c.db.q('update payments set journal_id = $2 where id = any($1::uuid[])', [paid, j.id]);
       entries.push({ id: j.id, number: j.number, suppliers: totals.map((t) => t.supplier_id), amount: sum(totals, (t) => t.total) });
     }
@@ -678,7 +774,7 @@ export async function releaseRun(ctx: Ctx, runId: string, took: Record<string, n
     const total = sum(totals, (t) => t.pay), left = all.length - totals.length;
     if (left) await askToPay(c, runId); else await c.db.q("update payment_runs set status = 'released', released_at = nb_now(), as_one = $2 where id = $1", [runId, asOne]);
     if (!left) await finishTasks(c, 'pay_run', runId);
-    await audit(c, 'payment_run', runId, left ? 'part_released' : 'released', `${run.number} recorded as paid from ${run.bank}: ${plural(totals.length, 'payment')}${asOne ? ' in one amount' : ''}, ${cash(total, run.currency)}${left ? `, with ${plural(left, 'supplier')} still to pay` : ''}`);
+    await audit(c, 'payment_run', runId, left ? 'part_released' : 'released', `${run.number} recorded as paid from ${run.bank}: ${plural(totals.length, 'payment')}${asOne ? ' in one amount' : ''}, ${cash(total, run.currency)}${left ? `, with ${plural(left, 'supplier')} still to pay` : ''}${bills.length ? `. The bank made it on ${showDate(left0)}, before ${bills[0].supplier_ref} was in the books, so it is entered on ${showDate(bills[0].on)}` : ''}${o.went && totals.some((t) => accounts.get(t.supplier_id)!.since) ? `. ${c.userName} says it went to the accounts that were approved` : ''}`);
     return { payments: paid, total, currency: run.currency, entries, left };
   });
 }
@@ -764,30 +860,32 @@ async function takeFrom(c: Ctx, p: Shared, date: Day, why: string, returned: boo
   return gone;
 }
 /** Stops at what has been paid: whoever is left goes back to being owed, and the run is finished. */
-export async function finishRun(ctx: Ctx, runId: string): Promise<number> {
+export async function finishRun(ctx: Ctx, runId: string, files = 0): Promise<number> {
   need(ctx, 'pay.prepare');
   return inTx(ctx, async (c) => {
-    const run = await one(c, 'select * from payment_runs where org_id = $1 and id = $2 for update', [c.org.id, runId]), left = await runTotals(c, runId);
+    const run = await lockRun(c, runId), left = await runTotals(c, runId);
     if (run.status !== 'approved' || !(await maybe(c, 'select 1 from payments where org_id = $1 and run_id = $2', [c.org.id, runId]))) throw new UserError(`Nobody has been paid from ${run.number} yet. Cancel it instead.`);
-    await notAtBank(c, run as { id: string; number: string });
+    await notAtBank(c, run);
+    await knowsFiles(c, run, files, 'whoever is left in it will still be paid.');
     await c.db.q('update payment_run_items x set included = false from ap_invoices i where x.org_id = $1 and x.run_id = $2 and x.included and i.id = x.invoice_id and i.supplier_id = any($3::uuid[])', [c.org.id, runId, left.map((t) => t.supplier_id)]);
     await c.db.q("update payment_runs set status = 'released', released_at = nb_now(), as_one = false where id = $1", [runId]);
     await finishTasks(c, 'pay_run', runId);
-    await audit(c, 'payment_run', runId, 'finished', `${run.number} finished with ${listed(left.map((t) => t.name))} left out, ${paySaid(run as { currency: string }, left)}`);
+    await audit(c, 'payment_run', runId, 'finished', `${run.number} finished with ${listed(left.map((t) => t.name))} left out, ${paySaid(run, left)}`);
     return left.length;
   });
 }
-async function notAtBank(c: Ctx, run: { id: string; number: string }): Promise<void> {
-  const [x] = await c.db.q<{ name: string }>(`select s.name from bank_payments b join suppliers s on s.id = b.supplier_id where b.org_id = $1 and b.run_id = $2 and ${UNSETTLED} order by s.name limit 1`, [c.org.id, run.id]);
+async function notAtBank(c: Ctx, run: { id: string }, supplierId: string | null = null): Promise<void> {
+  const [x] = await c.db.q<{ name: string }>(`select s.name from bank_payments b join suppliers s on s.id = b.supplier_id where b.org_id = $1 and b.run_id = $2 and ($3::uuid is null or b.supplier_id = $3) and ${UNSETTLED} order by s.name limit 1`, [c.org.id, run.id, supplierId]);
   if (x) throw new UserError(`The payment to ${x.name} is still with the bank. Wait for its answer, or stop it first if nobody has agreed it.`);
 }
-export async function cancelRun(ctx: Ctx, runId: string): Promise<void> {
+export async function cancelRun(ctx: Ctx, runId: string, files = 0): Promise<void> {
   need(ctx, 'pay.prepare');
   await inTx(ctx, async (c) => {
-    const run = await one(c, 'select * from payment_runs where org_id = $1 and id = $2 for update', [c.org.id, runId]);
+    const run = await lockRun(c, runId);
     if (!['proposed', 'approved'].includes(run.status)) throw new UserError(`${run.number} is already ${run.status}.`);
     if (await maybe(c, 'select 1 from payments where org_id = $1 and run_id = $2 and cancelled_on is null', [c.org.id, runId])) throw new UserError(`Some of ${run.number} has been paid, so it can't be cancelled. Finish it without the rest instead.`);
-    await notAtBank(c, run as { id: string; number: string });
+    await notAtBank(c, run);
+    await knowsFiles(c, run, files, 'everybody in it will still be paid.');
     await c.db.q("update payment_runs set status = 'cancelled' where id = $1", [runId]);
     await finishTasks(c, ['approve_run', 'pay_run'], runId, 'cancelled');
     await audit(c, 'payment_run', runId, 'cancelled', `${run.number} cancelled`);

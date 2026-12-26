@@ -69,11 +69,13 @@ describe('who can see and change what', () => {
     await saveSupplier(w.as('assistant'), s, w.supplier.clean);
     await expect(payList(w.as('assistant'), run.id)).rejects.toThrow(/bank details changed/);
     await expect(releaseRun(w.as('assistant'), run.id)).rejects.toThrow(/bank details changed/);
+    // Checking the new ones doesn't put them in place of the account that was approved. A payment made to that one before the change is recorded when somebody says so.
     await verifyBank(w.as('manager'), w.supplier.clean, 'Rang the number on their first invoice');
-    expect(await releaseRun(w.as('assistant'), run.id)).toMatchObject({ payments: [expect.any(String)], total: 34_800, currency: 'GBP' });
+    await expect(payList(w.as('assistant'), run.id)).rejects.toThrow(/bank details changed/);
+    expect(await releaseRun(w.as('assistant'), run.id, {}, { went: true })).toMatchObject({ payments: [expect.any(String)], total: 34_800, currency: 'GBP' });
     // Afterwards the list still shows where the money went, whatever happens to the supplier's record.
     await saveSupplier(w.as('assistant'), { ...s, accountNumber: '99990000' }, w.supplier.clean);
-    expect((await payList(w.as('assistant'), run.id)).lines.map((l) => l.account)).toEqual(['87654321']);
+    expect((await payList(w.as('assistant'), run.id)).lines.map((l) => l.account)).toEqual(['12345678']);
 
     const o = await request('Paper'), d = await decideRequisition(w.as('holder'), o.id, true), [l] = await w.db.q('select id from po_lines where po_id = $1', [d.poId]);
     await recordReceipt(w.as('staff'), d.poId!, [{ poLineId: l.id, qty: 2 }]);

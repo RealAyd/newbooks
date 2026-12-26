@@ -75,8 +75,8 @@ test('it is paid only after a second person approves', async () => {
   await grace.getByRole('button', { name: /^Approve £/ }).click();
   await said(grace, 'Approved');
   await priya.reload();
-  const list = await priya.request.get(`/api/runs/${run.split('/').pop()}`);
-  expect(list.status()).toBe(200); const lines = (await list.text()).trim().split(/\r?\n/).map((l) => l.split(','));
+  const [list] = await Promise.all([priya.waitForEvent('download'), priya.getByRole('button', { name: 'Download the file for the bank' }).click()]);
+  const lines = (await (await list.createReadStream()).toArray()).join('').trim().split(/\r?\n/).map((l) => l.split(','));
   // The bank's own layout: 85 fields to a payment, with the run's number on both statements.
   const theirs = lines.find((l) => l.some((f) => f.startsWith('Northlight')))!; expect(theirs).toHaveLength(85); expect(theirs.filter((f) => /^RUN-\d{5}$/.test(f))).toHaveLength(2);
   priya.once('dialog', (d) => d.accept());

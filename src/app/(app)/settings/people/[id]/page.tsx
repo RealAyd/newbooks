@@ -24,7 +24,7 @@ export default async function Person({ params }: { params: Promise<{ id: string 
       {may && p.active && <Sect title="They can't sign in?">{c.org.settings.demo ? <Note>People in the demonstration sign in with one click and have no password.</Note> : p.elsewhere ? <Note>{`${p.name} also uses NewBooks for another organisation, so only they can change their password.`}</Note> : <Open label="Give them a new password"><Form act={password}><input type="hidden" name="id" value={id} /><Secret label="New password" hint="Check it is really them who asked. They will be signed out everywhere, and choose their own when they next sign in." fresh suggest /><div className="buttons"><Send>Set this password</Send></div></Form></Open>}</Sect>}
       <Sect title="Waiting for them"><Table caption="Open work" rows={work} cols={[{ key: 'title', label: 'What', wide: true }, { key: 'due_on', label: 'Due', cell: (t) => showDate(t.due_on) }]} empty="Nothing is waiting for them by name." /></Sect>
     </div><div>
-      <Sect title="Details"><Facts items={[['Email', p.email], ['Role', ROLES[p.role as Role]], ['Department', p.department], ['Supplier', p.supplier], ['Approves up to', r?.limit && p.approval_limit ? money(p.approval_limit, { round: true }) : null]]} /></Sect>
+      <Sect title="Details"><Facts items={[['Email', p.email], ['Role', ROLES[p.role as Role]], ['Department', p.department], ['Supplier', p.supplier], ['Approves up to', r?.limit && p.active ? (p.approval_limit ? money(p.approval_limit, { round: true }) : 'Nothing') : null]]} /></Sect>
       <Sect title="Changes to their access">{events.length ? <History events={events} /> : <p className="empty">None recorded.</p>}</Sect>
     </div></div>
   </Page>;

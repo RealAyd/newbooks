@@ -1,4 +1,4 @@
-import { ROLES, UserError, byOnePerson } from '../context';
+import { ROLES, UserError, byOnePerson, can } from '../context';
 import { EFFORT } from '../core';
 import { byAccount } from '../domain/budgets';
 import { contracts, noticeBy, unusedCost, worthReviewing } from '../domain/contracts';
@@ -144,7 +144,7 @@ export const CONTROL: Report[] = [
   } },
   { id: 'access', area: 'Audit', title: 'Who can do what', what: 'Everyone with access, their role and how much they can approve', needs: [], allow: 'audit.view', async run(ctx) {
     const rows = await ctx.db.q<any>("select u.name, u.email, m.role, m.approval_limit, m.active, d.name as department, s.name as supplier from memberships m join users u on u.id = m.user_id left join departments d on d.id = m.department_id left join suppliers s on s.id = m.supplier_id where m.org_id = $1 order by m.active desc, u.name, u.email", [ctx.org.id]);
-    return make(rows.map((r) => ({ ...r, role: ROLES[r.role as keyof typeof ROLES] ?? r.role, where: r.supplier ?? r.department, access: r.active ? 'Active' : 'Removed', approval_limit: r.approval_limit || null })), [col('name', 'Name'), col('email', 'Email'), col('role', 'Role'), col('where', 'Department or supplier'), col('approval_limit', 'Can approve up to', 'money'), col('access', 'Access')], { notes: byOnePerson(ctx.org) ? ['Settings say that one person runs everything here. They can approve what they prepared for as long as nobody else can, and the report called Who approved what shows each time they did.'] : undefined });
+    return make(rows.map((r) => ({ ...r, role: ROLES[r.role as keyof typeof ROLES] ?? r.role, where: r.supplier ?? r.department, access: r.active ? 'Active' : 'Removed', approval_limit: can(r.role, 'req.approve') ? r.approval_limit : null })), [col('name', 'Name'), col('email', 'Email'), col('role', 'Role'), col('where', 'Department or supplier'), col('approval_limit', 'Can approve up to', 'money'), col('access', 'Access')], { notes: byOnePerson(ctx.org) ? ['Settings say that one person runs everything here. They can approve what they prepared for as long as nobody else can, and the report called Who approved what shows each time they did.'] : undefined });
   } },
 
   { id: 'work-removed', area: 'Time saved', title: 'Work NewBooks has done', what: 'Every task done without anyone typing it, and the time it would have taken', needs: ['range'], allow: 'reports.view', async run(ctx, p) {

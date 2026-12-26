@@ -16,5 +16,5 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
     const data = book ?? await asPowerPoint(p, host ? `${way}://${host}` : undefined);
     await packTaken(c, p.period, as === 'pptx' ? 'a presentation' : 'a workbook');
     return file(`${p.organisation}, ${p.name}.${as}`, as === 'pptx' ? 'application/vnd.openxmlformats-officedocument.presentationml.presentation' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', data);
-  });
+  }, true);
 }

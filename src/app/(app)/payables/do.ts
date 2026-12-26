@@ -6,7 +6,7 @@ import { heard } from '@/server/core';
 import type { InvoiceIn } from '@/server/domain/payables';
 import { acceptDifference, approveRun, cancelRun, captureInvoice, decideInvoice, declineRun, finishRun, proposeRun, recodeInvoice, refuseBank, rejectInvoice, releaseRun, saveSupplier, setDispute, toggleRunItem, verifyBank } from '@/server/domain/payables';
 import { enterChecked, setAside, unsent, upload } from '@/server/domain/mail';
-import { followPayments, payAtBank, stopAtBank } from '@/server/domain/paying';
+import { followPayments, payAtBank, runFile, stopAtBank } from '@/server/domain/paying';
 import { isId, me } from '@/server/session';
 import { HOME, cash } from '@/lib/currency';
 import { money } from '@/lib/money';
@@ -37,7 +37,7 @@ export async function accept(f: FormData): Promise<Said> {
 }
 const WRITTEN = ' A message to the supplier is ready for you to check.';
 export async function dispute(f: FormData): Promise<Said> {
-  return act(f, async (c, v) => { const on = v.text('on') === 'yes', tell = on && v.yes('tell'); await setDispute(c, v.id(), on, v.text('reason'), tell); return on ? `Marked as in dispute. It won't be paid until the dispute is settled.${tell ? WRITTEN : ''}` : 'The dispute is settled, and the invoice has been checked again.'; });
+  return act(f, async (c, v) => { const on = v.text('on') === 'yes', tell = on && v.yes('tell'), left = await setDispute(c, v.id(), on, v.text('reason'), tell); return on ? `Marked as in dispute. ${left || 'It won\'t be paid until the dispute is settled.'}${tell ? WRITTEN : ''}` : 'The dispute is settled, and the invoice has been checked again.'; });
 }
 export async function reject(f: FormData): Promise<Said> { return act(f, async (c, v) => { const tell = v.yes('tell'); await rejectInvoice(c, v.id(), v.text('reason'), tell); return `Rejected. It won't be paid.${tell ? WRITTEN : ''}`; }); }
 export async function recode(f: FormData): Promise<Said> {
@@ -46,7 +46,7 @@ export async function recode(f: FormData): Promise<Said> {
 export async function propose(f: FormData): Promise<Said> {
   return act(f, async (c, v) => { const r = await proposeRun(c, v.day('on', 'The payment date'), v.id('bank', 'the account to pay from'), v.dayOr('upto') ?? undefined, v.text('currency') || undefined); return { go: `/payables/runs/${r.id}`, said: `${r.number} proposes ${cash(r.total, r.currency)} across ${r.count} item${r.count === 1 ? '' : 's'}.` }; });
 }
-export async function toggle(f: FormData): Promise<Said> { return act(f, async (c, v) => { const on = v.text('on') === 'yes'; await toggleRunItem(c, v.id('run'), v.id('item'), on); return on ? 'Put back into the run.' : 'Taken out of the run.'; }); }
+export async function toggle(f: FormData): Promise<Said> { return act(f, (c, v) => toggleRunItem(c, v.id('run'), v.id('item'), v.text('on') === 'yes', v.count('seen'))); }
 export async function decideRun(f: FormData): Promise<Said> {
   return act(f, async (c, v) => {
     if (v.text('do') === 'approve') { await approveRun(c, v.id()); return 'Approved. It can now be paid.'; }
@@ -57,16 +57,19 @@ export async function decideRun(f: FormData): Promise<Said> {
 export async function release(f: FormData): Promise<Said> {
   return act(f, async (c, v) => {
     const took = Object.fromEntries(v.all('payee').filter(isId).map((id) => [id, v.money(`took:${id}`, 'What the bank took')]));
-    const some = v.text('some') === 'yes', r = await releaseRun(c, v.id(), took, { date: v.dayOr('date') ?? undefined, asOne: v.text('one') ? v.text('one') === 'yes' : undefined, suppliers: some ? v.all('supplier').filter(isId) : undefined }), n = r.payments.length, not = await unsent(c, 'remittance', r.payments);
+    const some = v.text('some') === 'yes', r = await releaseRun(c, v.id(), took, { date: v.dayOr('date') ?? undefined, asOne: v.text('one') ? v.text('one') === 'yes' : undefined, went: v.yes('went'), suppliers: some ? v.all('supplier').filter(isId) : undefined }), n = r.payments.length, not = await unsent(c, 'remittance', r.payments);
     return `${cash(r.total, r.currency)} recorded as paid to ${n} supplier${n === 1 ? '' : 's'}${r.left ? `, with ${r.left} still to pay` : ''}. ${not ? `${not.ids.length < n ? 'Some remittance advice' : 'Remittance advice'} hasn't been sent. ${not.why}.` : 'Remittance advice is on its way.'}`;
   });
 }
 /** Sets one payment up at the bank, and takes the person there to agree it. */
-export async function bankPay(f: FormData): Promise<Said> { return act(f, async (c, v) => ({ leave: await payAtBank(c, v.id(), v.id('supplier', 'a supplier')) })); }
+export async function bankPay(f: FormData): Promise<Said> { return act(f, async (c, v) => ({ leave: await payAtBank(c, v.id(), v.id('supplier', 'a supplier'), v.count('seen')) })); }
+export async function bankFile(f: FormData): Promise<Said> {
+  return act(f, async (c, v) => { const { name, type, text, upload } = await runFile(c, v.id(), v.count('seen')); return { save: { name, type, text }, said: upload ? 'The file is in your downloads. Upload it at your bank once.' : 'The list is in your downloads.' }; });
+}
 export async function stopBank(f: FormData): Promise<Said> { return act(f, async (c, v) => (await stopAtBank(c, v.id())).said); }
 export async function checkBank(f: FormData): Promise<Said> { return act(f, async (c, v) => { need(c, 'pay.prepare'); return (await followPayments(c, v.id())).join(' ') || 'Nothing is waiting at the bank.'; }); }
-export async function finish(f: FormData): Promise<Said> { return act(f, async (c, v) => { const n = await finishRun(c, v.id()); return `Finished. ${n === 1 ? 'The supplier who wasn\'t paid' : `The ${n} suppliers who weren't paid`} can go into another run.`; }); }
-export async function cancel(f: FormData): Promise<Said> { return act(f, async (c, v) => { await cancelRun(c, v.id()); return 'Cancelled. The invoices can go into another run.'; }); }
+export async function finish(f: FormData): Promise<Said> { return act(f, async (c, v) => { const n = await finishRun(c, v.id(), v.count('seen')); return `Finished. ${n === 1 ? 'The supplier who wasn\'t paid' : `The ${n} suppliers who weren't paid`} can go into another run.`; }); }
+export async function cancel(f: FormData): Promise<Said> { return act(f, async (c, v) => { await cancelRun(c, v.id(), v.count('seen')); return 'Cancelled. The invoices can go into another run.'; }); }
 export async function supplier(f: FormData): Promise<Said> {
   return act(f, async (c, v) => {
     const old = v.idOrNone('id'), terms = v.number('terms', 'Payment terms');

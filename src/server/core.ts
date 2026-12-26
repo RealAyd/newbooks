@@ -1,6 +1,6 @@
 import type { Ctx, Org, Permission, Role } from './context';
-import { ROLES, UserError, allowed, asSystem, byOnePerson, can } from './context';
-import { type Day, showDate } from '@/lib/dates';
+import { LookAgain, ROLES, UserError, allowed, asSystem, byOnePerson, can } from './context';
+import { type Day, dayOf, showDate } from '@/lib/dates';
 
 /** Exactly one row, or a clear message. Always scoped by the caller's SQL to ctx.org.id. */
 export async function one<T = any>(ctx: Ctx, sql: string, params: unknown[], missing = 'That record was not found.'): Promise<T> {
@@ -200,4 +200,16 @@ export async function sendMessage(ctx: Ctx, m: NewMessage): Promise<string> {
      values ($1,'out',$2,$3,$4,$5,$6::text,$7,$8,$9,$10,$11,$12,$13, case when $6::text = 'queued' then nb_now() end) returning id`,
     [ctx.org.id, m.kind, m.to, m.subject, m.body, noEmail(ctx, '', m.to) ? 'draft' : m.status, m.entity ?? null, m.entityId ?? null, m.supplierId ?? null, m.customerId ?? null, m.replyTo ?? null, ctx.system ? 'system' : 'user', ctx.today]);
   return r.id;
+}
+
+// Files for the bank ------------------------------------------------------------------------------
+
+/**
+ * A file that has been made may be at the bank already, and nothing here can see that. Whoever wants to go on has to have been told about
+ * every one of them, so `seen` is how many the page they decided from had told them about.
+ */
+export async function knowsFiles(c: Ctx, run: { number: string; files: number; filed_at: string | null; filed_by: string | null }, seen: number, risk: string): Promise<void> {
+  if (run.files <= seen) return;
+  const who = (await maybe<{ name: string }>(c, 'select name from users where id = $1', [run.filed_by]))?.name ?? 'NewBooks', on = run.filed_at ? ` on ${showDate(dayOf(run.filed_at))}` : '';
+  throw new LookAgain(`${run.files === 1 ? `A file has been made for ${run.number}, by ${who}${on}` : `${run.files} files have been made for ${run.number}, the last by ${who}${on}`}. If it has gone to the bank, ${risk}`);
 }

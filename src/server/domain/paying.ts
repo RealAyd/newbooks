@@ -1,12 +1,12 @@
 import { randomInt, randomUUID } from 'node:crypto';
-import { type Ctx, UserError, allowed, asSystem, inTx, need } from '../context';
-import { audit, maybe, one } from '../core';
+import { type Ctx, LookAgain, UserError, allowed, asSystem, inTx, need } from '../context';
+import { audit, knowsFiles, maybe, one } from '../core';
 import { type Seen, asking, callOff, look, setUp } from '../connect/bank-pay';
 import { Outside } from '../connect/reach';
 import { missing, practises } from '../connect/services';
 import { type Asked, LAYOUTS, type Layout, type Made, type Payee, bacsDays, makeFile } from '../paying/files';
 import { employer } from './pay-records';
-import { type PayLine, UNSETTLED, askToPay, payList, releaseRun } from './payables';
+import { type PayLine, UNSETTLED, askToPay, payList, releaseRun, toPay } from './payables';
 import { wageList } from './payroll';
 import { type Day, showDate } from '@/lib/dates';
 import { HOME, cash } from '@/lib/currency';
@@ -43,27 +43,30 @@ const fileOf = (r: RunRow, p: FilePlan, from: From, o: { us: string; day: Day; t
 const RUN = 'select r.id, r.number, r.as_one, r.files, r.filed_at, r.filed_by, r.arrives_on, u.name as by, r.pay_date, r.status, r.currency as run_currency, b.name, b.sort_code, b.account_number, b.currency, b.pay_file, b.pay_as_one, b.service_user from payment_runs r join bank_accounts b on b.id = r.bank_account_id left join users u on u.id = r.filed_by where r.org_id = $1 and r.id = $2';
 type SupplierRun = RunRow & From & { pay_date: Day; status: string; run_currency: string };
 const forFile = (l: PayLine): Payee => ({ name: l.name, sort: l.sort_code, account: l.account, amount: l.amount, reference: l.reference });
-/** What the file for a run would be, for the page that offers it. */
+/** A file as it is handed over. */
+export interface Handed extends Made { /** It is in the bank's own layout, to be uploaded there, and not a list to read. */ upload: boolean }
+/** What the file for a run would be, for the page that offers it, and whether there has been one. */
 export async function filePlan(ctx: Ctx, runId: string): Promise<FilePlan> {
-  const r = await one<SupplierRun>(ctx, RUN, [ctx.org.id, runId]), lines = (await payList(ctx, runId)).lines.map(forFile);
+  const r = await one<SupplierRun>(ctx, RUN, [ctx.org.id, runId]), lines = (await toPay(ctx, runId)).lines.map(forFile);
   return planOf(ctx, r, r, r.run_currency, r.pay_date, lines, r.pay_as_one);
 }
-/** The file that makes a run's payments at the bank, or the plain list where the bank's own layout isn't known. */
-export async function runFile(ctx: Ctx, runId: string): Promise<Made> {
+/** The file that makes a run's payments at the bank, or the plain list where the bank's own layout isn't known. `seen` is how many files whoever asks has been told about. */
+export async function runFile(ctx: Ctx, runId: string, seen?: number): Promise<Handed> {
   if (!allowed(ctx, 'pay.approve')) need(ctx, 'pay.prepare');
   return inTx(ctx, async (c) => {
     const r = await one<SupplierRun>(c, `${RUN} for update of r`, [c.org.id, runId], 'That payment run was not found.'), { number, currency, lines } = await payList(c, runId);
+    if (r.status === 'approved' && seen !== undefined) await knowsFiles(c, r, seen, 'uploading another would pay everybody twice.');
     // Once it has been paid this is only a record of where the money went.
     if (r.status === 'released' || currency !== HOME || lines.some((l) => l.iban)) {
       const abroad = currency !== HOME || lines.some((l) => l.iban);
       if (r.status !== 'released') await filed(c, 'payment_runs', 'payment_run', r, { day: r.pay_date, asOne: null, what: 'Payment list', n: lines.length, total: cash(sum(lines, (l) => l.amount), currency) });
-      return { name: `${number} payments.csv`, type: 'text/csv', day: r.pay_date, asOne: false, text: toCsv([['Name', 'Sort code', 'Account number', ...(abroad ? ['IBAN or account abroad', 'BIC', 'Currency'] : []), 'Amount', 'Reference'], ...lines.map((l) => [l.name, dashed(l.sort_code), l.account, ...(abroad ? [l.iban, l.bic, currency] : []), (l.amount / 100).toFixed(2), l.reference])]) };
+      return { upload: false, name: `${number} payments.csv`, type: 'text/csv', day: r.pay_date, asOne: false, text: toCsv([['Name', 'Sort code', 'Account number', ...(abroad ? ['IBAN or account abroad', 'BIC', 'Currency'] : []), 'Amount', 'Reference'], ...lines.map((l) => [l.name, dashed(l.sort_code), l.account, ...(abroad ? [l.iban, l.bic, currency] : []), (l.amount / 100).toFixed(2), l.reference])]) };
     }
     const open = await c.db.q<{ name: string }>(`select s.name from bank_payments b join suppliers s on s.id = b.supplier_id where b.org_id = $1 and b.run_id = $2 and ${UNSETTLED} order by s.name`, [c.org.id, runId]);
     if (open.length) throw new UserError(`A payment to ${listed(open.map((x) => x.name))} is already set up at the bank from here, so a file would pay it twice. Wait for the bank's answer, or stop it first.`);
     const p = planOf(c, r, r, currency, r.pay_date, lines.map(forFile), r.pay_as_one), made = fileOf(r, p, r, { us: c.org.name, day: r.pay_date, today: c.today, wages: false, payees: lines.map(forFile) });
     await filed(c, 'payment_runs', 'payment_run', r, { day: made.day, asOne: p.layout === 'list' ? null : made.asOne, what: p.layout === 'list' ? 'Payment list' : `File for ${p.name}`, n: lines.length, total: money(sum(lines, (l) => l.amount)) });
-    return made;
+    return { ...made, upload: p.layout !== 'list' };
   });
 }
 /** Remembers that a file was made, by whom and with what in it, so that the same payments aren't sent to the bank twice without anybody noticing. */
@@ -86,16 +89,18 @@ export async function wagePlan(ctx: Ctx, runId: string): Promise<FilePlan> {
   const w = await wages(ctx, runId);
   return planOf(ctx, w.r, w.from, HOME, w.r.bank_day, reachable(w.payees), !w.each);
 }
-export async function wageFile(ctx: Ctx, runId: string): Promise<Made> {
-  need(ctx, 'payroll.view');
+export async function wageFile(ctx: Ctx, runId: string, seen?: number): Promise<Handed> {
+  // It says that somebody is about to pay, so it is for those who do, and not for everybody who can read the payroll.
+  need(ctx, 'payroll.run');
   return inTx(ctx, async (c) => {
     await c.db.q('select 1 from pay_runs where org_id = $1 and id = $2 for update', [c.org.id, runId]);
-    const w = await wages(c, runId), p = planOf(c, w.r, w.from, HOME, w.r.bank_day, reachable(w.payees), !w.each), list = p.layout === 'list', payees = list ? w.payees : reachable(w.payees);
+    const w = await wages(c, runId); if (w.r.status === 'approved' && seen !== undefined) await knowsFiles(c, w.r, seen, 'uploading another would pay everybody twice.');
+    const p = planOf(c, w.r, w.from, HOME, w.r.bank_day, reachable(w.payees), !w.each), list = p.layout === 'list', payees = list ? w.payees : reachable(w.payees);
     if (!payees.length && !list) throw new UserError('Nobody left to pay has a bank account on this pay run.');
     const made = fileOf(w.r, p, w.from, { us: c.org.name, day: w.r.bank_day, today: c.today, wages: true, payees });
     // Everybody has to be in the file before the statement can be expected to show them all as one amount.
     if (w.r.status === 'approved') await filed(c, 'pay_runs', 'pay_run', w.r, { day: made.day, asOne: list ? null : made.asOne, what: list ? 'Payment list' : `File for ${p.name}`, n: payees.length, total: money(sum(payees, (x) => x.amount)) });
-    return { ...made, name: list ? `${w.r.number} pay.csv` : made.name };
+    return { ...made, upload: !list, name: list ? `${w.r.number} pay.csv` : made.name };
   });
 }
 
@@ -123,7 +128,7 @@ export const whyFailed = (reason: string | null): string => (reason && Object.ha
  * Sets up the payment to one supplier at the bank, and gives the page where the person agrees it. If an earlier try got no answer, the
  * very same thing is asked again, which gives the same payment back and never a second one.
  */
-export async function payAtBank(ctx: Ctx, runId: string, supplierId: string): Promise<string> {
+export async function payAtBank(ctx: Ctx, runId: string, supplierId: string, files = 0): Promise<string> {
   need(ctx, 'pay.prepare');
   const closed = paysClosed(ctx); if (closed) throw new UserError(closed);
   const [me] = await ctx.db.q<{ name: string; email: string }>('select name, email from users where id = $1', [ctx.userId]);
@@ -139,6 +144,7 @@ export async function payAtBank(ctx: Ctx, runId: string, supplierId: string): Pr
     const had = await maybe<BankPayment>(c, `${PAYMENTS} and b.run_id = $2 and b.supplier_id = $3 and b.status <> 'failed'`, [c.org.id, runId, supplierId]);
     if (had && had.status !== 'asking') throw new UserError(had.status === 'waiting' ? `The payment to ${l.name} is waiting to be agreed at the bank. Stop it before you start another.` : `The bank already has the payment to ${l.name}.`);
     if (had) return had;
+    await knowsFiles(c, run as RunRow, files, `this would pay ${l.name} twice.`);
     const practice = practises(c.org), asked = asking(me, { name: l.name, sort: l.sort_code, account: l.account, amount: l.amount, reference: l.reference }, practice);
     const [n] = await c.db.q<{ id: string }>('insert into bank_payments (org_id, run_id, supplier_id, amount, to_name, to_sort_code, to_account, reference, practice, idempotency, asked, started_by) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) returning id', [c.org.id, runId, supplierId, l.amount, l.name, l.sort_code, l.account, l.reference, practice, randomUUID(), JSON.stringify(asked), c.userId]);
     await audit(c, 'payment_run', runId, 'bank_started', `Payment of ${money(l.amount)} to ${l.name} set up at the bank, to be agreed there`);
@@ -146,10 +152,16 @@ export async function payAtBank(ctx: Ctx, runId: string, supplierId: string): Pr
   });
   try {
     const { id, page } = await setUp(ctx, { key: p.idempotency, body: wordFor(p.asked), practice: p.practice });
-    await ctx.db.q("update bank_payments set their_id = $2, status = 'waiting', problem = null, looked_at = nb_now() where id = $1 and status = 'asking'", [p.id, id]);
-    return page;
+    if ((await ctx.db.q("update bank_payments set their_id = $2, status = 'waiting', problem = null, looked_at = nb_now() where id = $1 and status = 'asking' returning id", [p.id, id])).length) return page;
+    // Somebody else has done something with it since. If they asked at the same moment, theirs is this same payment.
+    const now = await one<BankPayment>(ctx, `${PAYMENTS} and b.id = $2`, [ctx.org.id, p.id]);
+    if (now.status === 'waiting' && now.their_id === id) return page;
+    // It was stopped before the bank had answered. Nobody is given the page, and it is called off there too in case it is found another way.
+    await callOff(ctx, id, randomUUID(), p.practice).catch((e) => { if (!(e instanceof UserError)) throw e; });
+    throw new LookAgain(`The payment to ${p.name} was stopped while it was being set up, so nothing has been paid.`);
   } catch (e) {
     if (!(e instanceof UserError)) throw e;
+    if (e instanceof LookAgain) throw e;
     // Refused outright, nothing exists there. With no answer it might, so it stays as it is to be asked for again.
     const lost = e instanceof Outside && (e.unknown || e.status === null || e.status === 429 || e.status >= 500);
     await ctx.db.q(lost ? 'update bank_payments set problem = $2 where id = $1' : "update bank_payments set status = 'failed', settled_at = nb_now(), problem = $2 where id = $1 and status = 'asking'", [p.id, e.message]);
