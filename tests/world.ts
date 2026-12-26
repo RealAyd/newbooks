@@ -123,9 +123,9 @@ export async function totalsOff(db: Db): Promise<string[]> {
   return rows.map((r) => `Daily total ${r.what} on ${r.date} for account ${r.account_id}: ${r.debit} and ${r.credit}`);
 }
 const LONG_SALES = `select * from (
-  select i.id, (case when i.kind = 'credit_note' then -1 else 1 end) * (i.gross - coalesce((select sum(a.amount) from ar_allocations a left join receipts x on x.id = a.receipt_id where (a.invoice_id = i.id or a.credit_id = i.id) and a.date <= $2 and (x.cancelled_on is null or x.cancelled_on > $2)), 0)) as left
+  select i.id, (case when i.kind = 'credit_note' then -1 else 1 end) * (i.gross - coalesce((select sum(case when a.invoice_id = i.id then a.amount else a.from_amount end) from ar_allocations a left join receipts x on x.id = a.receipt_id where (a.invoice_id = i.id or a.credit_id = i.id) and a.date <= $2 and (x.cancelled_on is null or x.cancelled_on > $2)), 0)) as left
   from ar_invoices i join journals j on j.id = i.journal_id where i.org_id = $1 and j.date <= $2
-  union all select r.id, -(r.amount - coalesce((select sum(a.amount) from ar_allocations a where a.receipt_id = r.id and a.date <= $2), 0))
+  union all select r.id, -(r.amount - coalesce((select sum(a.from_amount) from ar_allocations a where a.receipt_id = r.id and a.date <= $2), 0))
   from receipts r join journals j on j.id = r.journal_id where r.org_id = $1 and j.date <= $2 and (r.cancelled_on is null or r.cancelled_on > $2)) x where x.left <> 0`;
 const LONG_BILLS = `select * from (
   select i.id, (case when i.kind = 'credit_note' then -1 else 1 end) * i.gross - coalesce((select sum(a.amount) from payment_allocations a join payments p on p.id = a.payment_id join journals pj on pj.id = p.journal_id where a.invoice_id = i.id and pj.date <= $2 and (p.cancelled_on is null or p.cancelled_on > $2)), 0) as left

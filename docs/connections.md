@@ -10,6 +10,7 @@ NewBooks can work with services outside it. None is connected until someone in t
 - [Bank feed](#bank-feed)
 - [Xero](#xero)
 - [Stripe](#stripe)
+- [Exchange rates](#exchange-rates)
 - [What is kept](#what-is-kept)
 - [The practice copies](#the-practice-copies)
 
@@ -193,6 +194,12 @@ What to know before relying on it:
 - NewBooks doesn't take payments. It makes no payment links and no charges, and nothing here can move money.
 - If the key is deleted at Stripe, NewBooks asks for a new one. With the new one it carries on from the last line it had.
 - It was written for the version of Stripe's API dated `2026-12-16.endive`, and says so with every question.
+
+## Exchange rates
+
+There is nothing to set up. Once an organisation switches on another currency, NewBooks asks HMRC each month for the [rates it publishes](https://www.trade-tariff.service.gov.uk/exchange_rates), from `www.trade-tariff.service.gov.uk`. It asks for the whole month's file, so HMRC isn't told which currencies are used or by whom. It does see this server's address and the name NewBooks.
+
+A server that can't reach HMRC asks somebody in finance instead. They can download the file and give it to NewBooks under **Exchange rates**, or type a rate.
 
 ## What is kept
 

@@ -14,6 +14,7 @@ export function Slips({ slips, on }: { slips: Slip[]; on?: string }) {
       <span className="slip-body">{s.lines.slice(0, 3).map((l, j) => <span key={j}>{l}</span>)}{s.lines.length > 3 && <span>{`and ${s.lines.length - 3} more`}</span>}</span>
       {s.who && <span className="slip-who">{s.who}</span>}
       <span className="slip-foot"><span>{showDate(s.date)}</span>{s.amount !== null && <b>{money(s.amount)}</b>}</span>
+      {s.own && <span className="slip-own">{s.own}</span>}
     </>;
     return <li key={i} className={`slip part-${PART[s.stage]} is-${s.state}${s.number || s.state === 'done' ? '' : ' blank'}${here ? ' here' : ''}`}>{s.href && !here ? <Link href={s.href}>{inside}</Link> : <div aria-current={here ? 'step' : undefined}>{inside}</div>}</li>;
   })}</ol>;

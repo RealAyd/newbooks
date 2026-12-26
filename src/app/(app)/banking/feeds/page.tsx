@@ -11,6 +11,7 @@ import { allowed } from '@/server/context';
 import { type BankLink, type Feed, bankLinks, cardLink, cardsClosed, feedsClosed, isCardBalance } from '@/server/domain/feeds';
 import { screen } from '@/server/session';
 import { showDate, startOfMonth } from '@/lib/dates';
+import { cash } from '@/lib/currency';
 import { money } from '@/lib/money';
 
 const numbers = (f: Feed): string => [f.sort_code?.replace(/(\d\d)(\d\d)(\d\d)/, '$1-$2-$3'), f.account_number].filter(Boolean).join(' ');
@@ -23,7 +24,7 @@ function State({ b }: { b: BankLink }) {
 export default async function Feeds() {
   const c = await screen('bank.view', 'banking'), [all, every, card] = await Promise.all([bankLinks(c), bankList(c), cardLink(c)]), manage = allowed(c, 'settings.manage'), process = allowed(c, 'bank.process'), closed = feedsClosed(c), practice = practises(c.org);
   // The balance at Stripe is kept as a bank account, but it isn't one that a bank's lines could go to, even after Stripe is stopped.
-  const banks = every.filter((b) => b.id !== card?.bank?.id && !isCardBalance({ name: b.label })), cardsOn = card?.link.status === 'on', noCard = cardsClosed(c);
+  const banks = every.filter((b) => b.id !== card?.bank?.id && !isCardBalance({ name: b.label })), pounds = banks.filter((b) => b.currency === 'GBP'), cardsOn = card?.link.status === 'on', noCard = cardsClosed(c);
   const name = new Map(every.map((b) => [b.id, b.label])), taken = new Set(all.flatMap((b) => b.feeds.map((f) => f.bank_account_id))), free = banks.filter((b) => !taken.has(b.id)), fed = cardsOn || all.some((b) => b.link.status === 'on' && !b.over && b.feeds.some((f) => f.bank_account_id));
   return <Page title="Bank feeds" back={{ href: '/banking', label: 'Bank accounts' }} actions={process && fed && <Form act={fetchNow} className="plain-form" label="Fetch the latest lines"><Send kind="plain">Fetch the latest lines</Send></Form>}
     lead={`Once somebody has agreed at the bank, its lines come here by themselves every morning. NewBooks reads them through ${PROVIDER}, which the Financial Conduct Authority has authorised to. Nothing here can move money.`}>
@@ -35,12 +36,12 @@ export default async function Feeds() {
         <Facts items={[['Since', `${when(l.started_at)}${l.by ? `, by ${l.by}` : ''}`], !!l.ends_on && [b.over ? 'Ended on' : 'May share until', showDate(l.ends_on)], !!l.ends_on && !b.over && b.left !== null && ['Days left', String(b.left)]]} />
         {l.problem && <Note tone="bad">{l.problem}</Note>}
         {b.over && <Note tone="hold">{`A bank lets its accounts be read for 90 days at a time. Nothing has come since ${showDate(l.ends_on)}. ${manage ? 'Say that it may carry on, and the lines since then come at once.' : 'Somebody who manages settings can say that it may carry on.'}`}</Note>}
-        <ul className="checks close">{b.feeds.map((f) => <li key={f.id}><span><b>{f.name}</b><small>{[numbers(f), f.bank_account_id ? `Its lines go to ${name.get(f.bank_account_id) ?? 'a bank account'}, from ${showDate(f.from_day)} on.${f.fetched_at ? ` The last came ${when(f.fetched_at)}.` : ''}${f.balance !== null ? ` The bank says ${money(f.balance)} is in it.` : ''}` : f.ignored ? 'Left alone, because it isn\'t kept here.' : 'Nobody has said which bank account this is.', f.problem].filter(Boolean).join('. ').replace(/\.\./g, '.')}</small></span>
+        <ul className="checks close">{b.feeds.map((f) => <li key={f.id}><span><b>{f.name}</b><small>{[numbers(f), f.bank_account_id ? `Its lines go to ${name.get(f.bank_account_id) ?? 'a bank account'}, from ${showDate(f.from_day)} on.${f.fetched_at ? ` The last came ${when(f.fetched_at)}.` : ''}${f.balance !== null ? ` The bank says ${cash(f.balance, f.currency)} is in it.` : ''}` : f.ignored ? 'Left alone, because it isn\'t kept here.' : 'Nobody has said which bank account this is.', f.problem].filter(Boolean).join('. ').replace(/\.\./g, '.')}</small></span>
           {manage && l.status === 'on' && (f.bank_account_id || f.ignored) && <Form act={unplace} className="plain-form" label={`Stop ${f.name}`} sure={f.bank_account_id ? `Stop bringing in lines for ${f.name}? The ones that came stay.` : undefined}><input type="hidden" name="feed" value={f.id} /><Send kind="link" small>{f.bank_account_id ? 'Stop' : 'Use it after all'}</Send></Form>}</li>)}</ul>
-        {manage && l.status === 'on' && waiting.map((f) => <Form key={f.id} act={place} label={`Where ${f.name} goes`}><input type="hidden" name="feed" value={f.id} />
-          <div className="row"><Field label={`${f.name}${numbers(f) ? `, ${numbers(f)},` : ''} is`}><select name="to" defaultValue={free[0]?.id ?? 'none'}><Options list={free} /><option value="none">Not a bank account that is kept here</option></select></Field>
+        {manage && l.status === 'on' && waiting.map((f) => { const fits = free.filter((b) => b.currency === f.currency); return <Form key={f.id} act={place} label={`Where ${f.name} goes`}><input type="hidden" name="feed" value={f.id} />
+          <div className="row"><Field label={`${f.name}${numbers(f) ? `, ${numbers(f)},` : ''} is`}><select name="to" defaultValue={fits[0]?.id ?? 'none'}><Options list={fits} /><option value="none">Not a bank account that is kept here</option></select></Field>
             <Field label="Bring in lines from" hint="The day after the last line already on its statement, or later"><input type="date" name="from" defaultValue={c.today} max={c.today} /></Field></div>
-          <div className="buttons"><Send>Save</Send></div></Form>)}
+          <div className="buttons"><Send>Save</Send></div></Form>; })}
         {!b.feeds.length && l.status === 'on' && <p className="below">NewBooks doesn't know yet which accounts it shares.</p>}
         {manage && l.status === 'on' && !b.over && <Form act={look} className="plain-form" label={`Look again at what ${l.name} shares`}><input type="hidden" name="id" value={l.id} /><Send kind="link" small>Look again at what it shares</Send></Form>}
         {l.status === 'lapsed' && <Note tone="hold">{`Connect ${l.name} again below. Its accounts carry on from where they stopped, and nobody has to say again which is which.`}</Note>}
@@ -60,7 +61,7 @@ export default async function Feeds() {
       {!cardsOn && (noCard ? <Note tone="hold">{`Stripe can't be connected from this server yet. ${noCard}`}</Note> : manage ? <Form act={cards} label="Connect Stripe" className="form">
         {practice && <p className="sub">This is a demonstration, so Stripe is a practice copy that is part of NewBooks. Type any made-up key that starts rk_test_, such as rk_test_practice123.</p>}
         <Secret label="Restricted key from Stripe" name="key" apart hint="Make it at Stripe, with read access to the balance, balance transactions and charges, and nothing more. It starts rk_live_. NewBooks only ever reads with it, and won't take a secret key, which could do anything." />
-        <div className="row"><Field label="The bank account that Stripe pays out to"><select name="to" defaultValue={banks[0]?.id ?? ''}><Options list={banks} /><option value="">Not one that is kept here</option></select></Field>
+        <div className="row"><Field label="The bank account that Stripe pays out to"><select name="to" defaultValue={pounds[0]?.id ?? ''}><Options list={pounds} /><option value="">Not one that is kept here</option></select></Field>
           <Field label="Bring in what happened from" hint="Everything that changed the balance since this day"><input type="date" name="from" defaultValue={card?.feed?.from_day ?? startOfMonth(c.today)} max={c.today} required /></Field></div>
         <div className="buttons"><Send>{card ? 'Connect Stripe again' : 'Connect Stripe'}</Send></div></Form> : <p className="sub">Somebody who manages settings can connect Stripe.</p>)}
     </Sect>

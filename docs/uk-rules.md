@@ -2,9 +2,10 @@
 
 These are the tax and funding rules NewBooks works from, where each one comes from, and what it leaves to you.
 
-**Every page linked here was read on 25 December 2026.** Rules change. Check them again before you rely on a figure, and at least every April and after each Budget. NewBooks gives estimates and working papers, not tax or accounting advice. It can send VAT returns and payroll reports to HMRC and yearly accounts to Companies House, once whoever runs it has [registered it there](connections.md). It prepares the company tax return, but [can't send a real one yet](connections.md#hmrc-for-corporation-tax). It sends nothing to the Department for Education.
+**Every page linked here was read on 25 or 26 December 2026.** Rules change. Check them again before you rely on a figure, and at least every April and after each Budget. NewBooks gives estimates and working papers, not tax or accounting advice. It can send VAT returns and payroll reports to HMRC and yearly accounts to Companies House, once whoever runs it has [registered it there](connections.md). It prepares the company tax return, but [can't send a real one yet](connections.md#hmrc-for-corporation-tax). It sends nothing to the Department for Education.
 
 - [VAT](#vat)
+- [Other currencies and other countries](#other-currencies-and-other-countries)
 - [Corporation tax estimate](#corporation-tax-estimate)
 - [Yearly accounts](#yearly-accounts)
 - [Company tax return](#company-tax-return)
@@ -35,6 +36,22 @@ These are the tax and funding rules NewBooks works from, where each one comes fr
 | VAT you reclaimed on a bill has to go back if the bill is still unpaid six months after it was due. You reclaim it when you pay. | **Warns only.** The return says how many bills there are and what the VAT comes to. Someone checks the facts and posts a journal. | [Notice 700/18, section 4](https://www.gov.uk/guidance/relief-from-vat-on-bad-debts-notice-70018) |
 | VAT on a debt you have written off can be claimed once it is six months past due. | **Warns only**, in the same way. | [Notice 700/18, section 2](https://www.gov.uk/guidance/relief-from-vat-on-bad-debts-notice-70018) |
 | Making exempt sales can limit the VAT you reclaim. | **Warns only.** The return says what the exempt sales come to. | [Notice 706](https://www.gov.uk/guidance/partial-exemption-vat-notice-706) |
+
+## Other currencies and other countries
+
+The books are kept in pounds. A bill, an invoice or a bank account in another currency keeps its own amounts beside the pounds, and the pounds are never worked out again.
+
+| Rule | What NewBooks does | Source |
+| --- | --- | --- |
+| Amounts on a VAT return are in pounds. They can be worked out at the market selling rate on the day, or at the rate HMRC publishes for the month if you use it for everything of the same kind. You can't go back from HMRC's rate without its agreement. | Reads HMRC's rates each month and uses them, by the date on the document. Somebody can type another rate, which counts from its day to the end of that month. **It's for you to keep to one method.** | [Notice 700, 7.6](https://www.gov.uk/guidance/vat-guide-notice-700), [HMRC's exchange rates](https://www.trade-tariff.service.gov.uk/exchange_rates) |
+| An invoice in another currency for something sold in the UK has to show the total VAT in pounds. | Shows it on the invoices you send. When a supplier's invoice says what its VAT is in pounds, that amount is used. | [Notice 700, 16.4](https://www.gov.uk/guidance/vat-guide-notice-700) |
+| Most services a business buys from abroad fall under the reverse charge. The buyer owes the VAT as if it had sold them to itself, and reclaims it under the usual rules. | Works it out at 20%, whatever the service, and enters it in boxes 1 and 4, with the value in boxes 6 and 7. If the VAT can't be reclaimed, it becomes part of the cost. | [Notice 741A, section 5](https://www.gov.uk/guidance/vat-place-of-supply-of-services-notice-741a), [Notice 700/12](https://www.gov.uk/guidance/how-to-fill-in-and-submit-your-vat-return-vat-notice-70012) |
+| Services from abroad count towards the limit for registering. | Adds them to the last 12 months. | [Notice 741A, 5.7](https://www.gov.uk/guidance/vat-place-of-supply-of-services-notice-741a) |
+| Most services sold to a business abroad are outside UK VAT. | Charges none, says on the invoice that the customer accounts for it, and puts the value in box 6. | [Notice 741A](https://www.gov.uk/guidance/vat-place-of-supply-of-services-notice-741a), [Notice 700/12](https://www.gov.uk/guidance/how-to-fill-in-and-submit-your-vat-return-vat-notice-70012) |
+| Goods sent abroad are zero-rated if they leave in time, usually within three months, and you keep the evidence. | Starts these lines at the zero rate. **It doesn't ask for the evidence or follow the dates.** | [Notice 703, section 3](https://www.gov.uk/guidance/vat-on-goods-exported-from-the-uk-notice-703) |
+| VAT on imported goods can be postponed. It then goes in boxes 1 and 4 of the return, from HMRC's monthly statement, and the value of the goods goes in box 7. | Asks for the figure on each month's statement and enters it on both sides. The return warns when goods from abroad were bought and no figure is there. | [Accounting for import VAT](https://www.gov.uk/guidance/complete-your-vat-return-to-account-for-import-vat) |
+| Money owed, due or held in another currency is shown at the closing rate, and the difference goes to profit or loss. | Works it out at each month end and posts it when you ask. Without a rate for the last day, it uses HMRC's for the month after, which is set about a week earlier. For bills and invoices it comes out again the next day. | FRS 102, sections 30.7 to 30.10; FRS 105, sections 25.3 to 25.6 |
+| A rate that is close to the one on the day can be used, such as an average for the month, unless rates are moving a lot. | Uses the month's rate until somebody types one. **It doesn't judge whether rates are moving too much.** | FRS 102, section 30.8; FRS 105, section 25.4 |
 
 ## Corporation tax estimate
 
@@ -194,8 +211,10 @@ NewBooks doesn't work these out. Where it can tell that one might apply, it says
 **VAT**
 
 - The Flat Rate Scheme, cash accounting, annual accounting and margin schemes. Returns go by invoice date.
-- Reverse charges, including the one for construction.
-- Imports, and goods moving between Northern Ireland and the EU.
+- The reverse charge for construction, and the ones for goods such as mobile phones.
+- Services from abroad that aren't taxed at 20%, and the kinds that follow rules of their own, such as work on land and buildings or admission to events. Check the [special rules](https://www.gov.uk/guidance/vat-place-of-supply-of-services-notice-741a).
+- Import VAT paid at the border, which is reclaimed from certificate C79. Post it with a journal.
+- Goods moving between Northern Ireland and the EU, and VAT or sales tax in other countries.
 - Restricting what is reclaimed because of exempt sales or non-business activity. [Charities](https://www.gov.uk/guidance/how-vat-affects-charities-notice-7011) and colleges often need this.
 - Stock that somebody takes for themselves or gives away, which [normally needs VAT](https://www.gov.uk/guidance/vat-guide-notice-700#section9). Put it on an invoice. Stock that was lost or broken before it was sold needs none, and is written off without any.
 - VAT from before an organisation registered, which can sometimes be reclaimed.
@@ -233,6 +252,12 @@ NewBooks doesn't work these out. Where it can tell that one might apply, it says
 - Orders made in Scotland or Northern Ireland.
 - Holiday that has built up. Enter what somebody is owed when they leave.
 - People who work abroad, share schemes, and several jobs with one employer that have to be added together.
+
+**Other currencies**
+
+- Books kept in any currency but the pound, and branches or companies abroad.
+- Contracts that fix a rate in advance. Type the rate that was agreed instead.
+- Budgets, contracts and approval limits in other currencies. They are in pounds, and an order in another currency counts against them at the rate for the day it was asked for.
 
 **Everything else**
 

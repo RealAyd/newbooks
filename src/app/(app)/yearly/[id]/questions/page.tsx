@@ -3,8 +3,9 @@ import { Choose, Ticked } from '@/components/choose';
 import { Field, Form, Send } from '@/components/form';
 import { Rows } from '@/components/rows';
 import { Note, Page, Sect } from '@/components/ui';
-import { POLICIES, allLeases, made } from '@/server/domain/yearly';
+import { CURRENCY, POLICIES, allLeases, made } from '@/server/domain/yearly';
 import { whole } from '@/server/filing/figures';
+import { usesCurrencies } from '@/server/context';
 import { found, idOf, screen } from '@/server/session';
 import { showDate } from '@/lib/dates';
 
@@ -51,7 +52,7 @@ export default async function Questions({ params }: { params: Promise<{ id: stri
           <div className="below"><Field label="Parent company" hint="Its name and where it is registered, if the company has one" wide><input name="parent" defaultValue={s.parent} maxLength={200} /></Field></div>
         </Sect>
         <Sect title="Accounting policies" lead="How the figures are arrived at, in the words that go in the accounts. Change them only where the company does something different.">
-          <div className="stack">{(Object.keys(POLICIES) as (keyof typeof POLICIES)[]).map((k) => <Field key={k} label={POLICY[k]} wide><textarea name={`policy_${k}`} rows={2} defaultValue={s.policies[k] ?? POLICIES[k]} maxLength={1000} /></Field>)}</div>
+          <div className="stack">{(Object.keys(POLICY) as (keyof typeof POLICY)[]).map((k) => <Field key={k} label={POLICY[k]} wide><textarea name={`policy_${k}`} rows={2} defaultValue={s.policies[k] ?? POLICIES[k]} maxLength={1000} /></Field>)}{(usesCurrencies(c.org) || s.policies.currency) && <Field label="Other currencies" wide hint={usesCurrencies(c.org) ? undefined : 'Clear this if nothing was owed or held in another currency.'}><textarea name="policy_currency" rows={2} defaultValue={s.policies.currency ?? (usesCurrencies(c.org) ? CURRENCY : '')} maxLength={1000} /></Field>}</div>
         </Sect></>}
       <div className="buttons"><Send>Save the answers</Send></div>
     </Form>

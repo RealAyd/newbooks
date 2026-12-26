@@ -4,8 +4,8 @@ import { webHeaders } from '@/server/connect/hmrc';
 import { UserError } from '@/server/context';
 import { DECLARATION, FOR_CLIENT, askAfter, askHmrc, connectVat, fileVat, vatLink } from '@/server/domain/vat-filing';
 import { visitor } from '@/server/visitor';
-import { BEFORE_BOXES, type VatBefore, byClaim, finaliseVat, noNeedToRegister, provideTax, saveBefore, saveCtInputs } from '@/server/domain/tax';
-import { showDate } from '@/lib/dates';
+import { BEFORE_BOXES, type VatBefore, byClaim, enterImportVat, finaliseVat, noNeedToRegister, provideTax, saveBefore, saveCtInputs } from '@/server/domain/tax';
+import { isDay, showDate } from '@/lib/dates';
 import { money, parseMoney } from '@/lib/money';
 
 export async function finalise(f: FormData): Promise<Said> {
@@ -16,6 +16,9 @@ export async function before(f: FormData): Promise<Said> {
     await saveBefore(c, v.day('start', 'Start date'), v.day('end', 'End date'), Object.fromEntries(BEFORE_BOXES.map((k) => [k, v.moneyOr(k, `Box ${k.slice(3)}`, 0)])) as VatBefore['boxes']);
     return 'Added to the return.';
   });
+}
+export async function imported(f: FormData): Promise<Said> {
+  return act(f, async (c, v) => { const m = `${v.text('month')}-01`; if (!isDay(m)) throw new UserError('Choose the month of the statement.'); const n = await enterImportVat(c, { month: m, vat: v.money('vat', 'The import VAT') }); return `Entered as ${n}. It counts in boxes 1 and 4.`; });
 }
 export async function connect(f: FormData): Promise<Said> { return act(f, async (c) => ({ leave: await connectVat(c) })); }
 export async function ask(f: FormData): Promise<Said> {

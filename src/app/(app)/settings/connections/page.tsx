@@ -9,14 +9,14 @@ import { when } from '@/components/trail';
 import { Empty, Facts, Go, Note, Page, Sect, Tell } from '@/components/ui';
 import { type Link, calls, links, occasions } from '@/server/connect/links';
 import { SERVICES, type ServiceKey, isTest, missing, practises, service } from '@/server/connect/services';
-import { allowed, hasModule } from '@/server/context';
+import { allowed, hasModule, usesCurrencies } from '@/server/context';
 import { redirect } from 'next/navigation';
 import { screen } from '@/server/session';
 import { showDate } from '@/lib/dates';
 
 const START: Partial<Record<ServiceKey, (f: FormData) => Promise<import('@/server/act').Said>>> = { hmrc_vat: connect };
-/** Services that somebody signs in to each time, and the page where they do. */
-const TYPED: Partial<Record<ServiceKey, { href: string; label: string }>> = { hmrc_online: { href: '/payroll/hmrc', label: 'Reports to HMRC' }, hmrc_ct: { href: '/yearly', label: 'Yearly accounts' } };
+/** Services with nothing to connect, because somebody signs in each time or because anybody may read them, and the page they are used on. */
+const TYPED: Partial<Record<ServiceKey, { href: string; label: string }>> = { hmrc_online: { href: '/payroll/hmrc', label: 'Reports to HMRC' }, hmrc_ct: { href: '/yearly', label: 'Yearly accounts' }, hmrc_rates: { href: '/rates', label: 'Exchange rates' } };
 /** Services whose keys are asked for on the page that first needs them. */
 const KEYED: Partial<Record<ServiceKey, { href: string; label: string; how: string }>> = { companies_house: { href: '/yearly', label: 'Yearly accounts', how: 'You give the presenter ID and code that Companies House gave you when you first send a set of accounts.' }, bank_feed: { href: '/banking/feeds', label: 'Bank feeds', how: 'Each bank is connected from the page for bank feeds, where you also say which account is which.' },
   xero: { href: '/migration', label: 'Move records in', how: 'It is connected from a move that leaves Xero, and NewBooks ends it once the balances are loaded.' },
@@ -29,7 +29,7 @@ function State({ l }: { l: Link }) {
 export default async function Connections() {
   const c = await screen(), [on, all] = await Promise.all([links(c), calls(c, 200)]), log = occasions(all).slice(0, 20), manage = allowed(c, 'settings.manage');
   // Xero is only wanted while somebody moves in, so it is only listed while it is connected.
-  const mine = (Object.keys(SERVICES) as ServiceKey[]).filter((k) => (START[k] || TYPED[k] || KEYED[k]) && hasModule(c.org, service(k).module) && allowed(c, service(k).may) && (k !== 'companies_house' || c.org.sector === 'business') && (k !== 'xero' || on.some((l) => l.service === 'xero')));
+  const mine = (Object.keys(SERVICES) as ServiceKey[]).filter((k) => (START[k] || TYPED[k] || KEYED[k]) && (!service(k).module || hasModule(c.org, service(k).module!)) && allowed(c, service(k).may) && (k !== 'companies_house' || c.org.sector === 'business') && (k !== 'xero' || on.some((l) => l.service === 'xero')) && (k !== 'hmrc_rates' || usesCurrencies(c.org)));
   if (!mine.length && !manage) redirect('/not-allowed');
   return <Page title={manage ? 'Settings' : 'Connections'} lead={`Other services that NewBooks works with for ${c.org.name}. Each is only used for what it says here, and you can end it at any time.`}>
     {manage && <SettingsTabs on="connections" />}

@@ -80,3 +80,6 @@ export const MODULES = {
 } as const;
 export type Module = keyof typeof MODULES;
 export const hasModule = (org: Org, m: Module): boolean => org.modules.includes(m);
+/** The currencies other than pounds that the organisation has switched on. Nothing about currencies is shown until there is one. */
+export const currenciesOf = (org: Pick<Org, 'settings'>): string[] => (Array.isArray(org.settings?.currencies) ? org.settings.currencies : []);
+export const usesCurrencies = (org: Pick<Org, 'settings'>): boolean => currenciesOf(org).length > 0;

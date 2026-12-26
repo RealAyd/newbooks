@@ -8,6 +8,7 @@ import { answering, fileAnswer } from './quotes';
 import { addDays, moment } from '@/lib/dates';
 import { money } from '@/lib/money';
 import { ownWords, quoting } from '@/lib/words';
+import { HOME, cash, inOwn, own } from '@/lib/currency';
 
 const PUBLIC = new Set(['gmail.com', 'googlemail.com', 'outlook.com', 'hotmail.com', 'hotmail.co.uk', 'live.co.uk', 'live.com', 'yahoo.com', 'yahoo.co.uk', 'icloud.com', 'me.com', 'aol.com', 'btinternet.com', 'proton.me', 'protonmail.com']);
 export const addressOf = (s: string): string => (/<([^<>\s]+@[^<>\s]+)>/.exec(s)?.[1] ?? /[^\s<>"',;]+@[^\s<>"',;]+/.exec(s)?.[0] ?? '').toLowerCase();
@@ -63,14 +64,16 @@ export async function reading(ctx: Ctx, documentId: string): Promise<Reading> {
   const r = await check(ctx, t.raw, d.text, t.readBy, null), had = r.supplierId && r.ref ? await recorded(ctx, r.supplierId, r.kind, r.ref) : null, why = had ? already(r, had) : r.problems.length ? null : await attempt(ctx, r, documentId);
   return why ? { ...r, problems: [why, ...r.problems] } : r;
 }
-const already = (r: Reading, had: { number: string; gross: number }): string => `${r.ref} is already recorded as ${had.number} for ${money(had.gross)}${r.gross === null || r.gross === had.gross ? '' : `, and this copy says ${money(r.gross)}`}.`;
+type Had = NonNullable<Awaited<ReturnType<typeof recorded>>>;
+const same = (r: Reading, had: Had): boolean => r.gross === null || (r.currency === had.currency && r.gross === inOwn(had, 'gross'));
+const already = (r: Reading, had: Had): string => `${r.ref} is already recorded as ${had.number} for ${own(had, 'gross')}${same(r, had) ? '' : `, and this copy says ${cash(r.gross!, r.currency)}`}.`;
 const UNDO = Symbol('undo');
 /** What would stop a clean reading from being entered, found by entering it and taking it straight back. */
 async function attempt(ctx: Ctx, r: Reading, documentId: string): Promise<string | null> {
   try { await inTx(ctx, async (c) => { await captureInvoice(c, entry(r, 'upload', documentId)); throw UNDO; }); } catch (e) { if (e instanceof UserError) return e.message; if (e !== UNDO) throw e; }
   return null;
 }
-const entry = (r: Reading, source: 'email' | 'upload', documentId: string): InvoiceIn => ({ kind: r.kind, supplierId: r.supplierId!, supplierRef: r.ref!, invoiceDate: r.date!, dueDate: r.due, poNumber: r.poNumber, creditsRef: r.creditsRef, lines: r.lines, vat: r.vat, gross: r.gross, source, documentId, extraction: { readBy: r.readBy } });
+const entry = (r: Reading, source: 'email' | 'upload', documentId: string): InvoiceIn => ({ kind: r.kind, supplierId: r.supplierId!, supplierRef: r.ref!, invoiceDate: r.date!, dueDate: r.due, poNumber: r.poNumber, creditsRef: r.creditsRef, lines: r.lines, currency: r.currency, vatInPounds: r.vatInPounds, vat: r.vat, gross: r.gross, source, documentId, extraction: { readBy: r.readBy } });
 /** Enters an invoice that a person has checked against the document, and closes the task that asked for it. */
 export async function enterChecked(ctx: Ctx, documentId: string, i: Omit<InvoiceIn, 'documentId' | 'source'>): Promise<{ id: string; number: string; status: string }> {
   return inTx(ctx, async (c) => {
@@ -144,7 +147,7 @@ interface Entered { invoiceId: string | null; had: boolean; said: string }
 /** Enters a reading that passed every check. Anything doubtful goes to a person with the reasons, and the file is always kept. */
 export async function enterReading(ctx: Ctx, r: Reading, documentId: string, source: 'email' | 'upload'): Promise<Entered> {
   const problems = [...r.problems], had = r.supplierId && r.ref ? await recorded(ctx, r.supplierId, r.kind, r.ref) : null;
-  if (had && (r.gross === null || r.gross === had.gross)) {
+  if (had && same(r, had)) {
     await audit(ctx, 'ap_invoice', had.id, 'copy received', `Another copy of ${r.ref} arrived, and was not entered again`, { documentId });
     await finishTasks(ctx, 'review_document', documentId);
     return { invoiceId: had.id, had: true, said: `already recorded as ${had.number}, so it has not been entered again.` };
@@ -159,6 +162,15 @@ export async function enterReading(ctx: Ctx, r: Reading, documentId: string, sou
   }
   await raiseTask(ctx, { kind: 'review_document', title: `Check ${r.called ?? (r.kind === 'credit_note' ? 'a credit note' : 'an invoice')}${r.supplierName ? ` from ${r.supplierName}` : ''}`, detail: problems.join(' '), entity: 'document', entityId: documentId, role: 'finance_assistant', due: addDays(ctx.today, 1) });
   return { invoiceId: null, had: false, said: `needs checking. ${problems.join(' ')}` };
+}
+
+/** Papers in another currency that are waiting to be checked, entered now if the only thing missing was a rate or the currency itself. */
+export async function tryAgain(ctx: Ctx): Promise<number> {
+  const waiting = await ctx.db.q<{ id: string; text: string; reading: Transcript; mailed: boolean }>(`select d.id, d.text_content as text, d.reading, exists (select 1 from document_links l where l.org_id = d.org_id and l.document_id = d.id and l.entity_type = 'message') as mailed
+    from documents d join tasks t on t.org_id = d.org_id and t.kind = 'review_document' and t.entity_id = d.id and t.status = 'open' where d.org_id = $1 and d.reading->'raw'->>'currency' <> $2 order by d.on_date, d.id`, [ctx.org.id, HOME]), sys = asSystem(ctx);
+  let n = 0;
+  for (const d of waiting) if ((await enterReading(sys, await check(sys, d.reading.raw, d.text, d.reading.readBy, null), d.id, d.mailed ? 'email' : 'upload')).invoiceId) n++;
+  return n;
 }
 
 // Outgoing ---------------------------------------------------------------------------------------

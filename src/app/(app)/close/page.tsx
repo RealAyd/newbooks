@@ -1,14 +1,16 @@
 import Link from 'next/link';
-import { accrue, advance, close, depreciate, reopen } from './do';
+import { accrue, advance, close, depreciate, rates, reopen } from './do';
 import { Field, Filters, Form, Open, Send } from '@/components/form';
 import { Table } from '@/components/table';
 import { Go, Mark, Note, Page, Sect, Status } from '@/components/ui';
-import { allowed } from '@/server/context';
+import { allowed, usesCurrencies } from '@/server/context';
 import { movesDue, suggestAdvance } from '@/server/domain/advance';
 import { depreciationDue } from '@/server/domain/assets';
 import { Check, closeChecks, closeChecksFor, suggestAccruals } from '@/server/domain/close';
+import { revaluationDue } from '@/server/domain/currencies';
 import { Period } from '@/server/domain/ledger';
 import { Query, isId, query, screen } from '@/server/session';
+import { cash, rateText } from '@/lib/currency';
 import { showDate } from '@/lib/dates';
 import { money, sum } from '@/lib/money';
 import { full } from '@/lib/words';
@@ -21,15 +23,18 @@ export default async function MonthEnd({ searchParams }: { searchParams: Query }
   const next = isId(q.period) ? null : await closeChecksFor(c), p = (isId(q.period) ? had.find((m) => m.id === q.period) : null) ?? (next && had.find((m) => m.id === next.period.id)) ?? had.find((m) => m.end_date < c.today) ?? had[0];
   if (!p) return <Page title="Month end" lead="Once something has been posted, each month appears here with the checks it needs before it can be closed."><></></Page>;
   const open = p.status === 'open', over = p.end_date < c.today, here = open && over;
-  const [checks, accruals, due, moves, later] = await Promise.all([next?.period.id === p.id ? next.checks : closeChecks(c, p), here ? suggestAccruals(c, p) : [], here ? depreciationDue(c, p) : [], here ? movesDue(c, p) : [], here ? suggestAdvance(c, p) : []]), aside = sum(moves, (m) => Math.max(0, m.move)), used = sum(moves, (m) => Math.max(0, -m.move));
+  const [checks, accruals, due, moves, later, fx] = await Promise.all([next?.period.id === p.id ? next.checks : closeChecks(c, p), here ? suggestAccruals(c, p) : [], here ? depreciationDue(c, p) : [], here ? movesDue(c, p) : [], here ? suggestAdvance(c, p) : [], here && usesCurrencies(c.org) ? revaluationDue(c, p.end_date) : null]), aside = sum(moves, (m) => Math.max(0, m.move)), used = sum(moves, (m) => Math.max(0, -m.move));
   const left = checks.filter((k) => k.state === 'todo'), look = checks.filter((k) => k.state === 'note'), done = checks.filter((k) => k.state === 'done'), can = allowed(c, 'period.close'), lastClosed = months.find((m) => m.status === 'closed' && m.used);
-  const list = (ks: Check[]) => <ul className="checks close">{ks.map((k) => <li key={k.key}><Mark tone={TONE[k.state]} /><span><b>{k.title}</b><small>{k.detail}</small><span className="unseen">{SAYS[k.state]}</span></span>{k.action && here ? <a href={`#${k.action}`}>{k.action === 'depreciation' ? 'Post it' : 'Look at them'}</a> : k.href && k.href !== '/close' ? <Link href={k.href}>{k.go ?? 'Open'}<span className="unseen">{` ${k.title}`}</span></Link> : null}</li>)}</ul>;
+  const list = (ks: Check[]) => <ul className="checks close">{ks.map((k) => <li key={k.key}><Mark tone={TONE[k.state]} /><span><b>{k.title}</b><small>{k.detail}</small><span className="unseen">{SAYS[k.state]}</span></span>{k.action && here ? <a href={`#${k.action}`}>{k.action === 'depreciation' || k.action === 'revalue' ? 'Post it' : 'Look at them'}</a> : k.href && k.href !== '/close' ? <Link href={k.href}>{k.go ?? 'Open'}<span className="unseen">{` ${k.title}`}</span></Link> : null}</li>)}</ul>;
   return <Page title="Month end" lead={!open ? `${p.name} was closed${p.closed_by_name ? ` by ${p.closed_by_name}` : ''} on ${showDate(p.closed_on)}. Nothing more can be posted to it.` : !over ? `${p.name} hasn't finished yet. These are the checks it will need.` : left.length ? `${p.name} has ${left.length} thing${left.length === 1 ? '' : 's'} left before it can be closed. NewBooks has done the other ${done.length} checks.` : `${p.name} is ready to close.`}
     actions={allowed(c, 'reports.view') && over && <Go plain href={`/pack/${p.id}`}>Management accounts</Go>}>
     <Filters action="/close"><label className="field"><span>Month</span><select name="period" defaultValue={p.id} key={p.id}>{had.map((m) => <option key={m.id} value={m.id}>{`${m.name}${m.status === 'closed' ? ', closed' : ''}`}</option>)}</select></label><noscript><button className="btn" type="submit">Show</button></noscript></Filters>
     {left.length > 0 && <Sect title={open ? 'Still to do' : 'Changed since it was closed'}>{list(left)}</Sect>}
     {look.length > 0 && <Sect title="Worth checking" lead="These don't stop you closing the month.">{list(look)}</Sect>}
     {due.length > 0 && <Sect title="Depreciation" id="depreciation"><Table caption="Depreciation to post" rows={due} keyOf={(d) => d.asset.id} href={(d) => `/assets/${d.asset.id}`} cols={[{ key: 'name', label: 'Asset', cell: (d) => d.asset.name }, { key: 'number', label: 'Number', cell: (d) => d.asset.number }, { key: 'amount', label: 'This month', kind: 'money' }]} total={{ name: 'Total', amount: money(sum(due, (d) => d.amount), { symbol: false }) }} />{allowed(c, 'assets.edit') && <Form act={depreciate} className="buttons"><input type="hidden" name="id" value={p.id} /><Send>{`Post ${money(sum(due, (d) => d.amount))}`}</Send></Form>}</Sect>}
+    {fx && fx.due.length > 0 && !fx.missing.length && <Sect title="Change in exchange rates" id="revalue" lead={`What is owed or held in another currency is brought to what it was worth on ${showDate(p.end_date)}. For bills and invoices that comes out again the next day, because the gain or loss is worked out afresh when they are paid.`}>
+      <Table caption="What is owed or held in other currencies" rows={fx.held} keyOf={(h) => `${h.side}-${h.accountId ?? ''}-${h.currency}`} total={{ name: 'Total', change: money(sum(fx.held, (h) => h.change), { symbol: false }) }} cols={[{ key: 'name', label: 'What', cell: (h) => <>{h.name}<span className="sub">{`£1 = ${rateText(h.close!.rate)} ${h.currency}, ${h.close!.how === 'day' ? 'entered for the day' : h.close!.how === 'next' ? 'the rate for the month after' : 'the rate for the month'}`}</span></> }, { key: 'amount', label: 'Amount', kind: 'money', cell: (h) => cash(h.amount, h.currency) }, { key: 'pounds', label: 'In the books at', kind: 'money' }, { key: 'worth', label: 'Worth', kind: 'money' }, { key: 'change', label: 'Gain or loss', kind: 'money' }]} />
+      {allowed(c, 'journal.draft') && <Form act={rates} className="buttons"><input type="hidden" name="id" value={p.id} /><Send>Post the change</Send><Go plain href={`/rates?month=${p.end_date.slice(0, 7)}`}>Use another rate</Go></Form>}</Sect>}
     {(moves.length > 0 || later.length > 0) && <Sect title="Paid in advance" id="advance" lead="When a cost or a sale covers several months, the part for later months waits until each of them comes.">
       {moves.length > 0 && <><Table caption={`Amounts to move in ${p.name}`} rows={moves} href={(m) => `/advance/${m.id}`} total={{ description: 'Total', aside: aside ? money(aside, { symbol: false }) : '', used: used ? money(used, { symbol: false }) : '' }}
         cols={[{ key: 'description', label: 'What it is for', cell: (m) => m.description }, { key: 'account', label: 'Account', cell: (m) => <>{m.account}{m.party && <span className="sub">{m.party}</span>}</> }, { key: 'aside', label: 'Kept for later', kind: 'money', cell: (m) => (m.move > 0 ? money(m.move, { symbol: false }) : '') }, { key: 'used', label: `Belongs to ${p.name}`, kind: 'money', cell: (m) => (m.move < 0 ? money(-m.move, { symbol: false }) : '') }]} />

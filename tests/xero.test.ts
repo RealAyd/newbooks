@@ -85,10 +85,10 @@ describe('what was owed on the closing day', () => {
     expect(s.files.open_ar!.map((r) => `${r.customer} | ${r.reference}`)).toEqual(['Ash & Co | Paid on account, 16 Nov 2026', 'Birch Ltd | Paid on account, 16 Nov 2026 (2)']);
   });
 
-  it('values another currency in pounds at the invoice\'s own rate, and says so', () => {
+  it('keeps another currency, puts it in pounds at the invoice\'s own rate, and says so', () => {
     const s = shape(read({ invoices: [inv('e1', { currency: 'EUR', rate: 1.17, total: 117_00, owed: 117_00 }), inv('e2', { currency: 'USD', rate: 1.25, total: 1000_00, owed: 250_00, payments: [{ on: '2026-11-20', amount: 750_00 }] }), inv('b1')] }), CUT);
-    expect(s.files.open_ap!.map((r) => [r.reference, r.amount])).toEqual([['B1', '120.00'], ['E1', '100.00'], ['E2', '200.00']]);
-    expect(s.notes[0]).toBe('2 unpaid items are in another currency. They come across in pounds at the rate on each invoice. Xero\'s own reports may value them at the closing day\'s rate instead, and then the unpaid items differ from the trial balance by that much. If they do, download the file, put in the values Xero\'s report gives, and add it again.');
+    expect(s.files.open_ap!.map((r) => [r.reference, r.amount, r.currency, r.amount_in_currency])).toEqual([['B1', '120.00', 'GBP', ''], ['E1', '100.00', 'EUR', '117.00'], ['E2', '200.00', 'USD', '250.00']]);
+    expect(s.notes[0]).toBe('2 unpaid items are in another currency. They come across with their own amount, and in pounds at the rate on each invoice. Xero\'s own reports may value them at the closing day\'s rate instead, and then the unpaid items differ from the trial balance by that much. If they do, download the file, put in the values Xero\'s report gives, and add it again.');
   });
 
   it('says which items it couldn\'t be sure of, and never guesses in silence', () => {

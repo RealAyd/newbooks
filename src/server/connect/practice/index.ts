@@ -4,6 +4,7 @@ import type { State } from './agree';
 import { bankFeed } from './bank-feed';
 import { companiesHouse } from './companies-house';
 import { hmrcOnline } from './hmrc-online';
+import { hmrcRates } from './hmrc-rates';
 import { hmrcVat } from './hmrc-vat';
 import { stripe } from './stripe';
 import { xero } from './xero';
@@ -18,7 +19,7 @@ export interface StandIn {
   /** Answers one request, and changes what it remembers. */
   answer(req: Request, path: string, s: State, at: Date): Promise<Response>;
 }
-export const STAND_INS: Record<ServiceKey, StandIn> = { hmrc_vat: hmrcVat, hmrc_online: hmrcOnline, hmrc_ct: hmrcOnline, bank_feed: bankFeed, companies_house: companiesHouse, xero, stripe };
+export const STAND_INS: Record<ServiceKey, StandIn> = { hmrc_vat: hmrcVat, hmrc_online: hmrcOnline, hmrc_ct: hmrcOnline, bank_feed: bankFeed, companies_house: companiesHouse, xero, stripe, hmrc_rates: hmrcRates };
 
 /** The day the organisation is on, at this moment's time, so that a demonstration held on an earlier or later day makes sense. */
 const clock = (ctx: Ctx): Date => new Date(`${ctx.today}${new Date().toISOString().slice(10)}`);

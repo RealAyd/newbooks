@@ -5,7 +5,7 @@ import { company, companyNumber, dropOfficer, officers, saveCompany, saveOfficer
 import { reopenPeriod } from '@/server/domain/close';
 import { disposeAsset, runDepreciation } from '@/server/domain/assets';
 import { balanceOf, periodFor } from '@/server/domain/ledger';
-import { accountsDue, approveAccounts, type Before, beginAccounts, checks, document, dropAccounts, made, postDeferred, postTax, remindYearly, saveBefore, saveKind, saveQuestions, undoApproval, years } from '@/server/domain/yearly';
+import { accountsDue, approveAccounts, type Before, CURRENCY, beginAccounts, checks, document, dropAccounts, made, postDeferred, postTax, remindYearly, saveBefore, saveKind, saveQuestions, undoApproval, years } from '@/server/domain/yearly';
 import { computation, finalReturn, formFor, lentFrom, returnToSend, saveAdjustments, saveGear, saveOutside, saveTaxQuestions, taxReturn, undoFinal } from '@/server/domain/ct-return';
 import { at, inner, markOf, readXml, words, wordsAt } from '@/server/connect/xml';
 import { totals } from '@/server/filing/figures';
@@ -399,6 +399,11 @@ describe('a company that does nothing', () => {
     await dropAccounts(acc, id); await w.db.q("update organisations set modules = array_remove(modules, 'stock') where id = $1", [w.org.id]);
     const by = { ...acc, org: { ...acc.org, modules: acc.org.modules.filter((x) => x !== 'stock') } }, plain = await made(by, await beginAccounts(by, '2026-03-31'));
     expect(plain.row.answers.small.policies.stock).toBe('Stocks are valued at cost, or at what they could be sold for less the cost of selling them if that is lower');
+  });
+  it('says how other currencies are treated only where it uses any', async () => {
+    const w = await joinery('2026-06-10', { formed: '2015-06-01' }), acc = w.as('accountant'), id = await beginAccounts(acc, '2026-03-31'); expect((await made(acc, id)).row.answers.small.policies.currency).toBeUndefined();
+    await dropAccounts(acc, id); const abroad = { ...acc, org: { ...acc.org, settings: { ...acc.org.settings, currencies: ['EUR'] } } }, again = await beginAccounts(abroad, '2026-03-31'); expect((await made(abroad, again)).row.answers.small.policies.currency).toBe(CURRENCY);
+    await saveKind(acc, again, 'small'); const page = (await document(acc, again, 'members')).html; expect(page).toContain('Other currencies'); expect(page).toMatch(/ForeignCurrencyTranslationOperationsPolicy[^>]*>What is bought, sold and paid in another currency/);
   });
   it('isn\'t taken for dormant when its year came in from other software with sales and costs in it', async () => {
     const w = await joinery('2026-06-10', { formed: '2015-06-01' }), acc = w.as('accountant'), { post } = await import('@/server/domain/ledger'), old: Record<string, number> = { 3000: -100, 4000: -60_000, 5000: 25_000, 7000: 5_000 };

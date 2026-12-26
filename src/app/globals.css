@@ -85,7 +85,7 @@ input, select, textarea, button { font: inherit; color: inherit; }
 .slip-body { display: grid; gap: 1px; }
 .slip-body > span { overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .slip-who { color: var(--ink-2); }
-.slip-foot { margin-top: auto; display: flex; justify-content: space-between; gap: 1px 8px; flex-wrap: wrap; } .slip-foot > * + * { margin-left: auto; }
+.slip-foot { margin-top: auto; display: flex; justify-content: space-between; gap: 1px 8px; flex-wrap: wrap; } .slip-foot > * + * { margin-left: auto; } .slip-own { text-align: right; color: var(--ink-2); }
 .slip:last-child > *, .slip.here > *, .slip.is-held > *, .slip:has(+ .blank) > * { padding-right: 15px; }
 .slip.is-held { box-shadow: 0 0 0 2px #B97A00, -3px 2px 5px rgba(22, 35, 58, .12); }
 .slip.here { box-shadow: 0 0 0 2px var(--ink), -3px 3px 8px rgba(22, 35, 58, .2); }
@@ -135,7 +135,7 @@ thead th { font-weight: 500; font-size: 13.5px; color: var(--ink-2); border-bott
 tbody th { font-weight: 400; }
 tbody tr { border-bottom: 1px solid var(--line); }
 tbody tr:hover { background: #F7F9FC; }
-td.n, th.n { text-align: right; white-space: nowrap; }
+td.n, th.n { text-align: right; white-space: nowrap; } td.n .tax { white-space: normal; }
 td.wide { min-width: 240px; }
 td.date { white-space: nowrap; }
 tfoot td { border-top: 1.5px solid var(--ink); font-weight: 640; }

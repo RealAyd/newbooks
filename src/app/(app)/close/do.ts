@@ -4,9 +4,11 @@ import { inTx, UserError } from '@/server/context';
 import { type Key, keepWhole, postAdvance, shareOutNow } from '@/server/domain/advance';
 import { runDepreciation } from '@/server/domain/assets';
 import { closePeriod, postAccrual, reopenPeriod } from '@/server/domain/close';
+import { revalue } from '@/server/domain/currencies';
 import { money } from '@/lib/money';
 
 export async function depreciate(f: FormData): Promise<Said> { return act(f, async (c, v) => { const r = await runDepreciation(c, v.id()); return `${money(r.total)} of depreciation posted on ${r.count} asset${r.count === 1 ? '' : 's'}.`; }); }
+export async function rates(f: FormData): Promise<Said> { return act(f, async (c, v) => { const r = await revalue(c, v.id()); return `${r.change === 0 ? 'Gains and losses that cancel out' : `${r.change > 0 ? 'A gain' : 'A loss'} of ${money(Math.abs(r.change))}`} posted. What it does to bills and invoices comes out again the next day.`; }); }
 export async function accrue(f: FormData): Promise<Said> {
   return act(f, async (c, v) => {
     const id = v.id(), chosen = v.all('use');

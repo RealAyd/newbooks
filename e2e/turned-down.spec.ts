@@ -13,7 +13,7 @@ test('last month\'s journal is filled in for this month, and nothing in it has t
   await tom.goto('/ledger/journals/new'); await tom.locator('.starts').getByRole('link', { name: /^Audit fee, one month's share/ }).click(); await tom.waitForURL(/from=/);
   await expect(tom.locator('.note')).toContainText(/Filled in from JNL-\d+, dated 30 Nov 2026\. Check the date and every amount before you send it\./);
   await expect(tom.getByLabel('Date')).toHaveValue('2026-12-31'); await expect(tom.getByLabel('What it is for')).toHaveValue('Audit fee, one month\'s share for December 2026');
-  await expect(line(tom, 0).getByLabel('Debit')).toHaveValue('575.00'); await expect(line(tom, 1).getByLabel('Credit')).toHaveValue('575.00'); await expect(tom.getByText('Balanced')).toBeVisible();
+  await expect(line(tom, 0).getByLabel('Debit', { exact: true })).toHaveValue('575.00'); await expect(line(tom, 1).getByLabel('Credit', { exact: true })).toHaveValue('575.00'); await expect(tom.getByText('Balanced')).toBeVisible();
   await tom.getByLabel('Reverse it on the first day of the next month').check(); await tom.getByRole('button', { name: 'Send for approval' }).click(); await tom.waitForURL(record);
   journal = tom.url(); fee = await number(tom, 'JNL'); await expect(tom.locator('.doc-head')).toContainText('Waiting for approval'); await expect(list(tom)).toContainText('1 Jan 2027');
 });
@@ -27,7 +27,7 @@ test('the reason is waiting on the first page, and one amount is all that has to
   await tom.goto('/'); await expect(list(tom)).toContainText('Grace Okafor: The fee went up in September, so a month is £800'); await tom.getByRole('link', { name: new RegExp(`^${fee} was turned down`) }).click();
   await expect(tom.locator('.note.bad')).toContainText('Grace Okafor turned this down: The fee went up in September, so a month is £800.'); await tom.getByRole('link', { name: 'Correct it and send it again' }).click(); await tom.waitForURL(/instead=/);
   await expect(tom.getByRole('heading', { level: 1 })).toHaveText(`Correct ${fee}`); await expect(tom.getByLabel('Reverse it on the first day of the next month')).toBeChecked();
-  await line(tom, 0).getByLabel('Debit').fill('800'); await line(tom, 1).getByLabel('Credit').fill('800'); await tom.getByRole('button', { name: 'Send for approval' }).click(); await tom.waitForURL(record);
+  await line(tom, 0).getByLabel('Debit', { exact: true }).fill('800'); await line(tom, 1).getByLabel('Credit', { exact: true }).fill('800'); await tom.getByRole('button', { name: 'Send for approval' }).click(); await tom.waitForURL(record);
   await expect(list(tom)).toContainText(`This takes the place of ${fee}, for £575.00, which Grace Okafor turned down: The fee went up in September, so a month is £800.`); await tom.goto('/work'); await expect(list(tom)).not.toContainText(fee);
 });
 test('a journal that is only for this month takes itself out on the first day of the next', async () => {

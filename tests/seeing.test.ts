@@ -63,14 +63,14 @@ describe('who can see and change what', () => {
     await expect(payList(w.as('auditor'), run.id)).rejects.toThrow(/role/);
     await approveRun(w.as('manager'), run.id);
     const list = await payList(w.as('assistant'), run.id);
-    expect(list.lines).toEqual([{ supplier_id: w.supplier.clean, name: 'Brightway Cleaning Ltd', sort_code: '200000', account: '12345678', amount: 34_800, reference: list.number }]);
+    expect(list.lines).toEqual([{ supplier_id: w.supplier.clean, name: 'Brightway Cleaning Ltd', sort_code: '200000', account: '12345678', iban: '', bic: '', amount: 34_800, reference: list.number }]);
     // Bank details changed at the last minute stop the list as well as the payment.
     const s = { name: 'Brightway Cleaning Ltd', email: 'accounts@clean.example', vatNumber: 'GB111222333', termsDays: 30, sortCode: '20-00-00', accountNumber: '87654321' };
     await saveSupplier(w.as('assistant'), s, w.supplier.clean);
     await expect(payList(w.as('assistant'), run.id)).rejects.toThrow(/bank details changed/);
     await expect(releaseRun(w.as('assistant'), run.id)).rejects.toThrow(/bank details changed/);
     await verifyBank(w.as('manager'), w.supplier.clean, 'Rang the number on their first invoice');
-    expect(await releaseRun(w.as('assistant'), run.id)).toEqual({ payments: [expect.any(String)], total: 34_800 });
+    expect(await releaseRun(w.as('assistant'), run.id)).toEqual({ payments: [expect.any(String)], total: 34_800, currency: 'GBP' });
     // Afterwards the list still shows where the money went, whatever happens to the supplier's record.
     await saveSupplier(w.as('assistant'), { ...s, accountNumber: '99990000' }, w.supplier.clean);
     expect((await payList(w.as('assistant'), run.id)).lines.map((l) => l.account)).toEqual(['87654321']);

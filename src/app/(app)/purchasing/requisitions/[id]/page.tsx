@@ -16,6 +16,7 @@ import { TAX, TaxCode, reclaims, vatOn } from '@/server/domain/tax-codes';
 import { trail } from '@/server/domain/trail';
 import { idOf, screen } from '@/server/session';
 import { showDate } from '@/lib/dates';
+import { cash, foreign, inOwn, rateText } from '@/lib/currency';
 import { lineTotal, money, sum } from '@/lib/money';
 
 export default async function Request({ params }: { params: Promise<{ id: string }> }) {
@@ -31,12 +32,12 @@ export default async function Request({ params }: { params: Promise<{ id: string
   // It may have been asked of another department, whose requests they can't open. Whoever decides still needs to know.
   const seen = new Set<string>(); for (const x of next ? [...chain, next] : chain) if (await mayOpen(c, 'requisition', x.id)) seen.add(x.id);
   const to = (x: string) => (seen.has(x) ? `/purchasing/requisitions/${x}` : null), before = chain.filter((x) => can.ok || seen.has(x.id)), newer = next && { href: to(next.id), number: next.number };
-  const rows = lines.map((l) => ({ ...l, net: lineTotal(l.qty, l.unit_price), each: l.unit_price })), net = sum(rows, (l) => l.net), vat = sum(rows, (l) => vatOn(l.net, l.tax_code)), open = r.status === 'submitted', short = open && q.short > 0 && !q.reason;
+  const rows = lines.map((l) => ({ ...l, net: lineTotal(l.qty, inOwn(l, 'unit_price')), each: inOwn(l, 'unit_price') })), abroad = foreign(r), say = (n: number) => cash(n, r.currency), plain = (n: number) => cash(n, r.currency, { symbol: false }), net = sum(rows, (l) => l.net), vat = sum(rows, (l) => vatOn(l.net, l.tax_code)), open = r.status === 'submitted', short = open && q.short > 0 && !q.reason;
   const budget = open && hasModule(c.org, 'budgeting') && (allowed(c, 'budget.view') || allowed(c, 'budget.own')) ? await checkBudget(c, r.department_id, lines.map((l) => ({ accountId: l.account_id, qty: l.qty, unitPrice: l.unit_price, taxCode: l.tax_code })), id) : [];
   const no = steps.find((s) => s.status === 'rejected'), mine = r.requester_id === c.userId, asked = new Map(await Promise.all(steps.filter((s) => s.status === 'waiting' && s.approver_role).map(async (s) => [s.id, await askedOf(c, s, steps, r.requester_id)] as const)));
   return <div className="page">
     <Head part="request" kind="Requisition" number={r.number} title={r.title} back={{ href: '/purchasing/requisitions', label: 'Requests' }} status={<Status of="requisition" is={short ? 'quotes' : r.status} />}
-      lead={`${money(net)} before VAT, from ${r.supplier}.`} actions={<>{mine && open && <Form act={takeBack} className="plain-form" sure={`Withdraw ${r.number}?`}><input type="hidden" name="id" value={id} /><Send kind="plain">Withdraw</Send></Form>}{mine && r.status === 'cancelled' && !newer && <Go href={`/purchasing/requisitions/new?again=${id}`}>Change it and ask again</Go>}</>} />
+      lead={`${say(net)} before VAT, from ${r.supplier}.${abroad ? ` That is ${money(sum(lines, (l) => lineTotal(l.qty, l.unit_price)))} at the rate on the day.` : ''}`} actions={<>{mine && open && <Form act={takeBack} className="plain-form" sure={`Withdraw ${r.number}?`}><input type="hidden" name="id" value={id} /><Send kind="plain">Withdraw</Send></Form>}{mine && r.status === 'cancelled' && !newer && <Go href={`/purchasing/requisitions/new?again=${id}`}>Change it and ask again</Go>}</>} />
     <Slips slips={t.slips} on={id} />
     <div className="main-side sect">
       <div>
@@ -49,8 +50,8 @@ export default async function Request({ params }: { params: Promise<{ id: string
         </Form></Sect>}
         {can.why && <Note tone="hold">{can.why}</Note>}
         <Sect title="What was asked for">
-          <Table caption="Items" rows={rows} cols={[{ key: 'description', label: 'Item', wide: true, cell: (l) => <>{l.description}<span className="sub">{[l.account, l.fund].filter(Boolean).join(', ')}</span></> }, { key: 'qty', label: 'Quantity', kind: 'qty' }, { key: 'each', label: 'Price each', kind: 'money' }, { key: 'tax_code', label: 'VAT', cell: (l) => TAX[l.tax_code as TaxCode].label }, { key: 'net', label: 'Before VAT', kind: 'money' }]} total={{ description: 'Total', net: money(net, { symbol: false }) }} />
-          <p className="more">{`With VAT of ${money(vat)}, the total is ${money(net + vat)}.${vat && !reclaims(c.org, r.date) ? ` ${c.org.name} can't reclaim that VAT, so all of it counts against the budget.` : ''}`}</p>
+          <Table caption="Items" rows={rows} cols={[{ key: 'description', label: 'Item', wide: true, cell: (l) => <>{l.description}<span className="sub">{[l.account, l.fund].filter(Boolean).join(', ')}</span></> }, { key: 'qty', label: 'Quantity', kind: 'qty' }, { key: 'each', label: 'Price each', kind: 'money', cell: (l) => plain(l.each) }, { key: 'tax_code', label: 'VAT', cell: (l) => TAX[l.tax_code as TaxCode].label }, { key: 'net', label: 'Before VAT', kind: 'money', cell: (l) => plain(l.net) }]} total={{ description: 'Total', net: plain(net) }} />
+          <p className="more">{`${vat || !abroad ? `With VAT of ${say(vat)}, the total is ${say(net + vat)}.` : 'They won\'t charge VAT on this.'}${vat && !reclaims(c.org, r.date) ? ` ${c.org.name} can't reclaim that VAT, so all of it counts against the budget.` : ''}`}</p>
         </Sect>
         <Quotes c={c} r={r as { id: string; number: string; supplier: string; status: string }} q={q} may={mayQuote(c, r as { requester_id: string; status: string })} mine={mine} settled={steps.some((s) => s.status === 'approved')} />
         {r.justification && <Sect title="Why it is needed"><p className="prose">{r.justification}</p></Sect>}
@@ -58,7 +59,7 @@ export default async function Request({ params }: { params: Promise<{ id: string
         <Sect title="What happened"><History events={t.events} /></Sect>
       </div>
       <div>
-        <Sect title="Details"><Facts items={[['Asked by', r.requester], ['On', showDate(r.date)], ['Department', r.department], ['Supplier', r.supplier], ['Needed by', r.needed_by && showDate(r.needed_by)], ['Received by', r.receiver], ['Takes the place of', before[0] && (to(before[0].id) ? <Link key="o" href={to(before[0].id)!}>{before[0].number}</Link> : before[0].number)]]} /></Sect>
+        <Sect title="Details"><Facts items={[['Asked by', r.requester], ['On', showDate(r.date)], ['Department', r.department], abroad && ['Exchange rate', `£1 = ${rateText(r.rate)} ${r.currency}`], ['Supplier', r.supplier], ['Needed by', r.needed_by && showDate(r.needed_by)], ['Received by', r.receiver], ['Takes the place of', before[0] && (to(before[0].id) ? <Link key="o" href={to(before[0].id)!}>{before[0].number}</Link> : before[0].number)]]} /></Sect>
         <Sect title="Approvals"><ul className="checks">{steps.map((s) => <li key={s.id}><Mark tone={s.status === 'approved' ? 'good' : s.status === 'rejected' ? 'bad' : s.status === 'skipped' ? 'quiet' : 'wait'} /><span><b>{s.by ?? s.who ?? ROLES[asked.get(s.id) ?? (s.approver_role as Role)]}</b><small>{[s.status === 'waiting' ? `${short ? 'Asked once the quotes are in' : 'Waiting'}. ${s.reason ?? ''}` : s.status === 'skipped' ? 'Not needed' : `${s.status === 'approved' ? 'Approved' : 'Declined'} ${when(s.decided_at)}`, s.comment].filter(Boolean).join(': ')}</small></span></li>)}</ul></Sect>
         <Sect title="Papers"><Papers c={c} type="requisition" id={id} add={mine || allowed(c, 'documents.add')} /></Sect>
         {t.evidence.length > 0 && allowed(c, 'ap.view') && <Sect title="Checks"><Checks evidence={t.evidence} /></Sect>}

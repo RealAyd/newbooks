@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { as, said } from './people';
 
-// November is finished but still open: one bank line, one journal and the depreciation stand between it and closing. An insurance premium covers December too.
+// November is finished but still open: one bank line, one journal, the depreciation and a change in exchange rates stand between it and closing. An insurance premium covers December too.
 test.describe.configure({ mode: 'serial' });
 let priya: Page, tom: Page, grace: Page, daniel: Page;
 test.beforeAll(async ({ browser }) => { [priya, tom, grace, daniel] = await Promise.all(['Priya Nair', 'Tom Ashworth', 'Grace Okafor', 'Daniel Reeve'].map((n) => as(browser, n))); });
@@ -9,7 +9,7 @@ const line = (p: Page, text: string) => p.locator('.bank-lines > li', { hasText:
 
 test('month end says what is left, and will not close until it is done', async () => {
   await grace.goto('/close');
-  await expect(grace.locator('.lead')).toContainText('November 2026 has 3 things left');
+  await expect(grace.locator('.lead')).toContainText('November 2026 has 4 things left');
   await expect(grace.getByRole('button', { name: 'Close November 2026' })).toHaveCount(0);
 });
 
@@ -44,6 +44,12 @@ test('depreciation and a missing bill are posted from the same page', async () =
   await expect(tom.getByText('Costs that may be missing')).toHaveCount(0);
 });
 
+test('what is owed and held in dollars and euros is brought to its worth on the last day, with one press', async () => {
+  await tom.goto('/close'); await expect(tom.getByRole('table', { name: 'What is owed or held in other currencies' })).toContainText('138.31');
+  await tom.getByRole('button', { name: 'Post the change' }).click(); await said(tom, 'A gain of £138.31 posted.');
+  await tom.goto('/reports/other-currencies?at=2026-11-30'); await expect(tom.locator('.lead')).toContainText('Everything is in the books at what it is worth');
+});
+
 test('NewBooks notices a premium that covers December, and keeps that part back', async () => {
   await tom.goto('/advance'); await expect(tom.locator('.note')).toContainText('covers months after November 2026, and £820.00 belongs to them');
   await tom.getByRole('link', { name: 'Share it out' }).click(); await expect(tom.getByLabel(/^First day covered by Business insurance/)).toHaveValue('2026-10-01'); await expect(tom.getByLabel(/^Last day covered by Business insurance/)).toHaveValue('2026-12-31');
@@ -65,8 +71,8 @@ test('then the month closes, and nothing more can be posted to it', async () => 
   await tom.getByLabel('Date').fill('2026-11-30');
   await tom.getByLabel('What it is for').fill('A late correction');
   const [a, b] = [tom.locator('fieldset.line').nth(0), tom.locator('fieldset.line').nth(1)];
-  await a.locator('select').first().selectOption({ label: '7030 Building maintenance' }); await a.getByLabel('Debit').fill('50');
-  await b.locator('select').first().selectOption({ label: '7040 Cleaning' }); await b.getByLabel('Credit').fill('50');
+  await a.locator('select').first().selectOption({ label: '7030 Building maintenance' }); await a.getByLabel('Debit', { exact: true }).fill('50');
+  await b.locator('select').first().selectOption({ label: '7040 Cleaning' }); await b.getByLabel('Credit', { exact: true }).fill('50');
   await expect(tom.getByText('Balanced')).toBeVisible();
   await tom.getByRole('button', { name: 'Send for approval' }).click();
   await expect(tom.locator('form [role=alert]')).toContainText('November 2026 is closed');

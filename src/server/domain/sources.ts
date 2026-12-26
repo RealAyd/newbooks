@@ -4,6 +4,7 @@ import { type Link, begin, disconnect, linkOf, linkTo, saveOnLink } from '../con
 import { missing, practises } from '../connect/services';
 import { type Balance, type Settled, type Tenant, type TheirAccount, type TheirContact, type TheirCredit, type TheirInvoice, type TheirOrg, accountsOf, contactsOf, creditsOf, forget, invoicesById, invoicesOf, organisation, tenants, trialBalance } from '../connect/xero';
 import { FILES, type FileKind, type MigrationReport, type Project, addRows, commitMigration, dropRows, files } from './migration';
+import { HOME, isCurrency } from '@/lib/currency';
 import { type Day, showDate } from '@/lib/dates';
 import { listed } from '@/lib/words';
 
@@ -31,9 +32,12 @@ export function shape(r: Read, cutover: Day): Shaped {
 
   const used = new Map<string, Settled[]>();
   for (const c of r.credits) for (const u of c.used) if (u.invoice) used.set(u.invoice, [...(used.get(u.invoice) ?? []), u]);
-  const unsure: string[] = [], items: Record<'ap' | 'ar', { party: string; ref: string; date: Day; due: Day | null; amount: number; type: 'invoice' | 'credit' | 'payment' | 'receipt' }[]> = { ap: [], ar: [] };
+  const unsure: string[] = [], items: Record<'ap' | 'ar', { party: string; ref: string; date: Day; due: Day | null; amount: number; type: 'invoice' | 'credit' | 'payment' | 'receipt'; own: [string, number] | null }[]> = { ap: [], ar: [] };
   let foreign = 0;
-  const worth = (amount: number, x: { currency: string; rate: number }): number => { if (!x.currency || x.currency === r.org.currency) return amount; foreign++; return Math.round(amount / x.rate); };
+  // Something in another currency keeps it, beside the pounds it was entered at. A currency that can't be kept here comes in pounds alone.
+  const apart = (x: { currency: string }): boolean => !!x.currency && x.currency !== r.org.currency;
+  const worth = (amount: number, x: { currency: string; rate: number }): { amount: number; own: [string, number] | null } => { if (!apart(x)) return { amount, own: null }; foreign++; if (!isCurrency(x.currency)) lost.add(x.currency); return { amount: Math.round(amount / x.rate), own: isCurrency(x.currency) ? [x.currency, amount] : null }; };
+  const lost = new Set<string>();
   const live = (status: string) => status === 'AUTHORISED' || status === 'PAID';
   for (const i of r.invoices) {
     if (i.date > cutover || !live(i.status)) continue;
@@ -44,7 +48,7 @@ export function shape(r: Read, cutover: Day): Shaped {
     if (differs && !since) open = i.owed;
     if ((differs && since) || open < 0) unsure.push(label);
     if (open < 0) continue;
-    if (open) items[i.side].push({ party: i.contact, ref: i.number || `No number, ${showDate(i.date)}`, date: i.date, due: i.due, amount: worth(open, i), type: 'invoice' });
+    if (open) items[i.side].push({ party: i.contact, ref: i.number || `No number, ${showDate(i.date)}`, date: i.date, due: i.due, ...worth(open, i), type: 'invoice' });
   }
   for (const c of r.credits) {
     if (c.date > cutover || !live(c.status)) continue;
@@ -54,7 +58,7 @@ export function shape(r: Read, cutover: Day): Shaped {
     if (differs && !since) left = c.left;
     if ((differs && since) || left < 0) unsure.push(label);
     if (left < 0) continue;
-    if (left) items[c.side].push({ party: c.contact, ref: c.number || (c.kind === 'note' ? `Credit of ${showDate(c.date)}` : `Paid on account, ${showDate(c.date)}`), date: c.date, due: null, amount: worth(left, c), type: c.kind === 'note' ? 'credit' : c.side === 'ap' ? 'payment' : 'receipt' });
+    if (left) items[c.side].push({ party: c.contact, ref: c.number || (c.kind === 'note' ? `Credit of ${showDate(c.date)}` : `Paid on account, ${showDate(c.date)}`), date: c.date, due: null, ...worth(left, c), type: c.kind === 'note' ? 'credit' : c.side === 'ap' ? 'payment' : 'receipt' });
   }
   // A move tells unpaid supplier items apart by supplier, reference and kind, and customer items by reference alone.
   const rows = (side: 'ap' | 'ar'): Row[] => {
@@ -64,7 +68,7 @@ export function shape(r: Read, cutover: Day): Shaped {
       let ref = x.ref;
       for (let n = 2; seen.has(key(ref)); n++) ref = `${x.ref} (${n})`;
       seen.add(key(ref));
-      return { [who]: x.party, reference: ref, date: x.date, due_date: x.due ?? '', amount: pounds(x.amount), type: x.type };
+      return { [who]: x.party, reference: ref, date: x.date, due_date: x.due ?? '', amount: pounds(x.amount), type: x.type, ...(foreign ? { currency: x.own?.[0] ?? HOME, amount_in_currency: x.own ? pounds(x.own[1]) : '' } : {}) };
     });
   };
   const ap = rows('ap'), ar = rows('ar');
@@ -87,7 +91,7 @@ export function shape(r: Read, cutover: Day): Shaped {
 
   if (r.org.demo) notes.push('This is Xero\'s own demo company, so the figures are made up.');
   if (unsure.length) notes.push(`${count(unsure.length, 'item')} couldn't be worked out for certain as ${unsure.length === 1 ? 'it' : 'they'} stood on ${showDate(cutover)}, because Xero's own figures for ${unsure.length === 1 ? 'it' : 'them'} don't add up. Check ${listed(unsure.slice(0, 6))}${unsure.length > 6 ? ` and ${unsure.length - 6} more` : ''} against the trial balance.`);
-  if (foreign) notes.push(`${count(foreign, 'unpaid item is', 'unpaid items are')} in another currency. ${foreign === 1 ? 'It comes' : 'They come'} across in pounds at the rate on each invoice. Xero's own reports may value them at the closing day's rate instead, and then the unpaid items differ from the trial balance by that much. If they do, download the file, put in the values Xero's report gives, and add it again.`);
+  if (foreign) notes.push(`${count(foreign, 'unpaid item is', 'unpaid items are')} in another currency. ${foreign === 1 ? 'It comes' : 'They come'} across with ${foreign === 1 ? 'its' : 'their'} own amount, and in pounds at the rate on each invoice.${lost.size ? ` NewBooks can't keep ${listed([...lost].sort())}, so those come across in pounds only.` : ''} Xero's own reports may value them at the closing day's rate instead, and then the unpaid items differ from the trial balance by that much. If they do, download the file, put in the values Xero's report gives, and add it again.`);
   if (archived) notes.push(`${count(archived, 'contact is', 'contacts are')} archived in Xero and still ${archived === 1 ? 'has' : 'have'} unpaid items, so ${archived === 1 ? 'it comes' : 'they come'} across by name only.`);
   if (ruled) notes.push(`${count(ruled, 'contact is', 'contacts are')} asked to pay by a rule about the month, such as the 20th of the month after. NewBooks counts days from the invoice, so ${ruled === 1 ? 'it comes' : 'they come'} across with 30 days. Change that afterwards if it isn't near enough.`);
   if (unread) notes.push(`${count(unread, 'supplier\'s bank details weren\'t', 'suppliers\' bank details weren\'t')} a sort code and an account number that NewBooks could read, so they were left out.`);

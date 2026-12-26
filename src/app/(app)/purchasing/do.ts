@@ -7,14 +7,19 @@ import { suggestAccount } from '@/server/domain/coding';
 import { addQuote, askForQuotes, goWithout, noQuote, removeQuote } from '@/server/domain/quotes';
 import { unsent } from '@/server/domain/mail';
 import { isId, me } from '@/server/session';
-import { money, parseMoney } from '@/lib/money';
+import { rateFor } from '@/server/domain/currencies';
+import { HOME, amountIn, toPounds } from '@/lib/currency';
+import { money } from '@/lib/money';
 import { listed } from '@/lib/words';
 
+const inPounds = (n: number, rate: number | undefined) => (rate ? toPounds(n, rate) : n);
 /** While someone types, so they know before they ask whether there is money for it. */
-export async function budgetFor(departmentId: string, lines: { accountId: string; qty: string; unitPrice: string; taxCode: string }[]): Promise<BudgetCheck[]> {
+export async function budgetFor(departmentId: string, lines: { accountId: string; qty: string; unitPrice: string; taxCode: string }[], currency: string = HOME): Promise<BudgetCheck[]> {
   const c = await me();
   need(c, 'req.create');
-  const real = lines.slice(0, 60).map((l) => ({ accountId: l.accountId, qty: Number(String(l.qty).replace(/,/g, '')), unitPrice: parseMoney(String(l.unitPrice)) ?? 0, taxCode: String(l.taxCode) })).filter((l) => isId(l.accountId) && l.qty > 0 && l.unitPrice > 0);
+  const r = currency === HOME ? null : await rateFor(c, String(currency), c.today);
+  if (currency !== HOME && !r) return [];
+  const real = lines.slice(0, 60).map((l) => ({ accountId: l.accountId, qty: Number(String(l.qty).replace(/,/g, '')), unitPrice: inPounds(amountIn(String(l.unitPrice), currency) ?? 0, r?.rate), taxCode: String(l.taxCode) })).filter((l) => isId(l.accountId) && l.qty > 0 && l.unitPrice > 0);
   return isId(departmentId) && real.length ? checkBudget(c, departmentId, real) : [];
 }
 export async function suggest(description: string, supplierId: string | null): Promise<{ accountId: string; why: string } | null> {
@@ -24,7 +29,7 @@ export async function suggest(description: string, supplierId: string | null): P
 }
 export async function ask(f: FormData): Promise<Said> {
   return act(f, async (c, v) => {
-    const r = await createRequisition(c, { title: v.need('title', 'What you need'), justification: v.text('justification'), neededBy: v.dayOr('needed'), departmentId: v.id('department', 'a department'), supplierId: v.id('supplier', 'a supplier'), receiverId: v.idOrNone('receiver'), lines: linesFrom(v.rows()), replaces: v.idOrNone('replaces') });
+    const r = await createRequisition(c, { title: v.need('title', 'What you need'), justification: v.text('justification'), neededBy: v.dayOr('needed'), departmentId: v.id('department', 'a department'), supplierId: v.id('supplier', 'a supplier'), receiverId: v.idOrNone('receiver'), currency: v.text('currency') || HOME, lines: linesFrom(v.rows(), true, v.text('currency') || HOME), replaces: v.idOrNone('replaces') });
     return { go: `/purchasing/requisitions/${r.id}${r.short ? '#quotes' : ''}`, said: r.short ? `${r.number} saved. It needs ${toGo(r.short)} before it goes for approval.` : `${r.number} sent for approval.` };
   });
 }

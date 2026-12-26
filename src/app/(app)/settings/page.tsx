@@ -3,29 +3,33 @@ import { assistant, bank, limits, modules, organisation, worth } from './do';
 import { Field, Form, Open, Send } from '@/components/form';
 import { SettingsTabs } from '@/components/settings-tabs';
 import { when } from '@/components/trail';
-import { Note, Page, Sect, Tell } from '@/components/ui';
+import { Go, Note, Page, Sect, Tell } from '@/components/ui';
 import { aiAvailable, aiOn } from '@/server/ai';
 import { MODULES, Module, byOnePerson, hasModule } from '@/server/context';
 import { EFFORT } from '@/server/core';
 import { smallest } from '@/server/domain/advance';
-import { bankAccounts } from '@/server/domain/banking';
+import { type BankAccount, bankAccounts } from '@/server/domain/banking';
+import { currencyList } from '@/server/choices';
+import { HOME, nameOf } from '@/lib/currency';
 import { inboxOf, keepsMail, mailReady } from '@/server/domain/mail';
 import { quoteRule } from '@/server/domain/quotes';
 import { reclaims } from '@/server/domain/tax-codes';
 import { screen } from '@/server/session';
 import { MONTHS } from '@/lib/dates';
+import { listed } from '@/lib/words';
 
 const plain = (p: number): string => (p / 100).toFixed(2);
 const sort = (s: string | null): string => (s ? s.replace(/(\d\d)(?=\d)/g, '$1-') : '');
 
-function BankForm({ b }: { b?: { id: string; name: string; sort_code: string | null; account_number: string | null } }) {
+function BankForm({ b, currencies }: { b?: BankAccount; /** The ones that are switched on. */ currencies: { id: string; label: string }[] }) {
   return <Form act={bank} keep={!!b} label={b ? b.name : 'New bank account'}>{b && <input type="hidden" name="id" value={b.id} />}
-    <div className="row"><Field label="Name"><input name="name" required maxLength={80} defaultValue={b?.name} /></Field><Field label="Sort code"><input name="sort" inputMode="numeric" maxLength={8} defaultValue={sort(b?.sort_code ?? null)} /></Field><Field label="Account number"><input name="account" inputMode="numeric" maxLength={8} defaultValue={b?.account_number ?? ''} /></Field></div>
+    <div className="row"><Field label="Name" hint={b && b.currency !== HOME ? `It holds ${nameOf(b.currency)}.` : undefined}><input name="name" required maxLength={80} defaultValue={b?.name} /></Field><Field label="Sort code"><input name="sort" inputMode="numeric" maxLength={8} defaultValue={sort(b?.sort_code ?? null)} /></Field><Field label="Account number"><input name="account" inputMode="numeric" maxLength={8} defaultValue={b?.account_number ?? ''} /></Field>{!b && currencies.length > 0 && <Field label="It holds" hint="This can't change once it is added."><select name="currency" defaultValue={HOME}><option value={HOME}>Pounds</option>{currencies.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}</select></Field>}</div>
+    {(currencies.length > 0 || b?.iban) && <div className="row"><Field label="IBAN" hint="Printed on invoices in another currency, for customers abroad."><input name="iban" maxLength={42} autoComplete="off" defaultValue={b?.iban?.replace(/(.{4})(?=.)/g, '$1 ') ?? ''} /></Field><Field label="BIC or SWIFT code"><input name="bic" maxLength={11} autoComplete="off" defaultValue={b?.bic ?? ''} /></Field></div>}
     <div className="buttons"><Send kind={b ? 'plain' : 'main'}>{b ? 'Save this account' : 'Add the account'}</Send></div></Form>;
 }
 export default async function Settings() {
   const c = await screen('settings.manage'), o = c.org, s = o.settings, rule = quoteRule(o), [banks, [{ swept }]] = await Promise.all([bankAccounts(c), c.db.q<{ swept: string | null }>('select swept_at as swept from organisations where id = $1', [o.id])]);
-  const paid = banks.find((b) => b.sort_code && b.account_number), kept = keepsMail(o), inbox = inboxOf(o), effort = (k: string) => Math.round(((s.effort?.[k] ?? EFFORT[k]!.seconds) / 60) * 100) / 100, key = aiAvailable();
+  const paid = banks.find((b) => b.sort_code && b.account_number && b.currency === HOME), away = currencyList(c), kept = keepsMail(o), inbox = inboxOf(o), effort = (k: string) => Math.round(((s.effort?.[k] ?? EFFORT[k]!.seconds) / 60) * 100) / 100, key = aiAvailable();
   return <Page title="Settings" lead={`How NewBooks works for ${o.name}. Every change here is kept in the audit trail.`}>
     <SettingsTabs on="organisation" />
     <Sect title="Organisation" lead="Printed on your orders, invoices and remittance advices."><Form act={organisation} keep>
@@ -33,7 +37,8 @@ export default async function Settings() {
       <div className="row"><Field label="Address"><textarea name="address" rows={4} maxLength={500} defaultValue={o.address ?? ''} /></Field><div className="stack"><Field label="Company number"><input name="company" maxLength={20} defaultValue={o.company_number ?? ''} /></Field><Field label="VAT number" hint={o.sector === 'academy' ? 'Leave empty if not registered. The VAT on what you buy is then claimed on form VAT126.' : 'Leave empty if not registered. The VAT on what you buy is then part of what it costs.'}><input name="vat" maxLength={20} defaultValue={o.vat_number ?? ''} /></Field><Field label="Registered from" hint="Only needed if you register after you start using NewBooks."><input type="date" name="from" defaultValue={s.vatFrom ?? ''} /></Field></div></div>
       <p className="more">{`The financial year starts in ${MONTHS[o.year_start_month - 1]}. That was fixed when the organisation was set up, because every period and budget depends on it.`}</p>
       <div className="buttons"><Send>Save details</Send></div></Form></Sect>
-    <Sect title="Bank accounts" lead={paid ? `Customers are asked to pay into ${paid.name}, the first account here with a sort code and number.` : 'Customers are asked to pay into the first account here that has a sort code and number. None does yet.'}><div className="stack">{banks.map((b) => <BankForm key={b.id} b={b} />)}<Open label="Add a bank account"><BankForm /></Open></div></Sect>
+    <Sect title="Bank accounts" lead={paid ? `Customers are asked to pay into ${paid.name}, the first account here with a sort code and number.` : 'Customers are asked to pay into the first account here that has a sort code and number. None does yet.'}><div className="stack">{banks.map((b) => <BankForm key={b.id} b={b} currencies={away} />)}<Open label="Add a bank account"><BankForm currencies={away} /></Open></div></Sect>
+    <Sect title="Other currencies" lead={away.length ? `You also use ${listed(away.map((x) => nameOf(x.id)))}.` : 'Everything is in pounds. Switch on a currency if you buy, sell or hold money in one.'}><Go plain href="/rates">Exchange rates</Go></Sect>
     <Sect title="Parts in use" lead="Turning a part off takes it out of the menu. Its records are kept, and come back when it is turned on again."><Form act={modules} keep>
       <fieldset className="ticks"><legend className="unseen">Parts in use</legend>{(Object.keys(MODULES) as Module[]).map((m) => <label key={m} className="tick"><input type="checkbox" name="module" value={m} defaultChecked={hasModule(o, m)} /><span>{MODULES[m].name}<small>{MODULES[m].what}</small></span></label>)}</fieldset>
       <div className="buttons"><Send>Save parts in use</Send></div></Form></Sect>

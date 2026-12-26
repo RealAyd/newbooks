@@ -14,6 +14,7 @@ import { trail } from '@/server/domain/trail';
 import { costOf } from '@/server/domain/tax-codes';
 import { idOf, screen } from '@/server/session';
 import { showDate } from '@/lib/dates';
+import { cash, foreign, inOwn, rateText } from '@/lib/currency';
 import { lineTotal, money, sum } from '@/lib/money';
 
 export default async function Order({ params }: { params: Promise<{ id: string }> }) {
@@ -21,23 +22,23 @@ export default async function Order({ params }: { params: Promise<{ id: string }
   const [o] = await c.db.q('select o.*, s.name as supplier, u.name as receiver, d.name as department, r.number as req_number from purchase_orders o join suppliers s on s.id = o.supplier_id left join users u on u.id = o.receiver_id join departments d on d.id = o.department_id left join requisitions r on r.id = o.requisition_id where o.org_id = $1 and o.id = $2', [c.org.id, id]);
   if (!o || !(await mayOpen(c, 'po', id))) notFound();
   const [lines, t] = await Promise.all([c.db.q('select p.*, p.po_line_id as id, a.name as account, f.name as fund from po_line_position p join accounts a on a.id = p.account_id left join funds f on f.id = p.fund_id where p.org_id = $1 and p.po_id = $2 order by p.line_no', [c.org.id, id]), trail(c, 'po', id)]);
-  const value = sum(lines, (l) => lineTotal(l.qty, l.unit_price)), cost = sum(lines, (l) => costOf(l.qty, l.unit_price, l.cost_vat_rate)), open = ['open', 'part_received'].includes(o.status), left = lines.filter((l) => l.received < l.qty), finance = allowed(c, 'ap.process');
+  const abroad = foreign(o), plain = (n: number) => cash(n, o.currency, { symbol: false }), price = (l: (typeof lines)[number]) => lineTotal(l.qty, inOwn(l, 'unit_price')), asked = sum(lines, price), value = sum(lines, (l) => lineTotal(l.qty, l.unit_price)), cost = sum(lines, (l) => costOf(l.qty, l.unit_price, l.cost_vat_rate)), open = ['open', 'part_received'].includes(o.status), left = lines.filter((l) => l.received < l.qty), finance = allowed(c, 'ap.process');
   const mayConfirm = open && left.length > 0 && allowed(c, 'grn.record') && (finance || o.receiver_id === c.userId || (!!c.departmentId && o.department_id === c.departmentId));
   return <div className="page">
-    <Head part="order" kind="Purchase order" number={o.number} title={o.title} back={{ href: '/purchasing/orders', label: 'Orders and deliveries' }} status={<Status of="po" is={o.status} />} lead={`${money(value)} before VAT, from ${o.supplier}.`}
+    <Head part="order" kind="Purchase order" number={o.number} title={o.title} back={{ href: '/purchasing/orders', label: 'Orders and deliveries' }} status={<Status of="po" is={o.status} />} lead={`${cash(asked, o.currency)} before VAT, from ${o.supplier}.${abroad ? ` That is ${money(value)} at the rate on the day.` : ''}`}
       actions={<><Get href={`/api/papers/po/${id}`}>Download the order</Get>{finance && ['open', 'part_received', 'received'].includes(o.status) && <Open label="Close the order"><Form act={close}><input type="hidden" name="id" value={id} /><Field label="Why the rest isn't needed" hint="Whatever hasn't arrived is taken off the budget."><input name="reason" required maxLength={300} /></Field><div className="buttons"><Send>Close the order</Send></div></Form></Open>}</>} />
     <Slips slips={t.slips} on={id} />
     <div className="main-side sect">
       <div>
         <Unsent c={c} kind="purchase_order" about={[id]} what={() => 'This order hasn\'t been sent to the supplier'} />
         {mayConfirm && <Sect title="What has arrived?" lead={o.receiver_id === c.userId ? 'Count what came and enter it here. The invoice is checked against your number.' : `${o.receiver ?? 'The receiver'} has been asked to confirm this. You can do it for them.`}><ReceiveForm id={id} today={c.today} from={o.date} lines={left.map((l) => ({ id: l.id, description: l.description, left: l.qty - l.received, qty: l.qty }))} /></Sect>}
-        <Sect title="What was ordered"><Table caption="Items ordered" rows={lines.map((l) => ({ ...l, net: lineTotal(l.qty, l.unit_price) }))} tone={(l) => (l.received < l.qty && !open ? 'off' : undefined)} total={{ description: 'Total', net: money(value, { symbol: false }) }}
-          cols={[{ key: 'description', label: 'Item', wide: true, cell: (l) => <>{l.description}<span className="sub">{[l.account, l.fund].filter(Boolean).join(', ')}</span></> }, { key: 'qty', label: 'Ordered', kind: 'qty' }, { key: 'received', label: 'Arrived', kind: 'qty' }, { key: 'invoiced', label: 'Billed', kind: 'qty' }, { key: 'unit_price', label: 'Price each', kind: 'money' }, { key: 'net', label: 'Before VAT', kind: 'money' }]} />
+        <Sect title="What was ordered"><Table caption="Items ordered" rows={lines.map((l) => ({ ...l, net: price(l) }))} tone={(l) => (l.received < l.qty && !open ? 'off' : undefined)} total={{ description: 'Total', net: plain(asked) }}
+          cols={[{ key: 'description', label: 'Item', wide: true, cell: (l) => <>{l.description}<span className="sub">{[l.account, l.fund].filter(Boolean).join(', ')}</span></> }, { key: 'qty', label: 'Ordered', kind: 'qty' }, { key: 'received', label: 'Arrived', kind: 'qty' }, { key: 'invoiced', label: 'Billed', kind: 'qty' }, { key: 'unit_price', label: 'Price each', kind: 'money', cell: (l) => plain(inOwn(l, 'unit_price')) }, { key: 'net', label: 'Before VAT', kind: 'money', cell: (l) => plain(l.net) }]} />
           {cost > value && <p className="more">{`${money(cost - value)} of VAT on this can't be reclaimed, so it takes ${money(cost)} from the budget.`}</p>}</Sect>
         <Sect title="What happened"><History events={t.events} /></Sect>
       </div>
       <div>
-        <Sect title="Details"><Facts items={[['Supplier', allowed(c, 'ap.view') ? <Link key="s" href={`/payables/suppliers/${o.supplier_id}`}>{o.supplier}</Link> : o.supplier], ['Ordered', showDate(o.date)], ['Needed by', o.needed_by && showDate(o.needed_by)], ['Department', o.department], ['Received by', o.receiver], ['Request', o.requisition_id && <Link key="r" href={`/purchasing/requisitions/${o.requisition_id}`}>{o.req_number}</Link>]]} /></Sect>
+        <Sect title="Details"><Facts items={[['Supplier', allowed(c, 'ap.view') ? <Link key="s" href={`/payables/suppliers/${o.supplier_id}`}>{o.supplier}</Link> : o.supplier], ['Ordered', showDate(o.date)], ['Needed by', o.needed_by && showDate(o.needed_by)], abroad && ['Exchange rate', `£1 = ${rateText(o.rate)} ${o.currency}`], ['Department', o.department], ['Received by', o.receiver], ['Request', o.requisition_id && <Link key="r" href={`/purchasing/requisitions/${o.requisition_id}`}>{o.req_number}</Link>]]} /></Sect>
         <Sect title="Papers"><Papers c={c} type="po" id={id} add={finance || mayConfirm} none="No delivery notes or other papers yet." /></Sect>
         {t.evidence.length > 0 && allowed(c, 'ap.view') && <Sect title="Checks"><Checks evidence={t.evidence} /></Sect>}
       </div>

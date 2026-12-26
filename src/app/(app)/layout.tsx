@@ -2,7 +2,7 @@ import { cookies } from 'next/headers';
 import type { ReactNode } from 'react';
 import { Notices } from '@/components/form';
 import { NavGroup, Side } from '@/components/nav';
-import { Ctx, Module, Permission, ROLES, allowed, hasModule } from '@/server/context';
+import { Ctx, Module, Permission, ROLES, allowed, hasModule, usesCurrencies } from '@/server/context';
 import { mayRead, rolesOf } from '@/server/core';
 import { SAID, me } from '@/server/session';
 
@@ -16,7 +16,7 @@ function groups(c: Ctx, work: number, drafts: number, paid: boolean): NavGroup[]
     ['Payroll', [['/payroll', 'Pay runs', 'payroll.view', 'payroll'], ['/payroll/people', 'People', 'payroll.view', 'payroll'], ['/payroll/hmrc', 'Reports to HMRC', 'payroll.view', 'payroll'], ['/payroll/owed', 'HMRC and pensions', 'payroll.view', 'payroll'], ['/payroll/settings', 'Payroll settings', 'payroll.run', 'payroll']]],
     ['Bank', [['/banking', 'Bank accounts', 'bank.view', 'banking'], ['/banking/forecast', 'Cash forecast', 'bank.view', 'banking']]],
     ['Planning', [['/budgets', 'Budgets', ['budget.view', 'budget.own'], 'budgeting'], ['/budgets/scenarios', 'What if', 'budget.view', 'budgeting'], ['/contracts', 'Contracts', 'contracts.view', 'contracts']]],
-    ['Books', [['/ledger', 'Accounts', 'ledger.view'], ['/ledger/journals', 'Journals', 'ledger.view'], ['/assets', 'Assets', 'assets.view', 'assets'], ['/advance', 'Paid in advance', 'ledger.view'], ['/close', 'Month end', 'ledger.view']]],
+    ['Books', [['/ledger', 'Accounts', 'ledger.view'], ['/ledger/journals', 'Journals', 'ledger.view'], ['/assets', 'Assets', 'assets.view', 'assets'], ['/advance', 'Paid in advance', 'ledger.view'], ...(usesCurrencies(c.org) ? [['/rates', 'Exchange rates', 'ledger.view'] as Item] : []), ['/close', 'Month end', 'ledger.view']]],
     ['Reporting', [['/reports', 'Reports', 'reports.view'], ['/pack', 'Management accounts', 'reports.view'], ['/tax/vat', 'VAT', 'tax.view', 'tax'], ...(c.org.sector === 'business' ? [['/tax/corporation', 'Corporation tax', 'tax.view', 'tax'] as Item, ['/yearly', 'Yearly accounts', 'tax.view', 'tax'] as Item] : [])]],
     ['Education', [['/education', 'Funds', 'education.view', 'education'], ['/education/bursaries', 'Bursaries', 'education.view', 'education']]],
     ['Audit', [['/audit', 'Requests', 'audit.view', 'audit'], ['/audit/samples', 'Samples', 'audit.view', 'audit']]],

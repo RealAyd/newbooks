@@ -2,6 +2,7 @@ import type { Db } from '../db/client';
 import { Ctx, Org, Role } from '../context';
 import { addMember, ctxFor, systemCtx } from '../org';
 import { addDays, addMonths, Day, endOfMonth, showDate, weekday } from '@/lib/dates';
+import { cash } from '@/lib/currency';
 import { bp, lineTotal, money, sum } from '@/lib/money';
 import { paper } from '@/lib/pdf';
 import { toCsv } from '@/lib/csv';
@@ -23,17 +24,17 @@ export const sup = (name: string, address: string, mail: string, vat: string, te
 export const nextRef = (x: Sup): string => { const r = `${x.prefix}${x.next}`; x.next += 3 + (x.next % 5); return r; };
 /** Description, quantity, unit price in pence, and the VAT rate if it isn't 20%. */
 export type BillLine = [string, number, number, number?];
-export interface Bill { ref: string; date: Day; po?: string; lines: BillLine[] }
+export interface Bill { ref: string; date: Day; po?: string; lines: BillLine[]; /** For a supplier abroad, who bills in their own and charges no UK VAT. */ currency?: string }
 /** A supplier's invoice as a PDF, laid out the way real ones usually are, for the reader to read. */
 export function supplierBill(x: Sup, to: { name: string; lines: string[] }, o: Bill): Buffer {
   const ls = o.lines.map(([d, q, u, r = 20]) => ({ d, q, u: Math.round(u), r, net: lineTotal(q, Math.round(u)) }));
-  const net = sum(ls, (l) => l.net), vat = sum(ls, (l) => bp(l.net, l.r * 100));
+  const net = sum(ls, (l) => l.net), vat = sum(ls, (l) => bp(l.net, l.r * 100)), say = (n: number) => cash(n, o.currency);
   return paper({
     title: 'Invoice', from: { name: x.name, lines: [x.address, x.mail, `VAT number ${x.vat}`] }, to, tint: x.tint,
     meta: [['Invoice number', o.ref], ['Invoice date', showDate(o.date)], ['Due date', showDate(addDays(o.date, x.terms))], ...(o.po ? [['Your order', o.po] as [string, string]] : [])],
     columns: [{ label: 'Description', w: 245 }, { label: 'Quantity', w: 55, right: true }, { label: 'Unit price', w: 75, right: true }, { label: 'VAT', w: 50, right: true }, { label: 'Net', w: 74, right: true }],
-    rows: ls.map((l) => [l.d, String(l.q), money(l.u), `${l.r}%`, money(l.net)]), totals: [['Net total', money(net)], ['VAT', money(vat)], ['Total due', money(net + vat)]],
-    notes: ls.every((l) => l.r === 0) ? ['This supply is exempt from VAT.'] : [`Payment terms: ${x.terms} days.`],
+    rows: ls.map((l) => [l.d, String(l.q), say(l.u), `${l.r}%`, say(l.net)]), totals: [['Net total', say(net)], ['VAT', say(vat)], ['Total due', say(net + vat)]],
+    notes: o.currency ? ['No VAT charged. The customer accounts for it under the reverse charge.'] : ls.every((l) => l.r === 0) ? ['This supply is exempt from VAT.'] : [`Payment terms: ${x.terms} days.`],
   });
 }
 

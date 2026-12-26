@@ -8,12 +8,13 @@ import { Table } from '@/components/table';
 import { History } from '@/components/trail';
 import { Facts, Meter, Note, Page, Sect, Status } from '@/components/ui';
 import { allowed } from '@/server/context';
-import { departmentList, people, supplierList } from '@/server/choices';
+import { currencyList, departmentList, people, supplierList } from '@/server/choices';
 import { one, whose } from '@/server/core';
 import { Contract, looksAfter, noticeBy, unusedCost, worthReviewing } from '@/server/domain/contracts';
 import { eventsFor } from '@/server/domain/trail';
 import { found, idOf, screen } from '@/server/session';
 import { addDays, daysBetween, showDate } from '@/lib/dates';
+import { both } from '@/lib/currency';
 import { money, sum } from '@/lib/money';
 
 export default async function ContractPage({ params }: { params: Promise<{ id: string }> }) {
@@ -26,7 +27,7 @@ export default async function ContractPage({ params }: { params: Promise<{ id: s
     worthReviewing(c, 100_000), eventsFor(c, [id]), edit ? supplierList(c) : [], edit ? people(c) : [], edit ? departmentList(c) : [],
   ]);
   const by = noticeBy(k), left = daysBetween(c.today, by), over = k.end_date < c.today, waste = unusedCost(k), found2 = look.find((l) => l.contract.id === id), decided = k.decision !== 'undecided';
-  return <Page title={k.title} back={all ? { href: '/contracts', label: 'Contracts' } : { href: '/', label: 'Home' }} lead={`${money(k.annual_value)} a year with ${k.supplier}. It ${over ? 'ended' : k.auto_renews ? 'renews' : 'ends'} on ${showDate(k.end_date)}.`}>
+  return <Page title={k.title} back={all ? { href: '/contracts', label: 'Contracts' } : { href: '/', label: 'Home' }} lead={`${both(k, 'annual_value')} a year with ${k.supplier}. It ${over ? 'ended' : k.auto_renews ? 'renews' : 'ends'} on ${showDate(k.end_date)}.`}>
     {!over && !decided && left <= 120 && <Note tone="hold"><p>{left < 0 ? `The last day to give notice was ${showDate(by)}.${k.auto_renews ? ' It will renew by itself.' : ''}` : `Notice has to be given by ${showDate(by)}, ${left === 0 ? 'which is today' : `${left} day${left === 1 ? '' : 's'} from now`}.${k.auto_renews ? ' If nobody acts, it renews by itself.' : ''}`}</p></Note>}
     {task && <Note tone="hold"><p><b>{task.title}</b></p><p>{task.detail}</p>{act && <Form act={served}><input type="hidden" name="id" value={id} /><Field label="How the supplier was told"><input name="how" required maxLength={300} placeholder="Emailed their account manager on 4 January" /></Field><div className="buttons"><Send small>This has been done</Send></div></Form>}</Note>}
     <div className="main-side sect">
@@ -37,7 +38,7 @@ export default async function ContractPage({ params }: { params: Promise<{ id: s
           {act && !over && (decided ? <Open label="Change the decision"><Decision id={id} on={k.decision} /></Open> : <Decision id={id} />)}{!act && !decided && <p className="empty">Nobody has decided yet.</p>}</Sect>
         {bills.length > 0 && <Sect title="Billed in the last year" lead={`Everything from ${k.supplier}, before VAT.`}><Table caption="Invoices from this supplier" rows={bills} href={(b) => `/payables/${b.id}`} total={{ supplier_ref: 'Total', net: money(sum(bills, (b) => b.net), { symbol: false }) }} cols={[{ key: 'supplier_ref', label: 'Invoice' }, { key: 'invoice_date', label: 'Date', kind: 'date' }, { key: 'status', label: 'Status', cell: (b) => <Status of="ap_invoice" is={b.status} /> }, { key: 'net', label: 'Before VAT', kind: 'money' }]} /></Sect>}
         {k.notes && <Sect title="Notes"><p className="prose">{k.notes}</p></Sect>}
-        {edit && <Sect title="Change the details" lead="A new end date starts a new term, so the decision is asked for again."><Open label="Edit this contract"><ContractForm k={k} suppliers={suppliers} people={who} departments={departments} /></Open></Sect>}
+        {edit && <Sect title="Change the details" lead="A new end date starts a new term, so the decision is asked for again."><Open label="Edit this contract"><ContractForm currencies={currencyList(c)} k={k} suppliers={suppliers} people={who} departments={departments} /></Open></Sect>}
       </div>
       <div>
         <Sect title="Details"><Facts items={[['Contract', k.number], ['Supplier', allowed(c, 'ap.view') ? <Link key="s" href={`/payables/suppliers/${k.supplier_id}`}>{k.supplier}</Link> : k.supplier], ['Looked after by', k.owner ?? (await whose(c, 'finance_manager')).replace(/^t/, 'T')], ['Department', k.department], ['Runs', `${showDate(k.start_date)} to ${showDate(k.end_date)}`], ['Notice', `${k.notice_days} days, by ${showDate(by)}`], ['At the end', k.auto_renews ? 'It renews by itself' : 'It stops'], ['Decision', <Status key="d" of="contract" is={k.decision} />]]} /></Sect>

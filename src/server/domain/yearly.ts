@@ -1,4 +1,4 @@
-import { type Ctx, UserError, asSystem, inTx, need } from '../context';
+import { type Ctx, UserError, asSystem, inTx, need, usesCurrencies } from '../context';
 import { audit, automated, finishTasks, maybe, one, raiseTask } from '../core';
 import type { Check } from './close';
 import { company, type Details, inOffice, missing, named, type OfficerRow, officers } from './company';
@@ -90,6 +90,8 @@ export const allLeases = (row: Pick<Row, 'framework' | 'starts_on'>): boolean =>
 const LEASES_FROM = '2026-01-01', OLD_LEASES = 'Rent under leases that leave the risks and rewards of owning the thing with its owner is charged evenly over the lease';
 /** The usual words about leases for a period, unless the company has written its own. */
 const leasePolicy = (from: Day, was: string): string => (from >= LEASES_FROM ? (was === OLD_LEASES ? POLICIES.leases : was) : was === POLICIES.leases ? OLD_LEASES : was);
+/** How NewBooks treats other currencies. It goes in the accounts of a company that uses any. */
+export const CURRENCY = 'What is bought, sold and paid in another currency is recorded in pounds at the rate for its day, or a rate for its month that is close to it. What is owed and held in another currency at the end of the period is shown at the rate on the last day. The differences are part of the profit or loss';
 /** The accounts have to say how what stock cost was worked out. Where NewBooks keeps the stock, it knows. */
 const AVERAGE = `${POLICIES.stock}. What each item cost is the average of what was paid for it`;
 const stockPolicy = (kept: boolean, was: string): string => (kept && was === POLICIES.stock ? AVERAGE : !kept && was === AVERAGE ? POLICIES.stock : was);
@@ -322,7 +324,7 @@ export async function beginAccounts(ctx: Ctx, to: Day): Promise<string> {
     const answers: Answers = { ...was, done: false, tax_earlier: 0, before: null, start: null,
       told: { ...was.told, people: people ?? was.told.people, people_before: last ? was.told.people : null, dormant: !used, trading: !used ? 'never' : 'yes', length: '', winding_up: false, commitments: was.told.commitments.map((k) => ({ ...k, before: k.amount })),
         loans: loans.map((o) => ({ officer: alone, terms: '', start: Math.round(o.start / 100), lent: Math.round(o.lent / 100), repaid: Math.round(o.repaid / 100), dropped: 0 })) },
-      small: { ...was.small, doubts: '', events: '', exceptional: '', donations: [], late_debtors: 0, lives: { ...was.small.lives, ...await livesOf(c, to) }, policies: { ...was.small.policies, leases: leasePolicy(span.from, was.small.policies.leases), stock: stockPolicy(await keepsStock(c), was.small.policies.stock) } } };
+      small: { ...was.small, doubts: '', events: '', exceptional: '', donations: [], late_debtors: 0, lives: { ...was.small.lives, ...await livesOf(c, to) }, policies: { ...was.small.policies, leases: leasePolicy(span.from, was.small.policies.leases), stock: stockPolicy(await keepsStock(c), was.small.policies.stock), currency: usesCurrencies(c.org) ? was.small.policies.currency ?? CURRENCY : undefined } } };
     const [{ id }] = await c.db.q<{ id: string }>("insert into yearly_accounts (org_id, starts_on, ends_on, framework, answers) values ($1,$2,$3,'micro',$4) returning id", [c.org.id, span.from, to, JSON.stringify(answers)]);
     for (const p of taxPeriods(span.from, to)) await startReturn(c, id, p.from, p.to);
     if (!last && !first) await c.db.q('update yearly_accounts set answers = $2 where id = $1', [id, JSON.stringify({ ...answers, before: await guessBefore(c, await rowOf(c, id), co.formed_on) })]);

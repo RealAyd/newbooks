@@ -7,7 +7,8 @@ import { decideBudget, decideTransfer, requestTransfer, setBudget, submitBudget 
 import { createRequisition, decideRequisition, recordReceipt } from '../domain/purchasing';
 import { addQuote, askForQuotes, goWithout } from '../domain/quotes';
 import { approveRun, decideInvoice, proposeRun, recodeInvoice, releaseRun, saveSupplier, verifyBank } from '../domain/payables';
-import { createSale, setSaleDispute } from '../domain/receivables';
+import { createSale, saveCustomer, setSaleDispute } from '../domain/receivables';
+import { rateFor, revaluationDue, revalue, saveCurrencies, tendRates } from '../domain/currencies';
 import { countOf, enterCount, handOver, itemOf, postCount, saveItem, startCount } from '../domain/stock';
 import { codeLine, importStatement, receiveLine, StatementLine } from '../domain/banking';
 import { afterAgreeing, bankLink, connectBank, fetchFeeds, placeFeed } from '../domain/feeds';
@@ -30,6 +31,7 @@ import { Bill, BillLine as L, People, Sup, csv, nextRef, plus, pounds, Story, su
 import { ratesKnown, staff } from './staff';
 import { paper } from '@/lib/pdf';
 import { addDays, addMonths, Day, daysBetween, showDate, showMonth, startOfMonth } from '@/lib/dates';
+import { toPounds } from '@/lib/currency';
 import { bp, lineTotal, money, spread, sum } from '@/lib/money';
 
 const P = 100;
@@ -60,6 +62,9 @@ const SUPPLIERS = {
 type S = keyof typeof SUPPLIERS;
 /** Gave a price, and has never been paid for anything. */
 const ORBIT = sup('Orbit Displays', '2 Viaduct Arches, Eastmere EM6 4AD', 'orbitdisplays', 'GB 900 0022 22', 30, 'OD', 1, [0.90, 0.86, 0.94]);
+/** Neither was there when the books moved in, so they aren't in the old system's files. */
+const STUDIO = sup('Fensterlicht Studios GmbH', 'Speicherstrasse 0, Hamburg, Germany', 'fensterlicht', 'DE 000 000 022', 14, 'FL-', 2207, [0.88, 0.90, 0.96]);
+const TAMARACK = { name: 'Tamarack Point Hotels Inc', address: '40 Birch Landing\nSaranac Falls, New York\nUnited States', bank: 'TAMARACK POINT HOTELS' };
 const CUSTOMERS = {
   harbour: { name: 'Harbour Hotels Ltd', address: '1 Harbour Parade\nEastmere EM3 4HH', terms: 30, lag: 3, bank: 'HARBOUR HOTELS' },
   council: { name: 'Eastmere Council', address: 'Civic Centre\nEastmere EM1 1EC', terms: 30, lag: 18, bank: 'EASTMERE COUNCIL BACS' },
@@ -389,6 +394,39 @@ export async function calder(db: Db, today: Day, people: People): Promise<void> 
   });
   // Yesterday's sale took the panels below the level to ask for more at. Nobody has asked yet.
   spares(s.back(1), 'marlowe', [[LED, 8]]);
+
+  // A client in the United States, and the studio in Hamburg that makes the pictures for them, since the sixth month ----------
+  const inDollars: StatementLine[] = [], held = { bank: '', studio: '', client: '' };
+  s.on(day(5, 2), '10:20', async () => {
+    await saveCurrencies(s.as('grace'), ['EUR', 'USD']); await s.reload(); await tendRates(s.system);
+    held.bank = await saveBank(s.as('grace'), null, { name: 'Dollar account', sortCode: '', accountNumber: '', currency: 'USD' });
+    held.studio = await saveSupplier(s.as('priya'), { name: STUDIO.name, email: STUDIO.mail, address: STUDIO.address, vatNumber: STUDIO.vat, termsDays: STUDIO.terms, currency: 'EUR', abroad: 'services', iban: 'DE89 3704 0044 0532 0130 00', bic: 'COBADEFFXXX', defaultAccountId: acc['5010'] });
+    held.client = await saveCustomer(s.as('priya'), { name: TAMARACK.name, email: 'payables@tamarackpoint.example', address: TAMARACK.address, termsDays: 30, chase: true, currency: 'USD', abroad: 'services' });
+    s.on(plus(s.day, 1), '14:30', () => verifyBank(s.as('grace'), held.studio, 'Called the number on their contract and read the last four digits back'));
+  });
+  const pictures = structuredClone(STUDIO);
+  [1_840, 2_260, 1_975, 2_120].forEach((euros, n) => s.on(day(5 + n, 16), '08:30', async () => {
+    const ref = nextRef(pictures), res = await receive(s.system, { from: `${STUDIO.name} <${STUDIO.mail}>`, to: org.email!, subject: `Invoice ${ref}`, body: `Dear customer, invoice ${ref} is attached.`, attachments: [{ name: `${ref}.pdf`, bytes: supplierBill(STUDIO, { name: org.name, lines: ['Unit 4, Foundry Yard', 'Tarnwick TW4 2BD'] }, { ref, date: s.day, currency: 'EUR', lines: [[`Pictures of the Tamarack lobby, set ${n + 1}`, 1, euros * P, 0]] }) }] });
+    if (!res.invoices[0]) throw new Error(`${ref} was not entered: ${res.outcome}`);
+    const [i] = await s.q('select id, status, department_id from ap_invoices where id = $1', [res.invoices[0]]);
+    if (i.status !== 'approval') return;
+    if (i.department_id !== dept.PRJ) { const ls = await s.q('select id, account_id from ap_invoice_lines where invoice_id = $1', [i.id]); await recodeInvoice(s.as('priya'), i.id, ls.map((l) => ({ id: l.id, accountId: l.account_id, departmentId: dept.PRJ }))); }
+    s.on(plus(s.day, 1), '11:50', () => sign(i.id));
+  }));
+  // Euros have a run of their own. The bank adds its margin, so what it takes is a little more than the rate says.
+  for (const i of [6, 7, 8]) { const when = day(i, 3); if (when < s.back(2)) s.on(plus(when, -1), '10:45', async () => {
+    let r: { id: string };
+    try { r = await proposeRun(s.as('priya'), when, current, addDays(when, 13), 'EUR'); } catch (e) { if (e instanceof UserError) return; throw e; }
+    s.on(s.day, '15:50', () => approveRun(s.as('grace'), r.id));
+    s.on(when, '09:25', async () => { await releaseRun(s.as('priya'), r.id); for (const p of await s.q('select number, amount from payments where run_id = $1', [r.id])) pay(plus(s.day, 1), `FENSTERLICHT STUDIO ${p.number}`, -bp(p.amount, 10_140)); });
+  }); }
+  // Two stages have been paid in dollars. The third came to the current account, where the bank had already turned it into pounds.
+  ([[5, 'concept design', 9_600], [6, 'detailed design', 12_400], [7, 'drawings for the builders', 14_250], [8, 'site visits', 6_800]] as const).forEach(([i, what, net]) => s.on(day(i, 12), '15:40', async () => {
+    const r = await createSale(s.as('priya'), { customerId: held.client, date: s.day, currency: 'USD', lines: [{ description: `Lobby at Tamarack Point, ${what}`, qty: 1, unitPrice: net * P, taxCode: 'F', accountId: acc['4010'], departmentId: dept.DES }] }), on = plus(addDays(s.day, 32), 1);
+    if (i < 7) inDollars.push({ date: on, description: `${TAMARACK.bank} ${r.number}`, amount: net * P }, { date: on, description: 'INCOMING WIRE FEE', amount: -15_00 });
+    else if (i === 7) { const [{ gross }] = await s.q('select gross from ar_invoices where id = $1', [r.id]); pay(plus(addDays(s.day, 30), 1), TAMARACK.bank, bp(gross, 9_905)); }
+  }));
+  const across = day(7, 21); inDollars.push({ date: across, description: 'TRANSFER TO CURRENT ACCOUNT', amount: -8_000_00 }); s.on(across, '12:00', async () => { const r = await rateFor(s.system, 'USD', s.day); pay(s.day, 'FROM DOLLAR ACCOUNT', bp(toPounds(8_000_00, r!.rate), 9_930)); });
   for (const [k, r, n, v] of OPEN_AR) pay(plus(addDays(old(n), CUSTOMERS[k].terms + CUSTOMERS[k].lag), 0 + 1), `${CUSTOMERS[k].bank} ${r}`, v * P);
 
   // Payroll runs here while HMRC's rates are known for every month. Otherwise it is a journal, drafted by one person and approved by another ----------------------
@@ -415,7 +453,7 @@ export async function calder(db: Db, today: Day, people: People): Promise<void> 
   }
   const CODE: [RegExp, string, string | null, string][] = [
     [/^HMRC PAYE/, '2210', null, 'HMRC PAYE'], [/^WORKPLACE PENSION/, '2220', null, 'WORKPLACE PENSION'], [/^SALARIES/, '2230', null, 'SALARIES BACS'], [/^HMRC VAT/, '2202', null, 'HMRC VAT'], [/^TARNWICK DISTRICT/, '7010', 'OPS', 'TARNWICK DISTRICT COUNCIL RATES'],
-    [/REPAYMENT$/, '2300', null, 'LOAN 55120 REPAYMENT'], [/^LOAN/, '7500', 'FIN', 'LOAN 55120 INTEREST'], [/CHARGE$/, '7500', 'FIN', 'MONTHLY ACCOUNT CHARGE'], [/^RAIL/, '7200', 'PRJ', 'RAIL TICKETS'], [/^FUEL/, '7200', 'PRJ', 'FUEL CARD'], [/^INTEREST$/, '4910', null, 'INTEREST'], [/^TRANSFER TO RESERVE/, '1210', null, ''],
+    [/REPAYMENT$/, '2300', null, 'LOAN 55120 REPAYMENT'], [/^LOAN/, '7500', 'FIN', 'LOAN 55120 INTEREST'], [/CHARGE$/, '7500', 'FIN', 'MONTHLY ACCOUNT CHARGE'], [/^RAIL/, '7200', 'PRJ', 'RAIL TICKETS'], [/^FUEL/, '7200', 'PRJ', 'FUEL CARD'], [/^INTEREST$/, '4910', null, 'INTEREST'], [/^TRANSFER TO RESERVE/, '1210', null, ''], [/^TRANSFER TO CURRENT/, '1200', null, ''], [/^INCOMING WIRE FEE/, '7500', 'FIN', 'INCOMING WIRE FEE'],
   ];
   const old1 = plus(day(0, 3), 1);
   pay(old1, 'CHEQUE 104417', -486_00);
@@ -426,12 +464,12 @@ export async function calder(db: Db, today: Day, people: People): Promise<void> 
   let fed = false;
   const import_ = async () => {
     const upTo = addDays(s.day, -1), came: string[] = [];
-    for (const [bank, from, there] of [[current, line, '00001400027731'], [reserve, saved, '00001400027749']] as const) {
+    for (const [bank, from, there] of [[current, line, '00001400027731'], [reserve, saved, '00001400027749'], [held.bank, inDollars, null]] as const) {
       const now = from.filter((l) => l.date <= upTo).sort((a, b) => a.date.localeCompare(b.date));
       for (const l of now) from.splice(from.indexOf(l), 1);
       if (!now.length) continue;
       came.push(bank);
-      if (fed) await meanwhile<PracticeBank>(s.system, 'bank_feed', (b) => happen(b, there, now.map((l) => ({ date: l.date, text: l.description, amount: l.amount }))));
+      if (fed && there) await meanwhile<PracticeBank>(s.system, 'bank_feed', (b) => happen(b, there, now.map((l) => ({ date: l.date, text: l.description, amount: l.amount }))));
       else await importStatement(s.as('priya'), bank, now);
     }
     if (fed && came.length) await fetchFeeds(s.system);
@@ -496,6 +534,7 @@ export async function calder(db: Db, today: Day, people: People): Promise<void> 
       // The insurance is billed a quarter at a time and shared over its three months. Nobody did it for October's bill, so NewBooks still asks.
       if (i < 6) for (const x of await suggestAdvance(s.as('tom'), p)) await shareOut(s.as('tom'), x.key, x.from, x.to);
       await postAdvance(s.as('tom'), p.id);
+      if ((await revaluationDue(s.as('tom'), p.end_date)).due.length) await revalue(s.as('tom'), p.id);
       await audit(i);
     });
     s.on(when, '16:10', async () => closePeriod(s.as('grace'), await id()));

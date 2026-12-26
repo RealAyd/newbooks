@@ -7,9 +7,9 @@ export interface Service {
   name: string;
   /** What NewBooks does with it, for whoever decides to connect it. */
   what: string;
-  /** agree: the person agrees on the other service's own page. key: they paste a key it gave them. typed: they type what they sign in with. */
-  how: 'agree' | 'key' | 'typed';
-  may: Permission; module: Module;
+  /** agree: the person agrees on the other service's own page. key: they paste a key it gave them. typed: they type what they sign in with. open: anybody may read it. */
+  how: 'agree' | 'key' | 'typed' | 'open';
+  may: Permission; module?: Module;
   live: Place; test?: Place;
   /** The server's settings that hold what this service gave to whoever runs NewBooks, and the one that says to use its test addresses. */
   id?: string; secret?: string; testing?: string;
@@ -68,6 +68,11 @@ export const SERVICES = {
     name: 'Stripe', what: 'Brings in each card payment, fee and payout from Stripe every morning, so that a payout is explained without anybody running a report. You paste a key that can only read, and nothing here can take or move money.',
     how: 'key', may: 'settings.manage', module: 'banking', live: { api: 'https://api.stripe.com' },
   },
+  // Published for everybody, so there is nothing to agree to or register.
+  hmrc_rates: {
+    name: 'HMRC exchange rates', what: 'Reads the exchange rates that HMRC publishes for each month, once a month, for the currencies you use. Nothing about you is sent.',
+    how: 'open', may: 'journal.draft', live: { api: 'https://www.trade-tariff.service.gov.uk/api/v2/exchange_rates' },
+  },
   // Companies House gives a presenter an ID and a code, which are kept sealed, and gives the software a package reference once it has been tested.
   companies_house: {
     name: 'Companies House', what: 'Sends the yearly accounts once the directors have approved them, and follows them until Companies House accepts or rejects them. You type the company\'s authentication code each time, and NewBooks never keeps it.',
@@ -102,7 +107,7 @@ export const isTest = (k: ServiceKey): boolean => { const s = service(k); return
 /** Why a service can't be connected from this server yet, for whoever could put it right. Null when it can. */
 export function missing(k: ServiceKey, org: Pick<Ctx['org'], 'settings'>): string | null {
   if (practises(org)) return null;
-  const s = service(k), none = [...(s.how === 'typed' ? [] : [['NEWBOOKS_KEY', (process.env.NEWBOOKS_KEY ?? '').length >= 32]]), ...(s.how === 'agree' ? [['NEWBOOKS_URL', !!process.env.NEWBOOKS_URL]] : []), ...[s.id, s.secret].filter((x) => x).map((x) => [x, !!standIn() || !!process.env[x!] || (!!s.freeTest && isTest(k))])].filter(([, ok]) => !ok).map(([n]) => n as string);
+  const s = service(k), none = [...(s.how === 'typed' || s.how === 'open' ? [] : [['NEWBOOKS_KEY', (process.env.NEWBOOKS_KEY ?? '').length >= 32]]), ...(s.how === 'agree' ? [['NEWBOOKS_URL', !!process.env.NEWBOOKS_URL]] : []), ...[s.id, s.secret].filter((x) => x).map((x) => [x, !!standIn() || !!process.env[x!] || (!!s.freeTest && isTest(k))])].filter(([, ok]) => !ok).map(([n]) => n as string);
   return none.length ? `Whoever runs this server has to set ${none.length > 1 ? `${none.slice(0, -1).join(', ')} and ${none.at(-1)}` : none[0]} first.` : null;
 }
 /** The address people come back to after agreeing. It has to match the one registered with each service exactly. */

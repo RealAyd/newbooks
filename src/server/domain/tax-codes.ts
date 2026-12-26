@@ -2,6 +2,8 @@ import { bp, lineTotal } from '@/lib/money';
 export const TAX = {
   S: { label: 'Standard 20%', rate: 2000, inVat: true }, R: { label: 'Reduced 5%', rate: 500, inVat: true }, Z: { label: 'Zero-rated', rate: 0, inVat: true },
   E: { label: 'Exempt', rate: 0, inVat: true }, O: { label: 'Outside VAT', rate: 0, inVat: false },
+  // Trade with other countries. The supplier charges no VAT on the first two, and the customer isn't charged any on the third.
+  V: { label: 'Service from abroad (reverse charge)', rate: 0, inVat: true }, I: { label: 'Goods from abroad', rate: 0, inVat: true }, F: { label: 'Service to a business abroad', rate: 0, inVat: true },
 } as const;
 export type TaxCode = keyof typeof TAX;
 export const isTaxCode = (s: string): s is TaxCode => s in TAX;
@@ -16,6 +18,19 @@ export const reclaims = (o: Trader, on: string): boolean => o.sector === 'academ
 export const costVatRate = (o: Trader, on: string, blocked: boolean, code: string): number => (blocked || !reclaims(o, on) ? TAX[code as TaxCode]?.rate ?? 0 : 0);
 /** What a quantity costs. The same sum as nb_cost() in the database, so commitments, accruals and invoices agree. */
 export const costOf = (qty: number, price: number, vatRate: number): number => bp(lineTotal(qty, price), 10000 + vatRate);
+/**
+ * The VAT a registered buyer accounts for on a service from a supplier abroad: as if they had sold it to themselves, at the standard
+ * rate. It is always in pounds. Someone who isn't registered owes none, but what they bought counts towards having to register.
+ */
+export const reverseVat = (o: Trader, on: string, net: number, code: string): number => (code === 'V' && registered(o, on) ? vatOn(net, 'S') : 0);
+/** What a supplier or customer abroad usually sells or buys, as the rate their lines start with. */
+export const codeAbroad = (abroad: string | null | undefined, selling = false): TaxCode | null => (abroad === 'services' ? (selling ? 'F' : 'V') : abroad === 'goods' ? (selling ? 'Z' : 'I') : null);
+const offered = (...codes: TaxCode[]): [string, string][] => codes.map((k) => [k, TAX[k].label]);
 /** The rates to offer. Someone who isn't registered charges no VAT, but still says which sales are exempt. */
-export const RATES: [string, string][] = Object.entries(TAX).map(([k, v]) => [k, v.label]);
+export const RATES = offered('S', 'R', 'Z', 'E', 'O');
+export const BUY_RATES = offered('S', 'R', 'Z', 'E', 'O', 'V', 'I');
+export const SELL_RATES = offered('S', 'R', 'Z', 'E', 'O', 'F');
+/** Rates that only go on what is bought, and the one that only goes on what is sold. */
+export const buyOnly = (code: string): boolean => code === 'V' || code === 'I';
+export const sellOnly = (code: string): boolean => code === 'F';
 export const NO_VAT: [string, string][] = [['O', 'No VAT'], ['E', 'Exempt']];

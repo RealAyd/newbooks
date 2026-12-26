@@ -3,6 +3,7 @@ import type { Ctx } from '../../context';
 import { type State, agreeing, allowed, another, json, renews, revoke } from './agree';
 import type { StandIn } from './index';
 import { type Day, addDays, isDay } from '@/lib/dates';
+import { HOME } from '@/lib/currency';
 
 export interface BankLine { /** The bank's own name for it. Some banks give none, and a line here can do without one too. */ id: string | null; date: Day; text: string; /** Pence, with money paid in as more than nothing. */ amount: number }
 export interface BankAccountThere { id: string; name: string; kind: string; sort_code: string; number: string; /** What was in it before the first line, in pence. */ opening: number; lines: BankLine[] }
@@ -26,7 +27,8 @@ export function happen(s: PracticeBank, account: string, lines: Omit<BankLine, '
  */
 export const bankFeed: StandIn = {
   async start(ctx: Ctx): Promise<PracticeBank> {
-    const ours = await ctx.db.q<{ id: string; name: string; sort_code: string | null; account_number: string | null; opening_balance: number }>('select b.id, b.name, b.sort_code, b.account_number, b.opening_balance from bank_accounts b join accounts a on a.id = b.account_id where b.org_id = $1 order by a.code, b.id', [ctx.org.id]);
+    // It holds pounds alone. An account in another currency is somewhere else.
+    const ours = await ctx.db.q<{ id: string; name: string; sort_code: string | null; account_number: string | null; opening_balance: number }>('select b.id, b.name, b.sort_code, b.account_number, b.opening_balance from bank_accounts b join accounts a on a.id = b.account_id where b.org_id = $1 and b.currency = $2 order by a.code, b.id', [ctx.org.id, HOME]);
     const accounts: BankAccountThere[] = [];
     for (const [i, b] of ours.entries()) {
       // The practice bank has had every line that is on the statement here, however it came.

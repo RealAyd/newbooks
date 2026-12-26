@@ -2,10 +2,11 @@ import { kindOf } from './coding';
 import { Ctx, UserError, hasModule, inTx, need, asSystem } from '../context';
 import { audit, carryPapers, maybe, nextNumber, one, raiseTask, finishTasks, signOff, turnedDown } from '../core';
 import { addDays, addMonths, Day, endOfMonth, fyLabel, fyOf, fyStart, isDay, showDate, showMonth } from '@/lib/dates';
+import { nameOf } from '@/lib/currency';
 import { money, sum } from '@/lib/money';
 
 export interface Account { id: string; code: string; name: string; type: 'asset' | 'liability' | 'equity' | 'income' | 'expense'; fs_line: string; control: string | null; ct_treatment: string; active: boolean; /** Where it goes in the yearly accounts, when that isn't the usual place for its kind. */ heading?: string | null }
-export interface Line { accountId: string; debit?: number; credit?: number; description?: string; departmentId?: string | null; fundId?: string | null; supplierId?: string | null; customerId?: string | null }
+export interface Line { accountId: string; debit?: number; credit?: number; description?: string; departmentId?: string | null; fundId?: string | null; supplierId?: string | null; customerId?: string | null; /** On a bank account that holds another currency: how much of it came in, or went out below nothing. */ fxAmount?: number | null }
 
 /** Financial statement lines, in presentation order. */
 export const FS = {
@@ -106,6 +107,17 @@ export async function createYear(ctx: Ctx, fy: number): Promise<void> {
 export const isDirectors = (a: Pick<Account, 'name' | 'type' | 'control'>): boolean => !a.control && ['asset', 'liability'].includes(a.type) && DIRECTORS.test(a.name);
 export const DIRECTORS = /\bdirectors?\b.*\b(loans?|current|accounts?)\b|\bloans? (from|to) (the )?directors?\b/i;
 export const accounts = (ctx: Ctx, where = ''): Promise<Account[]> => ctx.db.q<Account>(`select * from accounts where org_id = $1 ${where} order by code`, [ctx.org.id]);
+/** An account NewBooks posts to by itself. Books that were set up before it was needed get it the first time it is, at the first free code from the one given. */
+export async function madeFor(c: Ctx, kind: string, [from, name, type, line]: [code: number, name: string, type: Account['type'], line: FsLine], why: string): Promise<Account> {
+  const had = await maybe<Account>(c, 'select * from accounts where org_id = $1 and control = $2 order by code limit 1', [c.org.id, kind]);
+  if (had) return had;
+  const used = new Set((await c.db.q<{ code: string }>('select code from accounts where org_id = $1', [c.org.id])).map((a) => a.code));
+  const code = Array.from({ length: 90 }, (_, i) => String(from + i)).find((x) => !used.has(x));
+  if (!code) throw new UserError(`There is no free account code near ${from} for ${name.toLowerCase()}.`);
+  const [a] = await c.db.q<Account>('insert into accounts (org_id, code, name, type, fs_line, control) values ($1,$2,$3,$4,$5,$6) returning *', [c.org.id, code, name, type, line, kind]);
+  await audit(asSystem(c), 'account', a.id, 'added', `${code} ${name} added, because ${why}`);
+  return a;
+}
 export const control = (ctx: Ctx, c: string): Promise<Account> => one<Account>(ctx, 'select * from accounts where org_id = $1 and control = $2 order by code limit 1', [ctx.org.id, c], `This organisation has no "${c}" control account.`);
 
 export interface Period { id: string; fy: number; number: number; name: string; start_date: Day; end_date: Day; status: 'open' | 'closed' }
@@ -158,13 +170,18 @@ export async function draft(ctx: Ctx, j: NewJournal, status: 'draft' | 'pending'
     const [held] = await ctx.db.q<{ code: string; name: string }>("select code, name from accounts where org_id = $1 and control = 'stock' and id = any($2::uuid[]) and ($3 or exists (select 1 from stock_items where org_id = $1 and on_hand > 0)) limit 1", [ctx.org.id, lines.map((l) => l.accountId), hasModule(ctx.org, 'stock')]);
     if (held) throw new UserError(`${held.code} ${held.name} is kept in step with the stock list, so nothing is posted to it by hand${j.source === 'reversal' ? ', and an entry that moved stock can\'t be taken out' : ''}. Write stock off, count it, or put it back with a credit note.${j.source === 'manual' ? ' To keep the account by hand, switch Stock off in Settings while nothing is held.' : ''}`);
   }
+  // An account at the bank that holds dollars has to know how many moved, not only what they were worth.
+  if (j.source !== 'revaluation' && j.source !== 'reversal') {
+    const bare = lines.filter((l) => l.fxAmount == null).map((l) => l.accountId), [kept] = bare.length ? await ctx.db.q<{ name: string; currency: string }>("select name, currency from bank_accounts where org_id = $1 and currency <> 'GBP' and account_id = any($2::uuid[]) limit 1", [ctx.org.id, bare]) : [];
+    if (kept) throw new UserError(`${kept.name} is kept in ${nameOf(kept.currency)}, so entries in pounds can't be posted to it by hand. Code the line on its statement instead.`);
+  }
   const number = await nextNumber(ctx, 'journal');
   const [row] = await ctx.db.q<{ id: string }>('insert into journals (org_id, number, date, period_id, description, source, source_id, status, created_by, reversal_of, auto_reverse_on, replaces, started_from) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) returning id',
     [ctx.org.id, number, j.date, p.id, j.description, j.source, j.sourceId ?? null, status, ctx.userId, j.reversalOf ?? null, j.autoReverseOn ?? null, j.replaces ?? null, j.startedFrom ?? null]);
   let n = 0;
   for (const l of lines)
-    await ctx.db.q('insert into journal_lines (org_id, journal_id, line_no, account_id, department_id, fund_id, supplier_id, customer_id, description, debit, credit) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)',
-      [ctx.org.id, row.id, ++n, l.accountId, l.departmentId ?? null, l.fundId ?? null, l.supplierId ?? null, l.customerId ?? null, l.description ?? j.description, l.debit ?? 0, l.credit ?? 0]);
+    await ctx.db.q('insert into journal_lines (org_id, journal_id, line_no, account_id, department_id, fund_id, supplier_id, customer_id, description, debit, credit, fx_amount) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)',
+      [ctx.org.id, row.id, ++n, l.accountId, l.departmentId ?? null, l.fundId ?? null, l.supplierId ?? null, l.customerId ?? null, l.description ?? j.description, l.debit ?? 0, l.credit ?? 0, l.fxAmount ?? null]);
   if (j.vat) await ctx.db.q('insert into vat_entries (journal_id, org_id, box, tax_code, net, vat) values ($1,$2,$3,$4,$5,$6)', [row.id, ctx.org.id, j.vat.box, j.vat.code, j.vat.net, j.vat.vat]);
   return { id: row.id, number };
 }
@@ -179,7 +196,7 @@ export async function post(ctx: Ctx, j: NewJournal): Promise<{ id: string; numbe
 }
 
 /** SQL: somebody took this entry (`j`) out of the accounts. One that comes out by itself the month after was always going to, so it still counts. */
-const TAKES_OUT = "from journals x where x.org_id = j.org_id and x.source = 'reversal' and x.source_id = j.id and not (x.id is not distinct from j.reversed_by and (j.source = 'accrual' or coalesce(x.date >= j.auto_reverse_on, false)))";
+const TAKES_OUT = "from journals x where x.org_id = j.org_id and x.source = 'reversal' and x.source_id = j.id and not (x.id is not distinct from j.reversed_by and (j.source in ('accrual','revaluation') or coalesce(x.date >= j.auto_reverse_on, false)))";
 export const TAKEN_OUT = `exists (select 1 ${TAKES_OUT})`;
 /** SQL: which entry took it out. */
 export const OUT_BY = `(select x.id ${TAKES_OUT} order by x.number limit 1) as out_id, (select x.number ${TAKES_OUT} order by x.number limit 1) as out_number`;
@@ -202,7 +219,7 @@ export async function submitJournal(ctx: Ctx, j: Omit<NewJournal, 'source'>): Pr
     if (old && !correctable(c, old)) throw new UserError(`${old.number} still stands, so it can't be sent again.`);
     if (old?.status === 'pending') await withdrawn(c, old, 'replaced by the person who prepared it');
     const ids = [...new Set(j.lines.map((l) => l.accountId))];
-    const locked = await c.db.q<Account>("select * from accounts where org_id = $1 and id = any($2::uuid[]) and control in ('ap','ar','grni')", [c.org.id, ids]);
+    const locked = await c.db.q<Account>("select * from accounts where org_id = $1 and id = any($2::uuid[]) and control in ('ap','ar','grni','ap_exchange','ar_exchange')", [c.org.id, ids]);
     if (locked.length) throw new UserError(`${locked[0].code} ${locked[0].name} is kept in step with its own ledger, so journals can't be posted to it. Raise an invoice or credit note instead.`);
     const r = await draft(c, { ...j, source: 'manual' }, 'pending');
     await audit(c, 'journal', r.id, 'submitted', `${r.number} submitted for approval${old ? ` in place of ${old.number}` : ''}: ${j.description}`);
@@ -274,9 +291,9 @@ export async function reverse(ctx: Ctx, id: string, date: Day, reason: string): 
   return r;
 }
 const opposite = async (ctx: Ctx, id: string): Promise<Line[]> =>
-  (await ctx.db.q('select * from journal_lines where journal_id = $1 order by line_no', [id])).map((l) => ({ accountId: l.account_id, debit: l.credit, credit: l.debit, description: l.description, departmentId: l.department_id, fundId: l.fund_id, supplierId: l.supplier_id, customerId: l.customer_id }));
+  (await ctx.db.q('select * from journal_lines where journal_id = $1 order by line_no', [id])).map((l) => ({ accountId: l.account_id, debit: l.credit, credit: l.debit, description: l.description, departmentId: l.department_id, fundId: l.fund_id, supplierId: l.supplier_id, customerId: l.customer_id, fxAmount: l.fx_amount === null ? null : 0 - l.fx_amount }));
 /** For an entry that comes out by itself the month after. Both halves go, each on its own day, so neither month shows it was ever there. */
-async function takeOut(ctx: Ctx, j: { id: string; number: string; date: Day; reversed_by: string | null }, why: string): Promise<{ id: string; number: string }> {
+export async function takeOut(ctx: Ctx, j: { id: string; number: string; date: Day; reversed_by: string | null }, why: string): Promise<{ id: string; number: string }> {
   const r = await post(ctx, { date: j.date, description: `${j.number} taken out: ${why}`, source: 'reversal', sourceId: j.id, lines: await opposite(ctx, j.id) });
   if (j.reversed_by) await reverse(ctx, j.reversed_by, (await one<{ date: Day }>(ctx, 'select date from journals where org_id = $1 and id = $2', [ctx.org.id, j.reversed_by])).date, `the entry it ended, ${j.number}, has been taken out`);
   return r;
@@ -306,7 +323,7 @@ export async function reverseManual(ctx: Ctx, id: string, date: Day, reason: str
   if (!reason.trim()) throw new UserError('Give a reason for the reversal.');
   return inTx(ctx, async (c) => {
     const j = await one(c, `select j.*, ${TAKEN_OUT} as taken_out, p.name as period, p.status as period_status from journals j join periods p on p.id = j.period_id where j.org_id = $1 and j.id = $2 for update of j`, [c.org.id, id]);
-    if (!['manual', 'accrual'].includes(j.source)) throw new UserError('This journal came from another document. Correct that document instead, so the ledgers stay in step.');
+    if (!['manual', 'accrual', 'import_vat'].includes(j.source)) throw new UserError('This journal came from another document. Correct that document instead, so the ledgers stay in step.');
     if (j.taken_out) throw new UserError(`${j.number} has already been reversed.`);
     // Once its own month is closed there is nothing left to correct, because the entry in the month after has cancelled it.
     if (j.reversed_by && j.period_status !== 'open') throw new UserError(`${j.period} is closed, and ${j.number} came out again in the month after, so there is nothing left to reverse.`);

@@ -1,4 +1,4 @@
-import { Ctx, UserError, allowed, asSystem, inTx, need, still } from '../context';
+import { Ctx, UserError, allowed, asSystem, inTx, need, still, usesCurrencies } from '../context';
 import { audit, maybe, one } from '../core';
 import { balanceOf, control, post, reverse, Period, balanceSheet, periodFor } from './ledger';
 import { bankAccounts, reconcile } from './banking';
@@ -11,11 +11,13 @@ import { costOf, reclaims } from './tax-codes';
 import { openPurchases, openSales } from './receivables';
 import { keepsStock, stockAgrees } from './stock';
 import { payChecks } from './pay-owed';
+import { revaluationDue } from './currencies';
+import { cash, nameOf } from '@/lib/currency';
 import { addDays, addMonths, Day, showDate } from '@/lib/dates';
 import { lineTotal, money, sum } from '@/lib/money';
 import { listed } from '@/lib/words';
 
-export interface Check { key: string; title: string; state: 'done' | 'todo' | 'note'; detail: string; href?: string; /** What the link does, when it does more than open something. */ go?: string; action?: 'depreciation' | 'accruals' | 'advance' }
+export interface Check { key: string; title: string; state: 'done' | 'todo' | 'note'; detail: string; href?: string; /** What the link does, when it does more than open something. */ go?: string; action?: 'depreciation' | 'accruals' | 'advance' | 'revalue' }
 
 /** Goods received and not invoiced, line by line. It must always equal the accrual account. */
 export async function grniSchedule(ctx: Ctx) {
@@ -82,6 +84,18 @@ export async function postAccrual(ctx: Ctx, periodId: string, key: string, amoun
   });
 }
 
+/** What is owed or held in other currencies has to be in the books at what it is worth on the last day. */
+async function ratesCheck(ctx: Ctx, p: Period): Promise<Check[]> {
+  if (!usesCurrencies(ctx.org)) return [];
+  const { held, due, missing } = await revaluationDue(ctx, p.end_date), title = 'Other currencies at the month end rate', href = `/rates?month=${p.end_date.slice(0, 7)}`;
+  if (!held.length && !due.length) return [];
+  if (missing.length) return [{ key: 'rates', title, state: 'todo', detail: `There is no rate for ${listed(missing.map(nameOf))} at ${showDate(p.end_date)}.`, href }];
+  const rough = [...new Set(held.filter((h) => h.close!.how !== 'day').map((h) => h.currency))], [{ last }] = await ctx.db.q<{ last: Day }>('select max(end_date) as last from periods where org_id = $1 and fy = $2', [ctx.org.id, p.fy]);
+  // The rate on the day itself is what the accounts for the year are meant to use. For the months between, HMRC's is close enough.
+  const ask = rough.length && p.end_date === last ? ` The year ends here, so enter the rate on the day for ${listed(rough.map(nameOf))} if it was different from HMRC's.` : '', change = sum(due, (d) => d.amount);
+  return [{ key: 'rates', title, state: due.length ? 'todo' : ask ? 'note' : 'done', href, action: due.length ? 'revalue' : undefined, detail: due.length ? `${change === 0 ? 'Gains and losses that cancel out have' : `${change > 0 ? 'A gain' : 'A loss'} of ${money(Math.abs(change))} has`} still to be posted, because the rates have moved.${ask}` : `Everything is in the books at what it was worth on ${showDate(p.end_date)}.${ask}` }];
+}
+
 export async function closeChecks(ctx: Ctx, p: Period): Promise<Check[]> {
   const out: Check[] = [];
   const at = p.end_date;
@@ -105,8 +119,9 @@ export async function closeChecks(ctx: Ctx, p: Period): Promise<Check[]> {
     const idle = !r.lastLine && r.ledger === r.statement;
     const stale = !idle && (!r.lastLine || r.lastLine < p.start_date) && r.notAtBank.length > 0;
     out.push({ key: `bank:${b.id}`, title: `${b.name} reconciled`, state: bad || lines || stale ? 'todo' : 'done', href: `/banking?account=${b.id}`,
-      detail: bad ? `There is an unexplained difference of ${money(Math.abs(r.difference))}.` : lines ? `${lines} statement line${lines === 1 ? '' : 's'} still to match.` : stale ? 'No statement has been imported for this month.' : r.notAtBank.length ? `Agreed. ${r.notAtBank.length} entr${r.notAtBank.length === 1 ? 'y has' : 'ies have'} not reached the bank yet, ${money(sum(r.notAtBank, (x) => x.amount))} in total.` : `Agreed at ${money(r.statement)}.` });
+      detail: bad ? `There is an unexplained difference of ${cash(Math.abs(r.difference), b.currency)}.` : lines ? `${lines} statement line${lines === 1 ? '' : 's'} still to match.` : stale ? 'No statement has been imported for this month.' : r.notAtBank.length ? `Agreed. ${r.notAtBank.length} entr${r.notAtBank.length === 1 ? 'y has' : 'ies have'} not reached the bank yet, ${cash(sum(r.notAtBank, (x) => x.amount), b.currency)} in total.` : `Agreed at ${cash(r.statement, b.currency)}.` });
   }
+  out.push(...await ratesCheck(ctx, p));
   for (const c of await controlChecks(ctx, at)) out.push({ key: `control:${c.name}`, title: `${c.name} agreed to the detail`, state: c.difference ? 'todo' : 'done', detail: c.difference ? `The ledger says ${money(c.ledger)} and the detail adds up to ${money(c.detail)}.` : `Both are ${money(c.ledger)}.`, href: c.href });
   const sus = await control(ctx, 'suspense'), held = await balanceOf(ctx, sus.id, at);
   out.push({ key: 'suspense', title: 'Suspense cleared', state: held ? 'todo' : 'done', detail: held ? `${money(Math.abs(held))} is in suspense and needs its proper account.` : 'Nothing is in suspense.', href: `/ledger/accounts/${sus.id}` });

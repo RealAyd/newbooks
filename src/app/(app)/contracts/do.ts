@@ -1,11 +1,12 @@
 'use server';
 import { act, type Said } from '@/server/act';
+import { HOME } from '@/lib/currency';
 import { type Contract, decideContract, noticeGiven, recordUse, saveContract } from '@/server/domain/contracts';
 
 export async function save(f: FormData): Promise<Said> {
   return act(f, async (c, v) => {
     const old = v.idOrNone('id');
-    const id = await saveContract(c, { title: v.text('title'), supplierId: v.id('supplier', 'a supplier'), ownerId: v.idOrNone('owner'), departmentId: v.idOrNone('department'), start: v.day('start', 'The start'), end: v.day('end', 'The end'), noticeDays: v.number('notice', 'Notice'), autoRenews: v.yes('renews'), annualValue: v.money('value', 'The cost per year'), bought: v.numberOr('bought', 'Licences paid for'), used: v.numberOr('used', 'Licences used'), notes: v.text('notes') }, old ?? undefined);
+    const id = await saveContract(c, { title: v.text('title'), supplierId: v.id('supplier', 'a supplier'), ownerId: v.idOrNone('owner'), departmentId: v.idOrNone('department'), start: v.day('start', 'The start'), end: v.day('end', 'The end'), noticeDays: v.number('notice', 'Notice'), autoRenews: v.yes('renews'), currency: v.text('currency') || HOME, annualValue: v.money('value', 'The cost per year', v.text('currency') || HOME), bought: v.numberOr('bought', 'Licences paid for'), used: v.numberOr('used', 'Licences used'), notes: v.text('notes') }, old ?? undefined);
     return old ? 'Contract saved.' : { go: `/contracts/${id}`, said: 'Contract added. NewBooks will raise it 60 days before the last day for notice.' };
   });
 }

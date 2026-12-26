@@ -1,34 +1,41 @@
 import { Ctx, UserError, allowed, asSystem, inTx, need } from '../context';
 import { audit, automated, finishTasks, maybe, one } from '../core';
 import { control, post, postingDate, reverse } from './ledger';
-import { Bill, Contract, chargeOf, contractFor, regular } from './contracts';
+import { Bill, Contract, alike, chargedAs, contractFor, regular } from './contracts';
+import { rateFor, rateOn } from './currencies';
+import { tookInstead } from './payables';
 import { recordReceipt, openSales, openPurchases, undoReceipt } from './receivables';
 import { recordPaid, undoPaid } from './payroll';
 import { Expected, OWED_ON, expected, payCash, payOwed, undoOwed } from './pay-owed';
-import { isTaxCode, reclaims, registered, vatOn, TAX, TaxCode } from './tax-codes';
+import { buyOnly, isTaxCode, reclaims, registered, reverseVat, sellOnly, vatOn, TAX, TaxCode } from './tax-codes';
+import { HOME, amountIn, cash, nameOf, toPounds } from '@/lib/currency';
 import { addDays, addMonths, Day, daysBetween, endOfMonth, parseDate, showDate, startOfMonth } from '@/lib/dates';
 import { parseCsv } from '@/lib/csv';
-import { lineTotal, money, mulDiv, parseMoney, spread, sum } from '@/lib/money';
+import { lineTotal, money, mulDiv, spread, sum } from '@/lib/money';
 import { bare, distinctive, listed, naming, quoting } from '@/lib/words';
 
-export interface BankAccount { id: string; name: string; sort_code: string | null; account_number: string | null; account_id: string; opening_balance: number }
+/** The opening balance and every line of the statement are in the account's own currency. */
+export interface BankAccount { id: string; name: string; sort_code: string | null; account_number: string | null; account_id: string; opening_balance: number; currency: string; iban: string | null; bic: string | null }
+/** What an entry did to the account in its own currency. Bringing its value in pounds up to date moves none of it. */
+const moved = (b: Pick<BankAccount, 'currency'>, line = 'l'): string => (b.currency === HOME ? `(${line}.debit - ${line}.credit)` : `coalesce(${line}.fx_amount, 0)`);
 export const bankAccounts = (ctx: Ctx): Promise<BankAccount[]> => ctx.db.q<BankAccount>('select b.* from bank_accounts b join accounts a on a.id = b.account_id where b.org_id = $1 order by a.code', [ctx.org.id]);
 const getBank = (ctx: Ctx, id: string) => one<BankAccount>(ctx, 'select * from bank_accounts where org_id = $1 and id = $2', [ctx.org.id, id], 'Choose a bank account.');
 
 export interface StatementLine { date: Day; description: string; amount: number }
 /** Reads the CSV layouts UK banks export: one signed amount column, or separate paid-in and paid-out columns. */
-export function readStatement(csv: string): StatementLine[] {
+export function readStatement(csv: string, currency: string = HOME): StatementLine[] {
   const rows = parseCsv(csv);
   if (!rows.length) throw new UserError('That file has no transactions in it.');
   const keys = Object.keys(rows[0]);
   const find = (...names: string[]) => keys.find((k) => names.includes(k));
+  const read = (s: string) => amountIn(s, currency);
   const dk = find('date', 'transaction_date', 'posted_date', 'value_date'), tk = find('description', 'details', 'transaction_description', 'narrative', 'reference', 'memo', 'payee');
   const ak = find('amount', 'value', 'transaction_amount'), ik = find('paid_in', 'money_in', 'credit', 'credit_amount', 'in'), ok = find('paid_out', 'money_out', 'debit', 'debit_amount', 'out');
   if (!dk || !tk || !(ak || (ik && ok))) throw new UserError('The file needs a date column, a description column, and either an amount column or paid in and paid out columns.');
   return rows.map((r, i) => {
     const date = parseDate(r[dk]);
     if (!date) throw new UserError(`Row ${i + 2}: "${r[dk]}" is not a date NewBooks can read. Use day/month/year.`);
-    const amount = ak ? parseMoney(r[ak]) : (parseMoney(r[ik!] || '0') ?? NaN) - Math.abs(parseMoney(r[ok!] || '0') ?? NaN);
+    const amount = ak ? read(r[ak]) : (read(r[ik!] || '0') ?? NaN) - Math.abs(read(r[ok!] || '0') ?? NaN);
     if (amount === null || Number.isNaN(amount)) throw new UserError(`Row ${i + 2}: the amount could not be read.`);
     return { date, description: r[tk].replace(/\s+/g, ' ').trim() || 'No description', amount };
   }).filter((l) => l.amount !== 0);
@@ -59,21 +66,21 @@ export async function importStatement(ctx: Ctx, bankId: string, all: StatementLi
   });
 }
 
-export interface Tx { id: string; bank_account_id: string; date: Day; description: string; amount: number; journal_id: string | null; suggestion: { kind: 'journal' | 'customer' | 'pay'; id: string; text: string } | null; by_hand: boolean }
-const openTx = (ctx: Ctx, bankId: string) => ctx.db.q<Tx>('select * from bank_transactions where org_id = $1 and bank_account_id = $2 and journal_id is null order by date, id', [ctx.org.id, bankId]);
+export interface Tx { id: string; bank_account_id: string; date: Day; description: string; /** In the currency of its account. */ amount: number; currency: string; journal_id: string | null; suggestion: { kind: 'journal' | 'customer' | 'pay' | 'abroad'; id: string; text: string } | null; by_hand: boolean }
+const openTx = (ctx: Ctx, bankId: string) => ctx.db.q<Tx>('select t.*, b.currency from bank_transactions t join bank_accounts b on b.id = t.bank_account_id where t.org_id = $1 and t.bank_account_id = $2 and t.journal_id is null order by t.date, t.id', [ctx.org.id, bankId]);
 
 /** An entry that was undone, and the entry that undid it, only belong to a statement if the money really moved. */
 const PAIRED = 'exists (select 1 from journals k where k.org_id = j.org_id and (k.id = j.reversed_by or k.id = j.reversal_of) and not exists (select 1 from bank_transactions t where t.org_id = k.org_id and t.bank_account_id = $5 and t.journal_id = k.id))';
 interface Entry { id: string; number: string; date: Day; description: string; amount: number; source: string; source_id: string | null }
 /** Entries for these amounts that no statement line has reached. */
 const unreached = (ctx: Ctx, bank: BankAccount, from: Day, to: Day, amounts: number[], all = false) => ctx.db.q<Entry>(
-  `select j.id, j.number, j.date, j.description, j.source, j.source_id, sum(l.debit - l.credit) as amount from journals j join journal_lines l on l.journal_id = j.id
+  `select j.id, j.number, j.date, j.description, j.source, j.source_id, sum(${moved(bank)}) as amount from journals j join journal_lines l on l.journal_id = j.id
    where j.org_id = $1 and j.status = 'posted' and j.source <> 'opening' and l.account_id = $2 and j.date between $3 and $4
      and not exists (select 1 from bank_transactions t where t.org_id = j.org_id and t.bank_account_id = $5 and t.journal_id = j.id) and ($6 or not ${PAIRED})
-   group by j.id having sum(l.debit - l.credit) = any($7::bigint[]) order by j.date, j.number`, [ctx.org.id, bank.account_id, from, to, bank.id, all, amounts]);
+   group by j.id having sum(${moved(bank)}) = any($7::bigint[]) order by j.date, j.number`, [ctx.org.id, bank.account_id, from, to, bank.id, all, amounts]);
 async function link(ctx: Ctx, tx: Tx, journalId: string, note: string): Promise<void> {
   await ctx.db.q('update bank_transactions set journal_id = $2, match_note = $3, matched_at = nb_now(), suggestion = null where id = $1', [tx.id, journalId, note]);
-  await audit(ctx, 'bank_transaction', tx.id, 'matched', `${showDate(tx.date)} ${tx.description} ${money(tx.amount)}: ${note}`, { journalId });
+  await audit(ctx, 'bank_transaction', tx.id, 'matched', `${showDate(tx.date)} ${tx.description} ${cash(tx.amount, tx.currency)}: ${note}`, { journalId });
 }
 
 /** The entry a bank line belongs to. Several can be for the same amount: a quoted number settles it, and then a name, but only if it fits a single entry. */
@@ -102,7 +109,9 @@ export async function autoMatch(ctx: Ctx, bankId: string): Promise<number> {
 async function matchOnce(ctx: Ctx, bankId: string): Promise<number> {
   const sys = asSystem(ctx), b = await getBank(ctx, bankId), lines = (await openTx(ctx, bankId)).filter((t) => !t.by_hand);
   if (!lines.length) return 0;
-  let pay = lines.some((t) => t.amount < 0) ? await expected(ctx) : null;
+  const home = b.currency === HOME;
+  // Pay and what goes with it only ever leave an account in pounds.
+  let pay = home && lines.some((t) => t.amount < 0) ? await expected(ctx) : null;
   const payer: Ctx = { ...sys, role: 'finance_manager' };
   // Where the bank shows a line for each person, a pay run has been paid once every one of them is there.
   for (const g of pay?.each ?? []) {
@@ -123,7 +132,7 @@ async function matchOnce(ctx: Ctx, bankId: string): Promise<number> {
   // Everything the lines could belong to is read once and kept up to date here, because a statement can have hundreds of lines.
   const waiting = Map.groupBy(await unreached(ctx, b, addDays(lines[0].date, -10), addDays(lines.at(-1)!.date, 10), [...new Set(lines.map((t) => t.amount))]), (e) => e.amount);
   const rules = await ctx.db.q('select r.*, a.code, a.name, a.control from bank_rules r join accounts a on a.id = r.account_id where r.org_id = $1 order by length(r.contains) desc, r.contains, r.id', [ctx.org.id]);
-  const everyone = (await ctx.db.q<{ name: string }>('select name from suppliers where org_id = $1 union select name from customers where org_id = $1', [ctx.org.id])).map((x) => naming(x.name)), who = await payers(ctx);
+  const everyone = (await ctx.db.q<{ name: string }>('select name from suppliers where org_id = $1 union select name from customers where org_id = $1', [ctx.org.id])).map((x) => naming(x.name)), who = await payers(ctx, b.currency), away = home ? await paidAway(ctx, b) : [], due = home ? await owedAbroad(ctx) : [];
   const matched = async (tx: Tx, journalId: string, note: string) => { await link(sys, tx, journalId, note); await automated(sys, 'bank_match', 'bank_transaction', tx.id); n++; };
   let n = 0;
   for (const tx of lines) {
@@ -137,6 +146,17 @@ async function matchOnce(ctx: Ctx, bankId: string): Promise<number> {
     }
     if (sure.length || may.length) { await suggest(ctx, tx, { kind: 'pay', id: '', text: `This is the amount owed for ${listed((sure.length ? sure : may).map((x) => x.text), 'or')}. If that is what it paid, say so and it will be recorded.` }); continue; }
 
+    // The bank changed the money, so what it took is only close to what was expected. The payment is put right to the penny.
+    const sent = tx.amount < 0 ? away.filter((p) => !p.used && Math.abs(daysBetween(p.date, tx.date)) <= 10 && close(-tx.amount, p.amount) && (quoting([p], (x) => x.number)(tx.description).length || (p.run && quoting([p], (x) => x.run!)(tx.description).length) || naming(p.name)(tx.description))) : [];
+    if (sent.length === 1) {
+      const [p] = sent; p.used = true;
+      await matched(tx, await tookInstead(sys, p.id, -tx.amount), `matched to ${p.number}, ${cash(p.fx_amount, p.currency)} to ${p.name}`); continue;
+    }
+    const quoted = tx.amount > 0 ? quoting(due, (o) => o.number)(tx.description) : [], theirs = quoted.length ? quoted : tx.amount > 0 ? due.filter((o) => naming(o.name)(tx.description) && close(tx.amount, o.worth)) : [];
+    if (theirs.length === 1) { const [o] = theirs; await suggest(ctx, tx, !close(tx.amount, o.worth) ? { kind: 'abroad', id: '', text: `It quotes ${o.number} to ${o.name}, which is for ${cash(o.left, o.currency)}. Record what they paid under Receivables, with ${money(tx.amount)} as what reached the bank, and this line will be matched to it.` } : { kind: 'abroad', id: o.id, text: `${o.number} to ${o.name} is for ${cash(o.left, o.currency)}, which was worth ${money(o.worth)}. If this paid all of it, say so and the difference goes to exchange gains and losses.` }); continue; }
+
+    // Nothing in another currency can be entered until its day has a rate.
+    if (!home && !(await rateFor(ctx, b.currency, tx.date))) continue;
     const found = tx.amount > 0 ? who.paid(tx) : null;
     if (found?.certain) {
       const r = await recordReceipt({ ...sys, role: 'finance_manager' }, { customerId: found.customerId, date: tx.date, amount: tx.amount, bankAccountId: bankId, reference: tx.description, allocate: 'auto' });
@@ -147,12 +167,34 @@ async function matchOnce(ctx: Ctx, bankId: string): Promise<number> {
     // A rule from before payroll was run here would post any amount at all, and the people or months it paid would still look unpaid.
     if (rule && pay && tx.amount < 0 && tx.date >= pay.since && OWED_ON.includes(rule.control)) await suggest(ctx, tx, { kind: 'pay', id: '', text: `This goes to ${rule.code} ${rule.name}, but nothing payroll is waiting to pay is for this amount.` });
     else if (rule) {
-      const j = await post(sys, { date: await postingDate(ctx, tx.date), description: tx.description, source: 'bank', sourceId: tx.id, lines: [tx.amount > 0 ? { accountId: b.account_id, debit: tx.amount } : { accountId: b.account_id, credit: -tx.amount }, { accountId: rule.account_id, departmentId: rule.department_id, fundId: rule.fund_id, ...(tx.amount > 0 ? { credit: tx.amount } : { debit: -tx.amount }) }] });
+      const worth = home ? Math.abs(tx.amount) : toPounds(Math.abs(tx.amount), (await rateOn(ctx, b.currency, tx.date))!);
+      const j = await post(sys, { date: await postingDate(ctx, tx.date), description: tx.description, source: 'bank', sourceId: tx.id, lines: [bankSide(b, tx.amount, worth), { accountId: rule.account_id, departmentId: rule.department_id, fundId: rule.fund_id, ...(tx.amount > 0 ? { credit: worth } : { debit: worth }) }] });
       await matched(tx, j.id, `posted to ${rule.code} ${rule.name} by the rule "${rule.contains}"`);
     } else if (cs.length) await suggest(ctx, tx, { kind: 'journal', id: cs[0].id, text: `${cs[0].number}, ${cs[0].description}, is for this amount, but the bank names someone else.` });
     else if (found) await suggest(ctx, tx, { kind: 'customer', id: found.customerId, text: found.why });
   }
   return n;
+}
+/** The bank's half of an entry, from what the line says and what it is worth in pounds. */
+const bankSide = (b: BankAccount, amount: number, worth: number) => ({ accountId: b.account_id, ...(amount > 0 ? { debit: worth } : { credit: worth }), fxAmount: b.currency === HOME ? null : amount });
+/** A bank's own rate, with its margin, against the rate a payment was worked out at. */
+const close = (a: number, b: number): boolean => Math.abs(a - b) <= b * 0.05;
+interface Away { id: string; number: string; run: string | null; name: string; amount: number; currency: string; fx_amount: number; date: Day; used?: boolean }
+/** Payments in another currency that left this account, and that no line has reached. */
+const paidAway = (ctx: Ctx, b: BankAccount) => ctx.db.q<Away>("select p.id, p.number, r.number as run, s.name, p.amount, p.currency, p.fx_amount, p.date from payments p join payment_runs r on r.id = p.run_id join suppliers s on s.id = p.supplier_id where p.org_id = $1 and r.bank_account_id = $2 and p.currency <> 'GBP' and p.cancelled_on is null and not exists (select 1 from bank_transactions t where t.org_id = p.org_id and t.journal_id = p.journal_id) order by p.date, p.number", [ctx.org.id, b.id]);
+/** Invoices in another currency that are still owed, with what they are in the books at. */
+const owedAbroad = (ctx: Ctx) => ctx.db.q<{ id: string; number: string; name: string; currency: string; left: number; worth: number }>("select i.id, i.number, c.name, i.currency, i.fx_gross - i.fx_paid as left, i.gross - i.paid as worth from ar_invoices i join customers c on c.id = i.customer_id where i.org_id = $1 and i.currency <> 'GBP' and i.kind = 'invoice' and i.status = 'issued' and i.gross > i.paid order by i.due_date, i.number", [ctx.org.id]);
+/** Somebody says that a line in pounds paid the whole of an invoice in another currency. */
+export async function receiveAbroad(ctx: Ctx, txId: string, invoiceId: string): Promise<string> {
+  need(ctx, 'bank.process');
+  return inTx(ctx, async (c) => {
+    const t = await getTx(c, txId), i = (await owedAbroad(c)).find((x) => x.id === invoiceId);
+    if (!i || t.amount <= 0 || t.currency !== HOME) throw new UserError('That invoice isn\'t waiting to be paid any more.');
+    const { customer_id } = await one(c, 'select customer_id from ar_invoices where org_id = $1 and id = $2', [c.org.id, invoiceId]);
+    const r = await recordReceipt(c, { customerId: customer_id, date: t.date, amount: i.left, currency: i.currency, banked: t.amount, bankAccountId: t.bank_account_id, reference: t.description, allocate: [{ invoiceId, amount: i.left }] });
+    await link(c, t, r.journalId, `received as ${r.number}, all of ${i.number}`);
+    return i.number;
+  });
 }
 /** What payroll is waiting to pay that is for this amount, at about this time. One person's pay is only ever suggested. */
 const waysTo = (pay: Awaited<ReturnType<typeof expected>>, tx: Pick<Tx, 'amount' | 'date' | 'description'>): Expected[] => {
@@ -185,17 +227,17 @@ const suggest = async (ctx: Ctx, tx: Tx, s: NonNullable<Tx['suggestion']>) => { 
 
 interface Owed { id: string; number: string; left: number; customer_id: string; name: string }
 interface Payer { customerId: string; certain: boolean; owes: boolean; why: string }
-const owedBy = (ctx: Ctx, customer: string | null) => ctx.db.q<Owed>("select i.id, i.number, i.gross - i.paid as left, i.customer_id, c.name from ar_invoices i join customers c on c.id = i.customer_id where i.org_id = $1 and i.kind = 'invoice' and i.status = 'issued' and i.gross > i.paid and ($2::uuid is null or i.customer_id = $2) order by i.due_date, i.number", [ctx.org.id, customer]);
+const owedBy = (ctx: Ctx, customer: string | null, currency: string) => ctx.db.q<Owed>("select i.id, i.number, coalesce(i.fx_gross - i.fx_paid, i.gross - i.paid) as left, i.customer_id, c.name from ar_invoices i join customers c on c.id = i.customer_id where i.org_id = $1 and i.kind = 'invoice' and i.status = 'issued' and i.gross > i.paid and i.currency = $3 and ($2::uuid is null or i.customer_id = $2) order by i.due_date, i.number", [ctx.org.id, customer, currency]);
 /** Works out who paid. Certain means a quoted invoice, or a named customer whose open invoices equal the amount. Evidence that disagrees goes to a person. */
-async function payers(ctx: Ctx): Promise<{ paid: (tx: Tx) => Payer | null; refresh: (customer: string) => Promise<void> }> {
-  const all = await owedBy(ctx, null), quotes = quoting(all, (o) => o.number), each = Map.groupBy(all, (o) => o.customer_id);
+async function payers(ctx: Ctx, currency: string): Promise<{ paid: (tx: Tx) => Payer | null; refresh: (customer: string) => Promise<void> }> {
+  const all = await owedBy(ctx, null, currency), quotes = quoting(all, (o) => o.number), each = Map.groupBy(all, (o) => o.customer_id);
   const people = (await ctx.db.q<{ id: string; name: string }>('select id, name from customers where org_id = $1 order by name, id', [ctx.org.id])).map((c) => ({ ...c, is: naming(c.name), theirs: each.get(c.id) ?? [] }));
   const paid = (tx: Tx): Payer | null => {
     const quoted = quotes(tx.description).filter((q) => q.left > 0), named = people.filter((p) => p.is(tx.description)), owing = named.filter((p) => p.theirs.some((o) => o.left > 0)), numbers = quoted.map((q) => q.number).join(', '), due = sum(quoted, (q) => q.left);
     if (quoted.length && new Set(quoted.map((q) => q.customer_id)).size === 1) {
       const id = quoted[0].customer_id, sure = named.some((p) => p.id === id) || due === tx.amount || quoted.some((q) => distinctive(q.number));
       if (named.length && !named.some((p) => p.id === id)) return { customerId: named.length === 1 ? named[0].id : id, certain: false, owes: true, why: `The bank names ${named.map((p) => p.name).join(' and ')} but quotes ${numbers}, which belongs to ${quoted[0].name}.` };
-      if (sure) return { customerId: id, certain: tx.amount <= due, owes: true, why: tx.amount <= due ? `quoting ${numbers}` : `${quoted[0].name} quoted ${numbers} but paid ${money(tx.amount - due)} more than is owed` };
+      if (sure) return { customerId: id, certain: tx.amount <= due, owes: true, why: tx.amount <= due ? `quoting ${numbers}` : `${quoted[0].name} quoted ${numbers} but paid ${cash(tx.amount - due, currency)} more than is owed` };
     }
     const only = owing.length === 1 ? owing[0] : named.length === 1 ? named[0] : null;
     if (only) {
@@ -208,12 +250,12 @@ async function payers(ctx: Ctx): Promise<{ paid: (tx: Tx) => Payer | null; refre
     const exact = all.filter((o) => o.left === tx.amount);
     return exact.length === 1 ? { customerId: exact[0].customer_id, certain: false, owes: true, why: `The amount equals ${exact[0].number} from ${exact[0].name}, but the payer isn't named.` } : null;
   };
-  const refresh = async (customer: string) => { const now = new Map((await owedBy(ctx, customer)).map((o) => [o.id, o.left])); for (const o of people.find((p) => p.id === customer)!.theirs) o.left = now.get(o.id) ?? 0; };
+  const refresh = async (customer: string) => { const now = new Map((await owedBy(ctx, customer, currency)).map((o) => [o.id, o.left])); for (const o of people.find((p) => p.id === customer)!.theirs) o.left = now.get(o.id) ?? 0; };
   return { paid, refresh };
 }
 
 const getTx = async (ctx: Ctx, id: string): Promise<Tx> => {
-  const t = await one<Tx>(ctx, 'select * from bank_transactions where org_id = $1 and id = $2 for update', [ctx.org.id, id], 'That bank line was not found.');
+  const t = await one<Tx>(ctx, 'select t.*, b.currency from bank_transactions t join bank_accounts b on b.id = t.bank_account_id where t.org_id = $1 and t.id = $2 for update of t', [ctx.org.id, id], 'That bank line was not found.');
   if (t.journal_id) throw new UserError('That bank line is already matched.');
   return t;
 };
@@ -226,33 +268,53 @@ export async function matchTo(ctx: Ctx, txId: string, journalId: string): Promis
     await link(c, t, journalId, `matched to ${ok.number}, ${ok.description}`);
   });
 }
-export async function codeLine(ctx: Ctx, txId: string, o: { accountId: string; departmentId?: string | null; fundId?: string | null; taxCode?: string; remember?: string }): Promise<void> {
+/**
+ * What reached the other account, or left it, when money moves between two accounts in different currencies. If its own statement is
+ * already here and has one line that fits, that says so. Otherwise somebody has to.
+ */
+async function otherEnd(c: Ctx, t: Tx, worth: number, other: BankAccount): Promise<number> {
+  const rate = other.currency === HOME ? null : await rateOn(c, other.currency, t.date), rows = await c.db.q<{ amount: number }>('select amount from bank_transactions where org_id = $1 and bank_account_id = $2 and journal_id is null and date between $3::date - 5 and $3::date + 5 and sign(amount) = $4', [c.org.id, other.id, t.date, t.amount > 0 ? -1 : 1]);
+  const fits = rows.map((r) => Math.abs(r.amount)).filter((n) => close(rate ? toPounds(n, rate) : n, worth));
+  if (fits.length === 1) return fits[0];
+  throw new UserError(`Enter how much ${t.amount > 0 ? 'left' : 'reached'} ${other.name}, in ${nameOf(other.currency)}.`);
+}
+/** Says what a line on the statement was. `other` is the amount at the other end of a transfer to or from an account in another currency. */
+export async function codeLine(ctx: Ctx, txId: string, o: { other?: number | null; accountId: string; departmentId?: string | null; fundId?: string | null; taxCode?: string; remember?: string }): Promise<void> {
   need(ctx, 'bank.process');
   await inTx(ctx, async (c) => {
     const t = await getTx(c, txId), b = await getBank(c, t.bank_account_id);
     const a = await one(c, 'select * from accounts where org_id = $1 and id = $2', [c.org.id, o.accountId], 'Choose an account.');
     if (a.control === 'wages' && t.amount < 0 && t.date >= ((await expected(c))?.since ?? '9999')) throw new UserError('Record this on the pay run it paid, under Payroll, so that everybody it went to is shown as paid.');
+    if (['ap_exchange', 'ar_exchange'].includes(a.control)) throw new UserError(`${a.code} ${a.name} is kept up to date by NewBooks at month end. Choose another account.`);
     if (['ap', 'ar', 'grni'].includes(a.control)) throw new UserError(`Record this through ${a.control === 'ar' ? 'receivables' : 'payables'}, so that the customer and supplier balances stay right.`);
     if (a.id === b.account_id) throw new UserError('Choose a different account from the bank account itself.');
     const code = o.taxCode ?? 'O';
     if (!isTaxCode(code)) throw new UserError('Choose a VAT rate.');
-    const gross = Math.abs(t.amount), rate = TAX[code as TaxCode].rate, into = t.amount > 0;
+    const to = await maybe<BankAccount>(c, 'select * from bank_accounts where org_id = $1 and account_id = $2', [c.org.id, a.id]), apart = !!to && to.currency !== b.currency;
+    const fx = await rateOn(c, b.currency, t.date), asked = Math.abs(t.amount), about = fx ? toPounds(asked, fx) : asked, far = apart ? o.other ?? (await otherEnd(c, t, about, to)) : 0;
+    if (apart && !(far > 0)) throw new UserError(`Enter how much ${t.amount > 0 ? 'left' : 'reached'} ${to.name}, in ${nameOf(to.currency)}.`);
+    // Between an account in pounds and one that isn't, the pounds are what it was worth. Otherwise the day's rate says.
+    const gross = apart && to.currency === HOME ? far : about, rate = TAX[code as TaxCode].rate, into = t.amount > 0;
     // Money back from a supplier is less VAT to reclaim. It isn't VAT on a sale. An income or a cost account says which it is, and for any other the direction does.
     const sale = a.type === 'income' || (a.type !== 'expense' && into), back = sale !== into;
+    if (sale ? buyOnly(code) : sellOnly(code)) throw new UserError(`${TAX[code].label} is for things you ${sale ? 'buy' : 'sell'}. Choose another VAT rate.`);
     if (sale && rate && !registered(c.org, t.date)) throw new UserError(`${c.org.name} wasn't registered for VAT on ${showDate(t.date)}, so there is no VAT in its sales then. Choose Outside VAT.`);
     // The bank shows the VAT-inclusive amount, so work back to the net.
-    const net = rate ? mulDiv(gross, 10000, 10000 + rate) : gross, vat = !sale && (a.vat_blocked || !reclaims(c.org, t.date)) ? 0 : gross - net, cost = gross - vat;
-    const vatAcc = vat ? await control(c, sale ? 'vat_out' : 'vat_in') : null;
-    const j = await post(c, { date: await postingDate(c, t.date), description: t.description, source: 'bank', sourceId: t.id, vat: TAX[code as TaxCode].inVat ? { box: sale ? 6 : 7, code, net: back ? -net : net, vat: back ? 0 - vat : vat } : undefined, lines: [
-      into ? { accountId: b.account_id, debit: gross } : { accountId: b.account_id, credit: gross },
-      { accountId: a.id, departmentId: o.departmentId || null, fundId: o.fundId || null, ...(into ? { credit: cost } : { debit: cost }) },
-      ...(vatAcc ? [{ accountId: vatAcc.id, description: `VAT on ${t.description}`, ...(into ? { credit: vat } : { debit: vat }) }] : [])] });
+    const net = rate ? mulDiv(gross, 10000, 10000 + rate) : gross, vat = !sale && (a.vat_blocked || !reclaims(c.org, t.date)) ? 0 : gross - net;
+    // The VAT on a service from abroad is owed and reclaimed by whoever bought it.
+    const mine = sale ? 0 : reverseVat(c.org, t.date, gross, code), stays = a.vat_blocked ? mine : 0, cost = gross - vat + stays, claimed = vat + mine - stays;
+    const vatAcc = claimed ? await control(c, sale ? 'vat_out' : 'vat_in') : null, owed = mine ? await control(c, 'vat_out') : null;
+    const j = await post(c, { date: await postingDate(c, t.date), description: t.description, source: 'bank', sourceId: t.id, vat: TAX[code as TaxCode].inVat ? { box: sale ? 6 : 7, code, net: back ? -net : net, vat: back ? 0 - claimed : claimed } : undefined, lines: [
+      bankSide(b, t.amount, gross),
+      { accountId: a.id, departmentId: o.departmentId || null, fundId: o.fundId || null, ...(into ? { credit: cost } : { debit: cost }), fxAmount: to && to.currency !== HOME ? (into ? -1 : 1) * (apart ? far : asked) : null },
+      ...(vatAcc ? [{ accountId: vatAcc.id, description: `VAT on ${t.description}`, ...(into ? { credit: claimed } : { debit: claimed }) }] : []),
+      ...(owed ? [{ accountId: owed.id, description: `Reverse charge owed on ${t.description}`, ...(into ? { debit: mine } : { credit: mine }) }] : [])] });
     await link(c, t, j.id, `posted to ${a.code} ${a.name}`);
     // A transfer to another of our accounts also settles the line on that account's statement, if it is already here.
-    const other = await maybe<{ id: string }>(c, 'select id from bank_accounts where org_id = $1 and account_id = $2', [c.org.id, a.id]);
-    if (other) await autoMatch(c, other.id);
+    if (to) await autoMatch(c, to.id);
     if (o.remember?.trim()) {
-      if (rate) throw new UserError('Rules can only be saved for lines without VAT, because the VAT needs an invoice behind it.');
+      if (apart) throw new UserError('A rule can\'t say how much reached an account in another currency, so each transfer has to be entered.');
+      if (rate || mine) throw new UserError('Rules can only be saved for lines without VAT, because the VAT needs an invoice behind it.');
       if (o.remember.trim().length < 4) throw new UserError('Use at least four letters for a rule, so it doesn\'t catch the wrong lines.');
       await c.db.q('insert into bank_rules (org_id, contains, account_id, department_id, fund_id) values ($1,$2,$3,$4,$5)', [c.org.id, o.remember.trim(), a.id, o.departmentId || null, o.fundId || null]);
       await audit(c, 'bank_account', b.id, 'rule_added', `Lines containing "${o.remember.trim()}" will be posted to ${a.code} ${a.name}`);
@@ -277,7 +339,7 @@ export async function unmatch(ctx: Ctx, txId: string, reason: string): Promise<v
   need(ctx, 'bank.process');
   if (!reason.trim()) throw new UserError('Say why the match is wrong.');
   await inTx(ctx, async (c) => {
-    const t = await one(c, 'select t.*, j.source, j.number, j.date as posted from bank_transactions t left join journals j on j.id = t.journal_id where t.org_id = $1 and t.id = $2 for update of t', [c.org.id, txId], 'That bank line was not found.');
+    const t = await one(c, 'select t.*, b.currency, j.source, j.number, j.date as posted from bank_transactions t join bank_accounts b on b.id = t.bank_account_id left join journals j on j.id = t.journal_id where t.org_id = $1 and t.id = $2 for update of t', [c.org.id, txId], 'That bank line was not found.');
     if (!t.journal_id) throw new UserError('That bank line isn\'t matched to anything.');
     const made = t.source === 'receipt' && String(t.match_note).startsWith('received as') ? await maybe<{ id: string }>(c, 'select id from receipts where org_id = $1 and journal_id = $2 and cancelled_on is null', [c.org.id, t.journal_id]) : null;
     if (t.source === 'bank') await reverse(c, t.journal_id, await postingDate(c, t.posted), reason.trim());
@@ -286,7 +348,7 @@ export async function unmatch(ctx: Ctx, txId: string, reason: string): Promise<v
     if (pay?.run_id) await undoPaid(able, pay.run_id, reason, t.journal_id); else if (pay) await undoOwed(able, pay.id, reason);
     // A transfer between two of our accounts has a line on each statement, so both are freed.
     await c.db.q("update bank_transactions set journal_id = null, match_note = null, matched_at = null, by_hand = true where org_id = $1 and (id = $2 or (journal_id = $3 and $4 = 'bank'))", [c.org.id, txId, t.journal_id, t.source]);
-    await audit(c, 'bank_transaction', txId, 'unmatched', `${showDate(t.date)} ${t.description} ${money(t.amount)} is no longer matched to ${t.number}${t.source === 'bank' || made || pay ? ', which was reversed' : ''}. ${reason.trim()}`);
+    await audit(c, 'bank_transaction', txId, 'unmatched', `${showDate(t.date)} ${t.description} ${cash(t.amount, t.currency)} is no longer matched to ${t.number}${t.source === 'bank' || made || pay ? ', which was reversed' : ''}. ${reason.trim()}`);
   });
 }
 export async function forgetRule(ctx: Ctx, id: string): Promise<void> {
@@ -305,7 +367,7 @@ export async function possible(ctx: Ctx, bankId: string, ids: string[]): Promise
        select j.id, j.number, j.date, j.description from journals j join journal_lines l on l.journal_id = j.id
        where j.org_id = t.org_id and j.status = 'posted' and j.source <> 'opening' and l.account_id = $3 and j.date between t.date - 366 and t.date + 366
          and not exists (select 1 from bank_transactions o where o.org_id = j.org_id and o.bank_account_id = t.bank_account_id and o.journal_id = j.id)
-       group by j.id having sum(l.debit - l.credit) = t.amount order by abs(j.date - t.date), j.number limit 6) x
+       group by j.id having sum(${moved(b)}) = t.amount order by abs(j.date - t.date), j.number limit 6) x
      where t.org_id = $1 and t.id = any($2::uuid[])`, [ctx.org.id, ids, b.account_id]) : [];
   const out: Record<string, { id: string; number: string; date: Day; description: string }[]> = {};
   for (const { tx, ...r } of rows) (out[tx] ??= []).push(r);
@@ -313,17 +375,17 @@ export async function possible(ctx: Ctx, bankId: string, ids: string[]): Promise
 }
 
 export interface Reconciliation { bank: BankAccount; at: Day; statement: number; ledger: number; notInLedger: Tx[]; notAtBank: { id: string; number: string; date: Day; description: string; amount: number }[]; difference: number; lastLine: Day | null }
-/** Statement balance to ledger balance, with every reconciling item listed. A difference other than zero is an error. */
+/** In the account's own currency throughout. Statement balance to ledger balance, with every reconciling item listed. A difference other than zero is an error. */
 export async function reconcile(ctx: Ctx, bankId: string, at: Day): Promise<Reconciliation> {
   const bank = await getBank(ctx, bankId);
   const [s] = await ctx.db.q<{ total: number; last: Day | null }>('select coalesce(sum(amount),0) as total, max(date) as last from bank_transactions where org_id = $1 and bank_account_id = $2 and date <= $3', [ctx.org.id, bankId, at]);
-  const [{ ledger }] = await ctx.db.q<{ ledger: number }>('select coalesce(sum(amount),0) as ledger from ledger_totals where org_id = $1 and account_id = $2 and date <= $3', [ctx.org.id, bank.account_id, at]);
-  const notInLedger = await ctx.db.q<Tx>('select t.* from bank_transactions t left join journals j on j.id = t.journal_id where t.org_id = $1 and t.bank_account_id = $2 and t.date <= $3 and (t.journal_id is null or j.date > $3) order by t.date, t.description, t.amount, t.id', [ctx.org.id, bankId, at]);
+  const [{ ledger }] = await ctx.db.q<{ ledger: number }>(bank.currency === HOME ? 'select coalesce(sum(amount),0) as ledger from ledger_totals where org_id = $1 and account_id = $2 and date <= $3' : 'select coalesce(sum(fx_amount),0) as ledger from ledger_lines where org_id = $1 and account_id = $2 and date <= $3', [ctx.org.id, bank.account_id, at]);
+  const notInLedger = await ctx.db.q<Tx>('select t.*, b.currency from bank_transactions t join bank_accounts b on b.id = t.bank_account_id left join journals j on j.id = t.journal_id where t.org_id = $1 and t.bank_account_id = $2 and t.date <= $3 and (t.journal_id is null or j.date > $3) order by t.date, t.description, t.amount, t.id', [ctx.org.id, bankId, at]);
   const notAtBank = await ctx.db.q(
-    `select j.id, j.number, j.date, j.description, sum(l.amount) as amount from ledger_lines l join journals j on j.id = l.journal_id
+    `select j.id, j.number, j.date, j.description, sum(${moved(bank)}) as amount from ledger_lines l join journals j on j.id = l.journal_id
      where l.org_id = $1 and l.account_id = $2 and l.date <= $3 and l.source <> 'opening' and not exists (select 1 from bank_transactions t where t.org_id = l.org_id and t.bank_account_id = $4 and t.journal_id = j.id and t.date <= $3)
        and not exists (select 1 from journals k where k.org_id = j.org_id and (k.id = j.reversed_by or k.id = j.reversal_of) and k.date <= $3 and not exists (select 1 from bank_transactions t where t.org_id = k.org_id and t.bank_account_id = $4 and t.journal_id = k.id and t.date <= $3))
-     group by j.id having sum(l.amount) <> 0 order by j.date, j.number`, [ctx.org.id, bank.account_id, at, bankId]);
+     group by j.id having sum(${moved(bank)}) <> 0 order by j.date, j.number`, [ctx.org.id, bank.account_id, at, bankId]);
   const statement = bank.opening_balance + s.total;
   return { bank, at, statement, ledger, notInLedger, notAtBank, lastLine: s.last, difference: statement - sum(notInLedger, (t) => t.amount) + sum(notAtBank, (l) => l.amount) - ledger };
 }
@@ -378,12 +440,12 @@ export async function cashForecast(ctx: Ctx, from: Day, weeks = 13): Promise<For
   // Contract charges not billed yet. A contract's last bill says how much it is and how often it comes. One that starts
   // after that bill has no bill of its own, so it is expected as often as the one before it, at its own agreed amount.
   const all = await ctx.db.q<Contract & { terms_days: number }>('select c.*, s.name as supplier, s.terms_days from contracts c join suppliers s on s.id = c.supplier_id where c.org_id = $1 order by c.number', [ctx.org.id]), live = all.filter((k) => k.end_date >= from && k.annual_value > 0);
-  const bills = await ctx.db.q<Bill>("select supplier_id, department_id, invoice_date as date, net, gross from ap_invoices where org_id = $1 and supplier_id = any($2::uuid[]) and kind = 'invoice' and po_id is null and status <> 'rejected' and invoice_date > $3 order by invoice_date desc, number desc", [ctx.org.id, live.map((k) => k.supplier_id), addDays(from, -400)]);
+  const bills = await ctx.db.q<Bill>("select supplier_id, department_id, invoice_date as date, net, gross, currency, fx_net from ap_invoices where org_id = $1 and supplier_id = any($2::uuid[]) and kind = 'invoice' and po_id is null and status <> 'rejected' and invoice_date > $3 order by invoice_date desc, number desc", [ctx.org.id, live.map((k) => k.supplier_id), addDays(from, -400)]);
   const unbilled: string[] = [];
   for (const k of live) {
-    const last = bills.find((b) => b.supplier_id === k.supplier_id && regular(b.net, k) && (b.date < k.start_date || contractFor(b, all)?.id === k.id));
+    const last = bills.find((b) => b.supplier_id === k.supplier_id && regular(alike(b, k).net, alike(b, k)) && (b.date < k.start_date || contractFor(b, all)?.id === k.id));
     if (!last) { unbilled.push(k.title); continue; }
-    const { times } = chargeOf(last.net, k)!, gap = 12 / times, amount = last.date < k.start_date ? mulDiv(last.gross, k.annual_value, last.net * times) : last.gross;
+    const { times } = chargedAs(last, k)!, gap = 12 / times, amount = last.date < k.start_date ? mulDiv(last.gross, k.annual_value, last.net * times) : last.gross;
     for (let n = 1, on = addMonths(last.date, gap); on <= end && on <= k.end_date; on = addMonths(last.date, gap * ++n)) {
       // A bill that should have come by now is late, not cancelled.
       const date = soon(addDays(on, k.terms_days));

@@ -3,6 +3,9 @@ import { Ctx, MODULES, Module, Org, ROLES, Role, UserError, asSystem, can, hasMo
 import { EFFORT, audit, finishTasks, maybe, one, whose } from './core';
 import { createChart, createYear } from './domain/ledger';
 import { reclaimSince } from './domain/tax';
+import { abroadAccount } from './domain/payables';
+import { mayUse } from './domain/currencies';
+import { HOME, nameOf } from '@/lib/currency';
 import { money } from '@/lib/money';
 import { hashPassword } from './auth';
 import { Day, addDays, fyOf, showDate, today as now } from '@/lib/dates';
@@ -189,7 +192,7 @@ export async function saveOrg(ctx: Ctx, o: { name: string; vatNumber: string; co
     if (number && !was.vat_number && !from && (await maybe(c, "select 1 from journals where org_id = $1 and source in ('ap_invoice','ar_invoice') limit 1", [c.org.id]))) throw new UserError('Enter the day your VAT registration began, so that NewBooks knows which invoices count.');
     if (from && from !== before) {
       // Whatever has VAT to declare before the first day has nowhere to go, unless it has been declared already.
-      const [{ n }] = await c.db.q<{ n: number }>("select (select count(*) from ar_invoices where org_id = $1 and status <> 'draft' and not opening and vat <> 0 and vat_return_id is null and invoice_date < $2) + (select count(*) from ap_invoices i where i.org_id = $1 and i.status in ('posted','paid') and not i.opening and i.vat_return_id is null and i.invoice_date < $2 and exists (select 1 from ap_invoice_lines l where l.invoice_id = i.id and l.vat > l.cost_vat)) + (select count(*) from vat_entries e join journals j on j.id = e.journal_id where e.org_id = $1 and e.vat <> 0 and e.vat_return_id is null and j.date < $2) as n", [c.org.id, from]);
+      const [{ n }] = await c.db.q<{ n: number }>("select (select count(*) from ar_invoices where org_id = $1 and status <> 'draft' and not opening and vat <> 0 and vat_return_id is null and invoice_date < $2) + (select count(*) from ap_invoices i where i.org_id = $1 and i.status in ('posted','paid') and not i.opening and i.vat_return_id is null and i.invoice_date < $2 and exists (select 1 from ap_invoice_lines l where l.invoice_id = i.id and (l.vat > l.cost_vat or l.reverse_vat > 0))) + (select count(*) from vat_entries e join journals j on j.id = e.journal_id where e.org_id = $1 and e.vat <> 0 and e.vat_return_id is null and j.date < $2) as n", [c.org.id, from]);
       if (n) throw new UserError(`${n} ${n === 1 ? 'invoice or payment' : 'invoices or payments'} dated before ${showDate(from)} ${n === 1 ? 'has' : 'have'} VAT that hasn't been declared or claimed. Finalise everything up to ${showDate(addDays(from, -1))} first, or enter an earlier day.`);
     }
     const settings = { ...rest, ...(vatException && !number ? { vatException } : {}), ...(from ? { vatFrom: from, vatAdded: from === before ? vatAdded : (await one<{ at: string }>(c, 'select nb_now()::text as at', [])).at } : {}) };
@@ -200,22 +203,24 @@ export async function saveOrg(ctx: Ctx, o: { name: string; vatNumber: string; co
   });
 }
 /** Changes an account, or adds one with its own place in the ledger. */
-export async function saveBank(ctx: Ctx, id: string | null, b: { name: string; sortCode: string; accountNumber: string }): Promise<string> {
+export async function saveBank(ctx: Ctx, id: string | null, b: { name: string; sortCode: string; accountNumber: string; /** Only when it is added. What an account holds never changes. */ currency?: string; iban?: string; bic?: string }): Promise<string> {
   need(ctx, 'settings.manage');
   const sc = b.sortCode.replace(/\D/g, ''), an = b.accountNumber.replace(/\D/g, '');
   if (!b.name.trim()) throw new UserError('Name the account.');
   if ((sc && sc.length !== 6) || (an && an.length !== 8)) throw new UserError('A sort code has six digits and an account number has eight.');
+  const away = abroadAccount(b.iban, b.bic);
+  mayUse(ctx, b.currency || HOME);
   return inTx(ctx, async (c) => {
     if (!id) {
       const used = new Set((await c.db.q<{ code: string }>("select code from accounts where org_id = $1 and code between '1200' and '1299'", [c.org.id])).map((a) => a.code)), code = Array.from({ length: 100 }, (_, i) => String(1200 + i)).find((k) => Number(k) % 10 === 0 && !used.has(k)) ?? Array.from({ length: 100 }, (_, i) => String(1200 + i)).find((k) => !used.has(k));
       if (!code) throw new UserError('Every account code from 1200 to 1299 is in use.');
       const [a] = await c.db.q("insert into accounts (org_id, code, name, type, fs_line, control, ct_treatment) values ($1,$2,$3,'asset','cash','bank','allowable') returning id", [c.org.id, code, b.name.trim()]);
-      const [n] = await c.db.q('insert into bank_accounts (org_id, name, sort_code, account_number, account_id) values ($1,$2,$3,$4,$5) returning id', [c.org.id, b.name.trim(), sc || null, an || null, a.id]);
-      await audit(c, 'bank_account', n.id, 'added', `${b.name.trim()} added, as ${code} in the ledger`);
+      const [n] = await c.db.q('insert into bank_accounts (org_id, name, sort_code, account_number, account_id, currency, iban, bic) values ($1,$2,$3,$4,$5,$6,$7,$8) returning id', [c.org.id, b.name.trim(), sc || null, an || null, a.id, b.currency || HOME, away.iban, away.bic]);
+      await audit(c, 'bank_account', n.id, 'added', `${b.name.trim()} added, as ${code} in the ledger${b.currency && b.currency !== HOME ? `, in ${nameOf(b.currency)}` : ''}`);
       return n.id as string;
     }
     const was = await one(c, 'select * from bank_accounts where org_id = $1 and id = $2 for update', [c.org.id, id]);
-    await c.db.q('update bank_accounts set name = $2, sort_code = $3, account_number = $4 where id = $1', [id, b.name.trim(), sc || null, an || null]);
+    await c.db.q('update bank_accounts set name = $2, sort_code = $3, account_number = $4, iban = $5, bic = $6 where id = $1', [id, b.name.trim(), sc || null, an || null, away.iban, away.bic]);
     await c.db.q('update accounts set name = $2 where id = $1 and name = $3', [was.account_id, b.name.trim(), was.name]);
     await audit(c, 'bank_account', id, 'updated', `Details of ${b.name.trim()} changed`, { was: { name: was.name, sortCode: was.sort_code, accountNumber: was.account_number } });
     return id;

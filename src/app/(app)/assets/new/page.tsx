@@ -13,7 +13,7 @@ export default async function NewAsset({ searchParams }: { searchParams: Query }
   const c = await screen('assets.edit', 'assets'), q = await query(searchParams);
   const [accounts, departments, lines] = await Promise.all([
     c.db.q("select id, code || ' ' || name as label from accounts where org_id = $1 and ct_treatment = 'capital' and active order by code", [c.org.id]), departmentList(c),
-    isId(q.invoice) ? c.db.q("select l.id, l.description, l.net + l.cost_vat as cost, l.account_id, coalesce(l.department_id, i.department_id) as department_id, i.id as invoice_id, i.supplier_ref, i.invoice_date, s.name as supplier from ap_invoice_lines l join ap_invoices i on i.id = l.invoice_id join suppliers s on s.id = i.supplier_id join accounts a on a.id = l.account_id where l.org_id = $1 and i.id = $2 and a.ct_treatment = 'capital' and l.net > 0 order by l.line_no", [c.org.id, q.invoice]) : [],
+    isId(q.invoice) ? c.db.q("select l.id, l.description, l.net + l.cost_vat + l.reverse_kept as cost, l.account_id, coalesce(l.department_id, i.department_id) as department_id, i.id as invoice_id, i.supplier_ref, i.invoice_date, s.name as supplier from ap_invoice_lines l join ap_invoices i on i.id = l.invoice_id join suppliers s on s.id = i.supplier_id join accounts a on a.id = l.account_id where l.org_id = $1 and i.id = $2 and a.ct_treatment = 'capital' and l.net > 0 order by l.line_no", [c.org.id, q.invoice]) : [],
   ]);
   const l = lines.find((x) => x.id === q.line) ?? lines[0];
   return <Page narrow title="Add an asset" back={{ href: '/assets', label: 'Assets' }} lead="NewBooks spreads the cost evenly over its useful life, from the month it was bought.">

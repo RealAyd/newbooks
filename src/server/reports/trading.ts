@@ -1,12 +1,14 @@
-import { UserError } from '../context';
+import { UserError, currenciesOf } from '../context';
 import { one } from '../core';
 import { grniSchedule } from '../domain/close';
 import { kindOf, plain } from '../domain/coding';
 import { BUCKETS, age, openPurchases, openSales } from '../domain/receivables';
 import { cashForecast, reconcile, bankAccounts } from '../domain/banking';
+import { rateFor, revaluationDue } from '../domain/currencies';
 import { SHORT, quotesOf } from '../domain/quotes';
 import { Report, Row, col, make } from './types';
 import { daysBetween, showDate, showDay } from '@/lib/dates';
+import { HOME, cash, nameOf, rateText, toPounds } from '@/lib/currency';
 import { lineTotal, money, sum } from '@/lib/money';
 import { full } from '@/lib/words';
 
@@ -148,11 +150,25 @@ export const TRADING: Report[] = [
     if (r.notAtBank.length) rows.push({ cells: { what: 'In the ledger but not at the bank yet' }, style: 'head' }, ...r.notAtBank.map((x): Row => ({ cells: { date: x.date, what: x.description || x.number, amount: x.amount }, href: `/ledger/journals/${x.id}` })));
     if (r.notInLedger.length) rows.push({ cells: { what: 'At the bank but not in the ledger yet' }, style: 'head' }, ...r.notInLedger.map((x): Row => ({ cells: { date: x.date, what: x.description, amount: -x.amount }, href: `/banking?account=${bank}` })));
     if (r.difference) rows.push({ cells: { what: 'Unexplained difference', amount: r.difference }, style: 'sub' });
-    return { cols: [col('date', 'Date', 'date'), col('what', ''), col('amount', 'Amount', 'money')], rows, total: { what: `Ledger balance on ${showDate(p.at)}`, amount: r.ledger }, headline: `${r.bank.name}: ${r.difference ? `an unexplained difference of ${money(Math.abs(r.difference))}` : 'reconciled, with no unexplained difference'}` };
+    return { cols: [col('date', 'Date', 'date'), col('what', ''), col('amount', 'Amount', 'money')], rows, total: { what: `Ledger balance on ${showDate(p.at)}`, amount: r.ledger }, ...(r.bank.currency !== HOME ? { notes: [`Every amount here is in ${nameOf(r.bank.currency)}, which is what the account holds.`] } : {}), headline: `${r.bank.name}: ${r.difference ? `an unexplained difference of ${cash(Math.abs(r.difference), r.bank.currency)}` : 'reconciled, with no unexplained difference'}` };
   } },
   { id: 'unmatched-bank', area: 'Banking and cash', title: 'Bank lines still to explain', what: 'Statement lines that nothing in the ledger accounts for', needs: [], allow: 'bank.view', module: 'banking', async run(ctx) {
-    const rows = await ctx.db.q<any>("select t.id, t.date, t.description, t.amount, t.suggestion, b.id as bank_id, b.name as bank from bank_transactions t join bank_accounts b on b.id = t.bank_account_id where t.org_id = $1 and t.journal_id is null order by t.date, t.description, t.amount, t.id", [ctx.org.id]);
-    return make(rows.map((r) => ({ ...r, hint: r.suggestion?.text ?? 'No suggestion' })), [col('date', 'Date', 'date'), col('description', 'On the statement'), col('bank', 'Account'), col('amount', 'Amount', 'money'), col('hint', 'What it might be')], { href: (r) => `/banking?account=${r.bank_id}`, total: ['amount'] });
+    const rows = await ctx.db.q<any>("select t.id, t.date, t.description, t.amount, t.suggestion, b.id as bank_id, b.name as bank, b.currency from bank_transactions t join bank_accounts b on b.id = t.bank_account_id where t.org_id = $1 and t.journal_id is null order by t.date, t.description, t.amount, t.id", [ctx.org.id]), away = rows.some((r) => r.currency !== HOME);
+    for (const r of rows) if (r.currency !== HOME) { const x = await rateFor(ctx, r.currency, r.date); r.own = cash(r.amount, r.currency); r.amount = x ? toPounds(r.amount, x.rate) : null; }
+    return make(rows.map((r) => ({ ...r, hint: r.suggestion?.text ?? 'No suggestion' })), [col('date', 'Date', 'date'), col('description', 'On the statement'), col('bank', 'Account'), ...(away ? [col('own', 'In its own currency')] : []), col('amount', 'Amount', 'money'), col('hint', 'What it might be')], { href: (r) => `/banking?account=${r.bank_id}`, total: ['amount'], ...(away ? { notes: ['A line in another currency is shown in pounds at the rate for its day. One without a rate yet is left out of the total.'] } : {}) });
+  } },
+  { id: 'other-currencies', area: 'Banking and cash', title: 'Owed and held in other currencies', what: 'What suppliers and customers owe or are owed in another currency, what the bank holds, and what it is all worth on a date', needs: ['date'], allow: 'ledger.view', async run(ctx, p) {
+    const { held, due, missing: none } = await revaluationDue(ctx, p.at), left = sum(due, (d) => d.amount);
+    return make(held.map((h) => ({ what: h.side === 'bank' ? h.name : `${h.name}, on ${h.n} document${h.n === 1 ? '' : 's'}`, side: h.side, account: h.accountId, own: cash(h.amount, h.currency), pounds: h.pounds, rate: h.close ? `${rateText(h.close.rate)}, ${h.close.how === 'day' ? 'entered for the day' : h.close.how === 'next' ? 'HMRC\'s for the month after' : 'the month\'s own'}` : 'None yet', worth: h.worth, change: h.close ? h.change : null })),
+      [col('what', 'What'), col('own', 'In its own currency'), col('pounds', 'Entered at', 'money'), col('rate', '£1 buys'), col('worth', 'Worth', 'money'), col('change', 'Gain or loss', 'money')],
+      { href: (r) => (r.side === 'bank' ? `/ledger/accounts/${r.account}` : r.side === 'due' ? '/receivables' : '/payables'), total: none.length ? ['pounds'] : ['pounds', 'worth', 'change'], notes: ['Money that has to be paid is shown below nothing. A bill or an invoice is entered at the rate for its day, and a bank account at the rate for the last month end that was posted.', ...(none.length ? [`There is no exchange rate for ${none.map(nameOf).join(' or ')} on this date, so what it is worth can't be worked out.`] : [])],
+        headline: !held.length ? 'Nothing is owed or held in another currency' : none.length ? undefined : left ? `At the rates on ${showDate(p.at)}, there is ${left > 0 ? 'a gain' : 'a loss'} of ${money(Math.abs(left))} that isn't in the books yet` : due.length ? 'Gains and losses that aren\'t in the books yet cancel out' : 'Everything is in the books at what it is worth' });
+  } },
+  { id: 'exchange-gains', area: 'Banking and cash', title: 'Exchange gains and losses', what: 'What was gained and lost because rates moved between billing and payment, or at a month end', needs: ['range'], allow: 'ledger.view', async run(ctx, p) {
+    const rows = await ctx.db.q<any>("select l.journal_id, l.number, l.date, l.description, coalesce(b.source, l.source) as source, -l.amount as gain, coalesce(s.name, c.name) as who from ledger_lines l left join journals b on b.org_id = l.org_id and l.source = 'reversal' and b.id = l.source_id left join suppliers s on s.id = l.supplier_id left join customers c on c.id = l.customer_id where l.org_id = $1 and l.control = 'exchange' and l.date between $2 and $3 order by l.date, l.number, l.line_no", [ctx.org.id, p.from, p.to]), net = sum(rows, (r) => r.gain), n = currenciesOf(ctx.org).length;
+    // A month end's change comes out again the next day, so over a longer stretch only what was really gained or lost is left.
+    return make(rows.map((r) => ({ ...r, why: r.source === 'revaluation' ? 'Month end' : 'Paid' })), [col('date', 'Date', 'date'), col('number', 'Entry'), col('description', 'What happened'), col('who', 'Who'), col('why', 'When'), col('gain', 'Gain or loss', 'money')],
+      { href: (r) => `/ledger/journals/${r.journal_id}`, total: ['gain'], notes: ['Losses are shown below nothing. What a month end adds for bills and invoices comes out again the next day.'], headline: !rows.length ? (n ? 'Nothing was gained or lost on exchange rates' : 'Everything here is in pounds, so nothing was gained or lost') : net ? `${money(Math.abs(net))} was ${net > 0 ? 'gained' : 'lost'} because exchange rates moved` : 'Gains and losses on exchange rates cancelled out' });
   } },
   { id: 'cash-forecast', area: 'Banking and cash', title: '13-week cash forecast', what: 'Money expected in and out, week by week', needs: [], allow: 'bank.view', module: 'banking', async run(ctx) {
     const f = await cashForecast(ctx, ctx.today);

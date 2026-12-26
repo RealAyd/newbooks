@@ -30,7 +30,7 @@ test.describe('whoever looks after a contract', () => {
 
 test('money that came some other way is recorded from the invoice it pays', async ({ browser }) => {
   const priya = await as(browser, 'Priya Nair'); await priya.goto('/receivables');
-  await priya.getByLabel('Find by customer, number or what was sold').fill('marlowe'); await priya.getByRole('button', { name: 'Find', exact: true }).click(); await priya.getByRole('link', { name: 'INV-00066' }).click();
+  await priya.getByLabel('Find by customer, number or what was sold').fill('marlowe'); await priya.getByRole('button', { name: 'Find', exact: true }).click(); await priya.getByRole('row', { name: /2,340\.00/ }).getByRole('link').first().click();
   await expect(priya.locator('.doc-head')).toContainText('£2,340.00'); await priya.getByRole('button', { name: 'Record money received' }).click();
   await expect(priya.getByLabel('Amount')).toHaveValue('2,340.00'); await priya.getByLabel('Amount').fill('1,500'); await priya.getByRole('button', { name: 'Record it' }).click(); await said(priya, /REC-\d+/);
   await expect(priya.locator('.doc-head')).toContainText('£840.00 is still owed.');

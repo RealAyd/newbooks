@@ -8,7 +8,7 @@ import { addDays } from '@/lib/dates';
 const PATH = '/payables/suppliers';
 export default async function Suppliers({ searchParams }: { searchParams: Query }) {
   const c = await screen('ap.view', 'payables'), q = await query(searchParams), n = limitOf(q), find = q.q ? `%${q.q.replace(/[%_\\]/g, '\\$&')}%` : '%';
-  const rows = await c.db.q(`select s.id, s.name, s.email, s.bank_account, s.bank_verified, s.active, coalesce(i.owed, 0) as owed, coalesce(i.late, 0) as late, coalesce(i.bought, 0) as bought, i.last
+  const rows = await c.db.q(`select s.id, s.name, s.email, coalesce(s.bank_iban, s.bank_account) as bank_account, s.bank_verified, s.active, coalesce(i.owed, 0) as owed, coalesce(i.late, 0) as late, coalesce(i.bought, 0) as bought, i.last
     from suppliers s left join (select supplier_id, sum(case when kind = 'credit_note' then paid - gross else gross - paid end) filter (where status not in ('paid','rejected')) as owed, sum(gross - paid) filter (where kind = 'invoice' and status not in ('paid','rejected') and due_date < $3) as late,
       sum(case when kind = 'credit_note' then -net else net end) filter (where status <> 'rejected' and invoice_date > $4) as bought, max(invoice_date) as last from ap_invoices where org_id = $1 group by supplier_id) i on i.supplier_id = s.id
     where s.org_id = $1 and (s.name ilike $2 or s.email ilike $2 or s.code ilike $2) order by s.name, s.id limit ${n + 1}`, [c.org.id, find, c.today, addDays(c.today, -365)]);

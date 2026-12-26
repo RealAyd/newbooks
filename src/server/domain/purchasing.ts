@@ -7,10 +7,13 @@ import { rematch } from './payables';
 import { received, stockAccount } from './stock';
 import { addDays, Day, isDay, showDate } from '@/lib/dates';
 import { lineTotal, money, qtyText, sum } from '@/lib/money';
-import { costOf, costVatRate, isTaxCode } from './tax-codes';
+import { TAX, costOf, costVatRate, isTaxCode, sellOnly } from './tax-codes';
+import { rateOn } from './currencies';
+import { HOME, cash, foreign, inOwn, toPounds } from '@/lib/currency';
 
 export interface ReqLine { description: string; qty: number; unitPrice: number; taxCode: string; accountId: string; fundId?: string | null; /** An item of stock, when the line is for one. It then goes to the stock account whatever account is given. */ itemId?: string | null }
-export interface NewRequisition { title: string; justification?: string; neededBy?: Day | null; departmentId: string; supplierId: string; receiverId?: string | null; lines: ReqLine[]; /** The request this one is a changed version of. Its quotes come with it, and it is withdrawn if it is still open. */ replaces?: string | null }
+/** Prices are in the request's own currency. What it takes from the budget is worked out in pounds, at the rate for the day it is asked. */
+export interface NewRequisition { currency?: string; title: string; justification?: string; neededBy?: Day | null; departmentId: string; supplierId: string; receiverId?: string | null; lines: ReqLine[]; /** The request this one is a changed version of. Its quotes come with it, and it is withdrawn if it is still open. */ replaces?: string | null }
 const DIRECTOR_LIMIT = 2_500_000;
 
 export interface BudgetCheck { accountId: string; account: string; asked: number; available: number; enough: boolean }
@@ -36,6 +39,7 @@ export async function createRequisition(ctx: Ctx, r: NewRequisition): Promise<{ 
     if (!(l.qty > 0) || !Number.isFinite(l.qty)) throw new UserError(`Enter a quantity for ${l.description}.`);
     if (!Number.isSafeInteger(l.unitPrice) || l.unitPrice < 0) throw new UserError(`Enter a unit price for ${l.description}.`);
     if (!isTaxCode(l.taxCode)) throw new UserError('Choose a VAT rate for every line.');
+    if (sellOnly(l.taxCode)) throw new UserError(`${TAX[l.taxCode].label} is for things you sell. Choose another VAT rate for ${l.description}.`);
   }
   if (r.neededBy && !isDay(r.neededBy)) throw new UserError('Enter a valid date for when you need it.');
   return inTx(ctx, async (c) => {
@@ -48,22 +52,23 @@ export async function createRequisition(ctx: Ctx, r: NewRequisition): Promise<{ 
       if (l.itemId) { await one(c, 'select 1 from stock_items where org_id = $1 and id = $2 and active', [c.org.id, l.itemId], `${l.description} isn't an item that is kept in stock.`); l.accountId = kept!.id; }
       else if (kept && l.accountId === kept.id) throw new UserError(`${kept.code} ${kept.name} is only for items that are kept in stock. Choose the item for ${l.description}, or another account.`);
     }
-    const checks = await checkBudget(c, r.departmentId, r.lines);
+    const cur = r.currency || HOME, fx = await rateOn(c, cur, c.today), lines = r.lines.map((l) => ({ ...l, unitPrice: fx ? toPounds(l.unitPrice, fx) : l.unitPrice, own: fx ? l.unitPrice : null }));
+    const checks = await checkBudget(c, r.departmentId, lines);
     const over = checks.some((k) => !k.enough);
     const number = await nextNumber(c, 'requisition');
     const [row] = await c.db.q(
-      `insert into requisitions (org_id, number, title, justification, date, needed_by, requester_id, receiver_id, department_id, supplier_id, status, over_budget)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'submitted',$11) returning id`,
-      [c.org.id, number, r.title.trim(), r.justification ?? null, c.today, r.neededBy ?? null, c.userId, r.receiverId ?? c.userId, r.departmentId, r.supplierId, over]);
+      `insert into requisitions (org_id, number, title, justification, date, needed_by, requester_id, receiver_id, department_id, supplier_id, status, over_budget, currency, rate)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'submitted',$11,$12,$13) returning id`,
+      [c.org.id, number, r.title.trim(), r.justification ?? null, c.today, r.neededBy ?? null, c.userId, r.receiverId ?? c.userId, r.departmentId, r.supplierId, over, cur, fx]);
     const blocked = new Set((await c.db.q<{ id: string }>('select id from accounts where org_id = $1 and vat_blocked and id = any($2::uuid[])', [c.org.id, r.lines.map((l) => l.accountId)])).map((a) => a.id));
     let n = 0, total = 0;
-    for (const l of r.lines) {
+    for (const l of lines) {
       const rate = costVatRate(c.org, c.today, blocked.has(l.accountId), l.taxCode);
       total += costOf(l.qty, l.unitPrice, rate);
-      await c.db.q('insert into requisition_lines (org_id, requisition_id, line_no, description, qty, unit_price, tax_code, account_id, fund_id, cost_vat_rate, item_id) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)', [c.org.id, row.id, ++n, l.description.trim(), l.qty, l.unitPrice, l.taxCode, l.accountId, l.fundId || null, rate, l.itemId || null]);
+      await c.db.q('insert into requisition_lines (org_id, requisition_id, line_no, description, qty, unit_price, tax_code, account_id, fund_id, cost_vat_rate, item_id, fx_unit_price) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)', [c.org.id, row.id, ++n, l.description.trim(), l.qty, l.unitPrice, l.taxCode, l.accountId, l.fundId || null, rate, l.itemId || null, l.own]);
     }
     await c.db.q('update requisitions set quotes_needed = $2 where id = $1', [row.id, quotesNeeded(c.org, total)]);
-    await audit(c, 'requisition', row.id, 'submitted', `${number} submitted for ${money(total)}: ${r.title}`);
+    await audit(c, 'requisition', row.id, 'submitted', `${number} submitted for ${money(total)}${fx ? ` (${cash(sum(r.lines, (l) => lineTotal(l.qty, l.unitPrice)), cur)} before VAT)` : ''}: ${r.title}`);
     const sys = asSystem(c);
     await audit(sys, 'requisition', row.id, 'budget_checked', over
       ? `Budget check: ${checks.filter((k) => !k.enough).map((k) => `${k.account} has ${money(k.available)} left against ${money(k.asked)} requested`).join('; ')}. Sent to finance as well.`
@@ -189,16 +194,16 @@ async function raiseOrder(ctx: Ctx, requisitionId: string): Promise<{ poId: stri
   const r = await one(ctx, 'select r.*, s.name as supplier, s.email as supplier_email from requisitions r join suppliers s on s.id = r.supplier_id where r.org_id = $1 and r.id = $2', [ctx.org.id, requisitionId]);
   const lines = await ctx.db.q('select * from requisition_lines where requisition_id = $1 order by line_no', [requisitionId]);
   const number = await nextNumber(ctx, 'po');
-  const [po] = await ctx.db.q('insert into purchase_orders (org_id, number, date, requisition_id, supplier_id, department_id, receiver_id, title, needed_by) values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning id',
-    [ctx.org.id, number, ctx.today, requisitionId, r.supplier_id, r.department_id, r.receiver_id, r.title, r.needed_by]);
-  for (const l of lines) await ctx.db.q('insert into po_lines (org_id, po_id, line_no, description, qty, unit_price, tax_code, account_id, fund_id, cost_vat_rate, item_id) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)', [ctx.org.id, po.id, l.line_no, l.description, l.qty, l.unit_price, l.tax_code, l.account_id, l.fund_id, l.cost_vat_rate, l.item_id]);
+  const [po] = await ctx.db.q('insert into purchase_orders (org_id, number, date, requisition_id, supplier_id, department_id, receiver_id, title, needed_by, currency, rate) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) returning id',
+    [ctx.org.id, number, ctx.today, requisitionId, r.supplier_id, r.department_id, r.receiver_id, r.title, r.needed_by, r.currency, r.rate]);
+  for (const l of lines) await ctx.db.q('insert into po_lines (org_id, po_id, line_no, description, qty, unit_price, tax_code, account_id, fund_id, cost_vat_rate, item_id, fx_unit_price) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)', [ctx.org.id, po.id, l.line_no, l.description, l.qty, l.unit_price, l.tax_code, l.account_id, l.fund_id, l.cost_vat_rate, l.item_id, l.fx_unit_price]);
   await ctx.db.q("update requisitions set status = 'ordered' where id = $1", [requisitionId]);
-  const total = sum(lines, (l: any) => lineTotal(l.qty, l.unit_price));
+  const price = (l: any) => inOwn(l, 'unit_price'), total = sum(lines, (l: any) => lineTotal(l.qty, price(l)));
   await audit(ctx, 'po', po.id, 'raised', `${number} raised from ${r.number}. ${money(sum(lines, (l: any) => costOf(l.qty, l.unit_price, l.cost_vat_rate)))} of budget is now committed.`);
   await automated(ctx, 'po_raised', 'po', po.id);
   await sendMessage(ctx, {
     kind: 'purchase_order', to: r.supplier_email, status: 'queued', entity: 'po', entityId: po.id, supplierId: r.supplier_id, subject: `Purchase order ${number} from ${ctx.org.name}`,
-    body: `Please supply the following and quote ${number} on your delivery note and invoice.\n\n${lines.map((l: any) => `${qtyText(l.qty)} x ${l.description} at ${money(l.unit_price)} each`).join('\n')}\n\nTotal ${money(total)} excluding VAT.${r.needed_by ? `\nDelivery needed by ${showDate(r.needed_by)}.` : ''}\n\n${ctx.org.name}`,
+    body: `Please supply the following and quote ${number} on your delivery note and invoice.\n\n${lines.map((l: any) => `${qtyText(l.qty)} x ${l.description} at ${cash(price(l), r.currency)} each`).join('\n')}\n\nTotal ${cash(total, r.currency)} excluding VAT.${foreign(r) ? ` Please invoice in ${r.currency}.` : ''}${r.needed_by ? `\nDelivery needed by ${showDate(r.needed_by)}.` : ''}\n\n${ctx.org.name}`,
   });
   await askReceiver(ctx, po.id);
   return { poId: po.id, poNumber: number };

@@ -9,7 +9,7 @@ export async function organisation(f: FormData): Promise<Said> {
   return act(f, async (c, v) => { const r = await saveOrg(c, { name: v.text('name'), vatNumber: v.text('vat'), vatFrom: v.dayOr('from'), companyNumber: v.text('company'), address: v.text('address'), email: v.text('email') }); return `Details saved.${r.invoices ? ` ${money(r.vat)} of VAT on ${r.invoices} invoice${r.invoices === 1 ? '' : 's'} since then has moved out of your costs, to be reclaimed on your next return.` : ''}`; });
 }
 export async function bank(f: FormData): Promise<Said> {
-  return act(f, async (c, v) => { const id = v.idOrNone('id'); await saveBank(c, id, { name: v.text('name'), sortCode: v.text('sort'), accountNumber: v.text('account') }); return id ? 'Bank account saved.' : 'Bank account added.'; });
+  return act(f, async (c, v) => { const id = v.idOrNone('id'); await saveBank(c, id, { name: v.text('name'), sortCode: v.text('sort'), accountNumber: v.text('account'), currency: v.text('currency') || undefined, iban: v.text('iban'), bic: v.text('bic') }); return id ? 'Bank account saved.' : 'Bank account added.'; });
 }
 export async function modules(f: FormData): Promise<Said> {
   return act(f, async (c, v) => { await saveModules(c, v.all('module').filter((m) => m in MODULES)); return 'Saved. The menu has changed to match.'; });

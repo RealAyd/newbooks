@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { ask, before, chase, connect, excepted, finalise, sendReturn } from '../do';
+import { ask, before, chase, connect, excepted, finalise, imported, sendReturn } from '../do';
 import { Device } from '@/components/device';
 import { Field, Form, Open, Send } from '@/components/form';
 import { STEP, limitOf, linkTo } from '@/components/list';
@@ -13,7 +13,7 @@ import { type AtHmrc, DECLARATION, type Filing, FOR_CLIENT, atHmrc, owedNow, sai
 import { VAT_BOXES } from '@/server/reports/control';
 import { found, isId, Query, query, screen } from '@/server/session';
 import { when } from '@/components/trail';
-import { daysBetween, isDay, showDate } from '@/lib/dates';
+import { addMonths, daysBetween, isDay, showDate, showMonth, startOfMonth } from '@/lib/dates';
 import { money } from '@/lib/money';
 
 const PATH = '/tax/vat', SHOW: Record<string, [string, VatDoc['type']]> = { sales: ['Sales', 'sale'], purchases: ['Purchases', 'purchase'], entries: ['Other entries', 'entry'] };
@@ -75,7 +75,7 @@ export default async function Vat({ searchParams }: { searchParams: Query }) {
           {v.difference === 0 ? <Note tone="good">These documents agree with the VAT accounts in the ledger.</Note> : <Note tone="bad">{`The VAT accounts say ${owed(v.ledger)}, which is ${money(Math.abs(v.difference))} different. Find the difference before finalising.`}</Note>}
           {over && edit && v.difference === 0 && (!claim || v.box5 < 0) && (!moved || had) && <Form act={finalise} sure={`${claim && -v.box5 < CLAIM_LEAST && !coversYear(v.start, v.end) ? `HMRC takes a claim under ${money(CLAIM_LEAST, { round: true })} only if it covers at least 12 months. ` : ''}Finalise the ${what} to ${showDate(v.end)}? Its documents are then marked as ${claim ? 'claimed' : 'declared'} and can't go on another one.`}><input type="hidden" name="start" value={start} /><input type="hidden" name="end" value={end} /><div className="buttons"><Send>{`Finalise this ${what}`}</Send></div></Form>}
           {claim ? <p className="sub">NewBooks works out the claim but doesn&apos;t send it. Form VAT126 asks for the details below, in one spreadsheet when there are six invoices or more.</p>
-            : <p className="sub">It goes by invoice dates, and doesn&apos;t cover the Flat Rate Scheme, cash accounting, reverse charges or VAT on imports.</p>}
+            : <p className="sub">It goes by invoice dates, and doesn&apos;t cover the Flat Rate Scheme, cash accounting, the reverse charge for building work, or import VAT that you paid at the border.</p>}
         </Sect>}
         {!old && online && <Hmrc c={c} l={l} a={a} start={start} end={end} />}
         {old && online && <Sending c={c} l={l} id={old.id} f={sent.get(old.id)} had={a?.periods.find((x) => x.start === old.start_date && x.end === old.end_date)} />}
@@ -92,10 +92,11 @@ export default async function Vat({ searchParams }: { searchParams: Query }) {
         {lines.length > n && <p className="more">{`The newest ${n} of ${lines.length} are shown. `}<Link href={linkTo(PATH, { ...q, n: String(n + STEP * 4) })} scroll={false}>Show more</Link></p>}</> : <>
       {had && <p className="sub">{partOf(had)}</p>}
       <Tabs label="Documents" on={show} items={Object.entries(SHOW).filter(([k]) => counts[k] || k !== 'entries').map(([k, [label]]) => ({ key: k, href: linkTo(PATH, { ...q, show: k, n: null }), label, count: counts[k] }))} />
-      <Table caption="Documents on the return" rows={docs.slice(0, n)} href={(d) => d.href} cols={[{ key: 'number', label: show === 'entries' ? 'Entry' : 'Invoice' }, { key: 'party', label: show === 'entries' ? 'What it is' : show === 'sales' ? 'Customer' : 'Supplier', cell: (d) => (d.direct ? <>{d.party}<span className="sub">Not from an invoice</span></> : d.party) }, { key: 'date', label: 'Date', kind: 'date' }, { key: 'late', label: 'Note', cell: (d) => (d.late ? 'From an earlier period' : '') }, ...(show === 'entries' ? [] : [{ key: 'net', label: 'Before VAT', kind: 'money' as const }]), { key: 'vat', label: 'VAT', kind: 'money' }]} empty="Nothing of this kind is on the return." />
+      <Table caption="Documents on the return" rows={docs.slice(0, n)} href={(d) => d.href} cols={[{ key: 'number', label: show === 'entries' ? 'Entry' : 'Invoice' }, { key: 'party', label: show === 'entries' ? 'What it is' : show === 'sales' ? 'Customer' : 'Supplier', cell: (d) => (d.direct || d.reverse ? <>{d.party}<span className="sub">{d.reverse ? 'A service you bought from abroad. You account for its VAT here and reclaim it under Purchases.' : 'Not from an invoice'}</span></> : d.party) }, { key: 'date', label: 'Date', kind: 'date' }, { key: 'late', label: 'Note', cell: (d) => (d.late ? 'From an earlier period' : '') }, ...(show === 'entries' ? [] : [{ key: 'net', label: 'Before VAT', kind: 'money' as const }]), { key: 'vat', label: 'VAT', kind: 'money' }]} empty="Nothing of this kind is on the return." />
       {show === 'entries' && docs.length > 0 && <p className="more">These are journals posted straight to a VAT account. They count in boxes 1 and 4 only.</p>}
       {docs.length > n && <p className="more">{`The newest ${n} of ${docs.length} are shown. `}<Link href={linkTo(PATH, { ...q, show, n: String(n + STEP * 4) })} scroll={false}>Show more</Link></p>}</>}
     </Sect>
+    {!old && !claim && edit && <Sect title="Import VAT that you put off" lead="When goods come from abroad, you can account for the VAT on the return instead of paying it at the border. HMRC then gives you a statement each month. The amount on it is owed and reclaimed on the same return."><Open label="Enter it from HMRC's statement"><Form act={imported}><div className="row"><Field label="Month of the statement"><select name="month">{[0, 1, 2, 3, 4, 5].map((k) => { const m = addMonths(startOfMonth(c.today), -1 - k); return <option key={m} value={m.slice(0, 7)}>{showMonth(m)}</option>; })}</select></Field><Field label="Import VAT on it"><input name="vat" className="n" inputMode="decimal" required /></Field></div><div className="buttons"><Send>Put it on the return</Send></div></Form></Open></Sect>}
     {!old && <Sect title={claim ? 'Finalised claims' : 'Finalised returns'}>{past.length ? <Table caption="Finalised returns" rows={past} href={(r) => `${PATH}?return=${r.id}`} cols={[{ key: 'end_date', label: 'Period', cell: (r) => `${showDate(r.start_date)} to ${showDate(r.end_date)}` }, { key: 'box5', label: 'Result', cell: (r) => owed(r.boxes.box5, r.boxes.claim) }, { key: 'by', label: 'Finalised by' }, ...(online ? [{ key: 'sent', label: 'HMRC', cell: (r: (typeof past)[number]) => { const f = sent.get(r.id), had = a?.periods.find((x) => x.end === r.end_date && x.status === 'F'); return f?.status === 'accepted' ? 'Accepted' : f && f.status !== 'refused' ? 'Sent, no answer yet' : had ? 'HMRC has it' : l?.status === 'on' ? 'Not sent' : ''; } }] : [])]} /> : <Empty>{`No ${what} has been finalised in NewBooks yet.`}</Empty>}</Sect>}
   </Page>;
 }

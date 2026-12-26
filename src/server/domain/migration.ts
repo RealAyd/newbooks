@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { Ctx, UserError, asSystem, hasModule, inTx, need } from '../context';
 import { audit, maybe, nextNumber, one } from '../core';
 import { bringIn } from './advance';
+import { switchOn } from './currencies';
 import { type Account, DIRECTORS, FS, FsLine, accounts, control, isDirectors, post, periodFor, treatmentOf, trialBalance, typeOf } from './ledger';
 import { tokens } from './coding';
 import { controlChecks } from './close';
@@ -11,24 +12,26 @@ import { store } from './documents';
 import { addDays, Day, dayOf, isDay, parseDate, showDate } from '@/lib/dates';
 import { parseCsv } from '@/lib/csv';
 import { xlsx } from '@/lib/xlsx';
+import { HOME, amountIn, isCurrency, nameOf, rateFrom } from '@/lib/currency';
 import { lineTotal, money, parseMoney, qtyText, sum } from '@/lib/money';
+import { listed } from '@/lib/words';
 
 /**
  * Closing balances are only part of a move. These files also carry what is still open: part-delivered orders,
  * unpaid invoices, money not yet allocated, items the bank has not cleared, costs paid in advance, contracts and assets.
  */
 export const FILES = {
-  trial_balance: { name: 'Trial balance', need: ['code', 'name'], use: 'code, name, debit, credit (or balance)', required: true },
-  suppliers: { name: 'Suppliers', need: ['name'], use: 'name, email, address, vat_number, terms_days, sort_code, account_number' },
-  customers: { name: 'Customers', need: ['name'], use: 'name, email, address, terms_days' },
-  open_ap: { name: 'Unpaid supplier items', need: ['supplier', 'reference', 'date', 'amount'], use: 'supplier, reference, date, due_date, amount, type (invoice, credit or payment)' },
-  open_ar: { name: 'Unpaid customer items', need: ['customer', 'reference', 'date', 'amount'], use: 'customer, reference, date, due_date, amount, type (invoice, credit or receipt)' },
-  open_orders: { name: 'Open purchase orders', need: ['order', 'supplier', 'description', 'ordered', 'received', 'invoiced', 'unit_price', 'account'], use: 'order, date, supplier, department, description, ordered, received, invoiced, unit_price, account, vat_rate' },
-  uncleared: { name: 'Items the bank has not cleared', need: ['account', 'date', 'reference', 'amount'], use: 'account, date, reference, amount (payments negative)' },
+  trial_balance: { name: 'Trial balance', need: ['code', 'name'], use: 'code, name, debit, credit (or balance)', more: 'currency, balance_in_currency', required: true },
+  suppliers: { name: 'Suppliers', need: ['name'], use: 'name, email, address, vat_number, terms_days, sort_code, account_number', more: 'currency, abroad, iban, bic' },
+  customers: { name: 'Customers', need: ['name'], use: 'name, email, address, terms_days', more: 'currency, abroad' },
+  open_ap: { name: 'Unpaid supplier items', need: ['supplier', 'reference', 'date', 'amount'], use: 'supplier, reference, date, due_date, amount, type (invoice, credit or payment)', more: 'currency, amount_in_currency' },
+  open_ar: { name: 'Unpaid customer items', need: ['customer', 'reference', 'date', 'amount'], use: 'customer, reference, date, due_date, amount, type (invoice, credit or receipt)', more: 'currency, amount_in_currency' },
+  open_orders: { name: 'Open purchase orders', need: ['order', 'supplier', 'description', 'ordered', 'received', 'invoiced', 'unit_price', 'account'], use: 'order, date, supplier, department, description, ordered, received, invoiced, unit_price, account, vat_rate', more: 'currency, unit_price_in_currency' },
+  uncleared: { name: 'Items the bank has not cleared', need: ['account', 'date', 'reference', 'amount'], use: 'account, date, reference, amount (payments negative)', more: 'currency, amount_in_currency' },
   assets: { name: 'Fixed assets', need: ['name', 'account', 'acquired', 'cost', 'depreciation', 'life_months'], use: 'name, account, acquired, cost, depreciation, life_months, location, serial' },
   stock: { name: 'Items in stock', need: ['code', 'name', 'quantity', 'cost'], use: 'code, name, quantity, cost (of all of them, not each), unit, supplier, reorder_at, reorder_quantity, selling_price' },
   advance: { name: 'Paid in advance', need: ['description', 'account', 'end', 'amount'], use: 'description, party, account, end, amount (what is left at the closing date)' },
-  contracts: { name: 'Contracts', need: ['title', 'supplier', 'start', 'end', 'annual_value'], use: 'title, supplier, start, end, notice_days, annual_value, auto_renews, licences_bought, licences_used' },
+  contracts: { name: 'Contracts', need: ['title', 'supplier', 'start', 'end', 'annual_value'], use: 'title, supplier, start, end, notice_days, annual_value, auto_renews, licences_bought, licences_used', more: 'currency, annual_value_in_currency' },
   history: { name: 'Past transactions', need: ['date', 'reference', 'account', 'amount'], use: 'date, reference, account, party, description, amount' },
 } as const;
 export type FileKind = keyof typeof FILES;
@@ -50,7 +53,7 @@ export async function createProject(ctx: Ctx, p: { name: string; source: string;
   });
 }
 const project = (ctx: Ctx, id: string, lock = false) => one<Project>(ctx, `select * from migrations_in where org_id = $1 and id = $2${lock ? ' for update' : ''}`, [ctx.org.id, id]);
-const ALIAS: Record<string, string> = { account_code: 'code', nominal_code: 'code', nominal: 'code', account_name: 'name', invoice_number: 'reference', invoice_no: 'reference', ref: 'reference', invoice_date: 'date', due: 'due_date', outstanding: 'amount', balance_due: 'amount', order_number: 'order', po_number: 'order', order_no: 'order', qty_ordered: 'ordered', qty_received: 'received', qty_invoiced: 'invoiced', price: 'unit_price', start_date: 'start', end_date: 'end', last_day: 'end', accumulated_depreciation: 'depreciation', purchase_date: 'acquired', supplier_name: 'supplier', customer_name: 'customer', notice: 'notice_days', vat_no: 'vat_number', payment_terms: 'terms_days', item_code: 'code', sku: 'code', item_name: 'name', qty: 'quantity', on_hand: 'quantity', quantity_on_hand: 'quantity', total_cost: 'cost', stock_value: 'cost', reorder_level: 'reorder_at', sale_price: 'selling_price' };
+const ALIAS: Record<string, string> = { account_code: 'code', nominal_code: 'code', nominal: 'code', account_name: 'name', invoice_number: 'reference', invoice_no: 'reference', ref: 'reference', invoice_date: 'date', due: 'due_date', outstanding: 'amount', balance_due: 'amount', order_number: 'order', po_number: 'order', order_no: 'order', qty_ordered: 'ordered', qty_received: 'received', qty_invoiced: 'invoiced', price: 'unit_price', currency_code: 'currency', foreign_amount: 'amount_in_currency', currency_amount: 'amount_in_currency', original_amount: 'amount_in_currency', start_date: 'start', end_date: 'end', last_day: 'end', accumulated_depreciation: 'depreciation', purchase_date: 'acquired', supplier_name: 'supplier', customer_name: 'customer', notice: 'notice_days', vat_no: 'vat_number', payment_terms: 'terms_days', item_code: 'code', sku: 'code', item_name: 'name', qty: 'quantity', on_hand: 'quantity', quantity_on_hand: 'quantity', total_cost: 'cost', stock_value: 'cost', reorder_level: 'reorder_at', sale_price: 'selling_price' };
 
 const rowsOf = (csv: string): Row[] => parseCsv(csv).map((r) => { const out: Row = {}; for (const [k, v] of Object.entries(r)) { const to = ALIAS[k] ?? k; if (!(to in out) || !out[to]) out[to] = v; } return out; });
 const has = (kind: FileKind, cols: Row): boolean => FILES[kind].need.every((n) => n in cols) && (kind !== 'trial_balance' || 'balance' in cols || ('debit' in cols && 'credit' in cols));
@@ -74,8 +77,8 @@ export function recognise(filename: string, csv: string): FileKind | null {
   if (best.includes('history')) return 'party' in cols || 'description' in cols ? 'history' : null;
   return best.includes('suppliers') && ('sort_code' in cols || 'account_number' in cols) ? 'suppliers' : null;
 }
-/** Every column a file can have, for an empty copy to fill in. */
-export const headings = (kind: FileKind): string[] => (kind === 'trial_balance' ? ['code', 'name', 'debit', 'credit'] : FILES[kind].use.replace(/\([^)]*\)/g, '').split(',').map((x) => x.trim()));
+/** Every column a file can have, for an empty copy to fill in. The ones for other currencies are only there for somebody who uses them. */
+export const headings = (kind: FileKind, abroad = false): string[] => { const f = FILES[kind], cols = (x: string) => x.replace(/\([^)]*\)/g, '').split(',').map((y) => y.trim()); return [...(kind === 'trial_balance' ? ['code', 'name', 'debit', 'credit'] : cols(f.use)), ...(abroad && 'more' in f ? cols(f.more) : [])]; };
 
 export const addFile = (ctx: Ctx, id: string, kind: FileKind, filename: string, csv: string): Promise<number> => addRows(ctx, id, kind, filename, rowsOf(csv));
 /** Keeps the rows of one kind for a move, in place of any it had. They come from a file, or straight from the system that is being left. */
@@ -182,14 +185,26 @@ export async function saveMapping(ctx: Ctx, id: string, mapping: Record<string, 
 
 // Reading ----------------------------------------------------------------------------------------
 
-interface Tb { code: string; name: string; balance: number }
-interface Item { party: string; ref: string; date: Day; due: Day | null; amount: number; type: 'invoice' | 'credit' | 'cash' }
-interface Order { order: string; date: Day; supplier: string; department: string; description: string; ordered: number; received: number; invoiced: number; price: number; account: string; tax: string }
+/** What something is in its own currency, beside its pounds. */
+interface Abroad { currency: string; own: number }
+interface Tb { code: string; name: string; balance: number; fx: Abroad | null }
+interface Item { party: string; ref: string; date: Day; due: Day | null; amount: number; type: 'invoice' | 'credit' | 'cash'; fx: Abroad | null }
+interface Order { order: string; date: Day; supplier: string; department: string; description: string; ordered: number; received: number; invoiced: number; price: number; account: string; tax: string; fx: Abroad | null }
 class Reader {
   bad: string[] = [];
   constructor(private what: string) {}
   private fail(i: number, why: string) { this.bad.push(`${this.what}, row ${i + 2}: ${why}`); }
   money(i: number, r: Row, k: string, blank: number | null = null): number { const v = !r[k] && blank !== null ? blank : parseMoney(r[k] ?? ''); if (v === null) { this.fail(i, `${k} "${r[k] ?? ''}" is not an amount`); return 0; } return v; }
+  currency(i: number, r: Row): string { const c = (r.currency ?? '').trim().toUpperCase() || HOME; if (!isCurrency(c)) { this.fail(i, `currency "${r.currency}" is not one NewBooks can keep`); return HOME; } return c; }
+  /** The same amount in the row's own currency. It has to be there, because the rate it was entered at can't be guessed. */
+  own(i: number, r: Row, k: string, pounds: number): Abroad | null {
+    const currency = this.currency(i, r), col = `${k}_in_currency`;
+    if (currency === HOME) return null;
+    const own = amountIn(r[col] ?? '', currency);
+    if (own === null) { this.fail(i, `${col} "${r[col] ?? ''}" is not an amount in ${nameOf(currency)}`); return null; }
+    if (Math.sign(own) !== Math.sign(pounds)) { this.fail(i, own && pounds ? `${k} and ${col} point different ways` : `${own ? k : col} is nothing and the other isn't`); return null; }
+    return { currency, own };
+  }
   num(i: number, r: Row, k: string, blank = 0): number { if (!r[k]) return blank; const v = Number(r[k].replace(/,/g, '')); if (!Number.isFinite(v) || v < 0) { this.fail(i, `${k} "${r[k]}" is not a number`); return blank; } return v; }
   date(i: number, r: Row, k: string, or?: Day): Day { if (!r[k] && or) return or; const d = parseDate(r[k] ?? ''); if (!d) { this.fail(i, `${k} "${r[k] ?? ''}" is not a date`); return '2000-01-01'; } return d; }
   text(i: number, r: Row, k: string): string { if (!r[k]?.trim()) this.fail(i, `${k} is empty`); return (r[k] ?? '').trim(); }
@@ -198,23 +213,25 @@ const VAT: Record<string, string> = { '20': 'S', '5': 'R', '0': 'Z', S: 'S', R: 
 function read(f: Partial<Record<FileKind, { rows: Row[] }>>, cutover: Day) {
   const bad: string[] = [];
   const each = <T>(kind: FileKind, fn: (r: Row, i: number, x: Reader) => T): T[] => { const x = new Reader(FILES[kind].name); const out = (f[kind]?.rows ?? []).map((r, i) => fn(r, i, x)); bad.push(...x.bad); return out; };
+  const size = (a: Abroad | null): Abroad | null => a && { ...a, own: Math.abs(a.own) };
+  const where = (r: Row, i: number, x: Reader, what: string): 'services' | 'goods' | null => { const v = (r.abroad ?? '').trim().toLowerCase(); if (v === 'services' || v === 'goods') return v; if (v && !/^(no|n|false)$/.test(v)) x.bad.push(`${what}, row ${i + 2}: abroad "${r.abroad}" should be services or goods`); return null; };
   const items = (kind: 'open_ap' | 'open_ar', party: string): Item[] => each(kind, (r, i, x) => {
     const raw = x.money(i, r, 'amount'), t = (r.type ?? '').toLowerCase();
     const type = /pay|receipt|cash/.test(t) ? 'cash' as const : /credit/.test(t) || (raw < 0 && !t) ? 'credit' as const : 'invoice' as const;
-    return { party: x.text(i, r, party), ref: x.text(i, r, 'reference'), date: x.date(i, r, 'date'), due: r.due_date ? x.date(i, r, 'due_date') : null, amount: Math.abs(raw), type };
+    return { party: x.text(i, r, party), ref: x.text(i, r, 'reference'), date: x.date(i, r, 'date'), due: r.due_date ? x.date(i, r, 'due_date') : null, amount: Math.abs(raw), type, fx: size(x.own(i, r, 'amount', raw)) };
   }).filter((a) => a.amount !== 0);
   return {
     bad,
-    tb: each('trial_balance', (r, i, x): Tb => ({ code: x.text(i, r, 'code'), name: r.name ?? '', balance: 'debit' in r ? x.money(i, r, 'debit', 0) - x.money(i, r, 'credit', 0) : x.money(i, r, 'balance', 0) })),
-    suppliers: each('suppliers', (r, i, x) => ({ name: x.text(i, r, 'name'), email: r.email || null, address: r.address || null, vat: r.vat_number || null, terms: x.num(i, r, 'terms_days', 30), sort: (r.sort_code ?? '').replace(/\D/g, '') || null, bank: (r.account_number ?? '').replace(/\D/g, '') || null })),
-    customers: each('customers', (r, i, x) => ({ name: x.text(i, r, 'name'), email: r.email || null, address: r.address || null, terms: x.num(i, r, 'terms_days', 30) })),
+    tb: each('trial_balance', (r, i, x): Tb => { const balance = 'debit' in r ? x.money(i, r, 'debit', 0) - x.money(i, r, 'credit', 0) : x.money(i, r, 'balance', 0); return { code: x.text(i, r, 'code'), name: r.name ?? '', balance, fx: r.balance_in_currency || balance ? x.own(i, r, 'balance', balance) : null }; }),
+    suppliers: each('suppliers', (r, i, x) => ({ name: x.text(i, r, 'name'), email: r.email || null, address: r.address || null, vat: r.vat_number || null, terms: x.num(i, r, 'terms_days', 30), sort: (r.sort_code ?? '').replace(/\D/g, '') || null, bank: (r.account_number ?? '').replace(/\D/g, '') || null, currency: r.currency ? x.currency(i, r) : null, abroad: where(r, i, x, 'Suppliers'), iban: (r.iban ?? '').replace(/\s/g, '').toUpperCase() || null, bic: (r.bic ?? '').replace(/\s/g, '').toUpperCase() || null })),
+    customers: each('customers', (r, i, x) => ({ name: x.text(i, r, 'name'), email: r.email || null, address: r.address || null, terms: x.num(i, r, 'terms_days', 30), currency: r.currency ? x.currency(i, r) : null, abroad: where(r, i, x, 'Customers') })),
     ap: items('open_ap', 'supplier'), ar: items('open_ar', 'customer'),
-    orders: each('open_orders', (r, i, x): Order => { const tax = VAT[(r.vat_rate ?? '').replace(/%/g, '').trim().toUpperCase()]; if (!tax) x.bad.push(`Open purchase orders, row ${i + 2}: VAT rate "${r.vat_rate}" is not one NewBooks knows`); return { order: x.text(i, r, 'order'), date: x.date(i, r, 'date', cutover), supplier: x.text(i, r, 'supplier'), department: r.department ?? '', description: x.text(i, r, 'description'), ordered: x.num(i, r, 'ordered'), received: x.num(i, r, 'received'), invoiced: x.num(i, r, 'invoiced'), price: x.money(i, r, 'unit_price'), account: x.text(i, r, 'account'), tax: tax ?? 'S' }; }),
-    uncleared: each('uncleared', (r, i, x) => ({ account: x.text(i, r, 'account'), date: x.date(i, r, 'date'), ref: x.text(i, r, 'reference'), amount: x.money(i, r, 'amount') })),
+    orders: each('open_orders', (r, i, x): Order => { const tax = VAT[(r.vat_rate ?? '').replace(/%/g, '').trim().toUpperCase()]; if (!tax) x.bad.push(`Open purchase orders, row ${i + 2}: VAT rate "${r.vat_rate}" is not one NewBooks knows`); const price = x.money(i, r, 'unit_price'); return { order: x.text(i, r, 'order'), date: x.date(i, r, 'date', cutover), supplier: x.text(i, r, 'supplier'), department: r.department ?? '', description: x.text(i, r, 'description'), ordered: x.num(i, r, 'ordered'), received: x.num(i, r, 'received'), invoiced: x.num(i, r, 'invoiced'), price, account: x.text(i, r, 'account'), tax: tax ?? 'S', fx: x.own(i, r, 'unit_price', price) }; }),
+    uncleared: each('uncleared', (r, i, x) => { const amount = x.money(i, r, 'amount'); return { account: x.text(i, r, 'account'), date: x.date(i, r, 'date'), ref: x.text(i, r, 'reference'), amount, fx: x.own(i, r, 'amount', amount) }; }),
     assets: each('assets', (r, i, x) => ({ name: x.text(i, r, 'name'), account: x.text(i, r, 'account'), acquired: x.date(i, r, 'acquired'), cost: x.money(i, r, 'cost'), dep: Math.abs(x.money(i, r, 'depreciation', 0)), life: x.num(i, r, 'life_months'), location: r.location || null, serial: r.serial || null })),
     stock: each('stock', (r, i, x) => ({ code: x.text(i, r, 'code').toUpperCase(), name: x.text(i, r, 'name'), qty: x.num(i, r, 'quantity'), cost: x.money(i, r, 'cost'), unit: r.unit || 'each', supplier: r.supplier || null, at: r.reorder_at ? x.num(i, r, 'reorder_at') : null, more: r.reorder_quantity ? x.num(i, r, 'reorder_quantity') : null, sells: r.selling_price ? x.money(i, r, 'selling_price') : null })).filter((s) => s.qty || s.cost),
     advance: each('advance', (r, i, x) => ({ description: x.text(i, r, 'description'), party: r.party || r.supplier || r.customer || null, account: x.text(i, r, 'account'), end: x.date(i, r, 'end'), amount: x.money(i, r, 'amount') })),
-    contracts: each('contracts', (r, i, x) => ({ title: x.text(i, r, 'title'), supplier: x.text(i, r, 'supplier'), start: x.date(i, r, 'start'), end: x.date(i, r, 'end'), notice: x.num(i, r, 'notice_days', 30), value: x.money(i, r, 'annual_value'), renews: /^(y|yes|true|1)$/i.test(r.auto_renews ?? ''), bought: r.licences_bought ? x.num(i, r, 'licences_bought') : null, used: r.licences_used ? x.num(i, r, 'licences_used') : null })),
+    contracts: each('contracts', (r, i, x) => { const value = x.money(i, r, 'annual_value'); return { title: x.text(i, r, 'title'), supplier: x.text(i, r, 'supplier'), start: x.date(i, r, 'start'), end: x.date(i, r, 'end'), notice: x.num(i, r, 'notice_days', 30), value, fx: x.own(i, r, 'annual_value', value), renews: /^(y|yes|true|1)$/i.test(r.auto_renews ?? ''), bought: r.licences_bought ? x.num(i, r, 'licences_bought') : null, used: r.licences_used ? x.num(i, r, 'licences_used') : null }; }),
     history: each('history', (r, i, x) => ({ date: x.date(i, r, 'date'), ref: x.text(i, r, 'reference'), account: x.text(i, r, 'account'), party: r.party || null, description: r.description || r.reference, amount: x.money(i, r, 'amount') })),
   };
 }
@@ -224,6 +241,10 @@ const remaining = (o: Order) => { const done = Math.min(o.received, o.invoiced);
 const received = (o: Order): number => lineTotal(remaining(o).received, o.price);
 const key = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
 const list = (xs: string[]) => [...new Set(xs)];
+/** Every currency but pounds that anything in the files is in. */
+const others = (d: Data): string[] => list([...[...d.ap, ...d.ar, ...d.orders, ...d.uncleared, ...d.contracts, ...d.tb].flatMap((x) => x.fx?.currency ?? []), ...[...d.suppliers, ...d.customers].flatMap((x) => x.currency ?? [])]).filter((x) => x !== HOME).sort();
+/** The currency somebody trades in: what their row says, or else the one that everything still open with them is in. */
+const theirs = (p: { name: string; currency: string | null }, open: Item[]): string => { const used = list(open.filter((i) => key(i.party) === key(p.name)).map((i) => i.fx?.currency ?? HOME)); return p.currency ?? (used.length === 1 ? used[0] : HOME); };
 
 /** Every reason the move would not be right, found before anything is loaded. */
 export async function inspect(ctx: Ctx, m: Project, from?: Files): Promise<{ data: Data; checks: MigrationCheck[] }> {
@@ -289,7 +310,15 @@ export async function inspect(ctx: Ctx, m: Project, from?: Files): Promise<{ dat
     }
     say('advance', 'What is paid in advance agrees', bad, `${d.advance.length} amount${d.advance.length === 1 ? ' agrees' : 's agree'} to the ledger.`);
   } else if (mapped(['1150']) || mapped(['2130'])) out.push({ key: 'advance', title: 'What is paid in advance agrees', state: 'note', detail: `The ledger has ${[mapped(['1150']) && `${money(mapped(['1150']))} of prepayments`, mapped(['2130']) && `${money(-mapped(['2130']))} of deferred income`].filter(Boolean).join(' and ')}, and no file of what it is for, so NewBooks can't share it over the months it covers.` });
-  const banks = (await ctx.db.q<{ code: string }>('select a.code from bank_accounts b join accounts a on a.id = b.account_id where b.org_id = $1', [ctx.org.id])).map((a) => a.code);
+  const held = await ctx.db.q<{ code: string; name: string; currency: string }>('select a.code, b.name, b.currency from bank_accounts b join accounts a on a.id = b.account_id where b.org_id = $1', [ctx.org.id]), banks = held.map((a) => a.code);
+  // A balance in dollars can't be worked out from the pounds it was in the old books at, so the old system has to say.
+  const wrong = (what: string, code: string, fx: Abroad | null): string[] => {
+    const b = held.find((x) => x.code === (m.mapping[code] ?? code));
+    if (!b || (fx?.currency ?? HOME) === b.currency) return [];
+    return [fx ? `${what} is in ${nameOf(fx.currency)}, and ${b.name} is kept in ${nameOf(b.currency)}` : `${what} needs its amount in ${nameOf(b.currency)} as well, because ${b.name} is kept in them`];
+  };
+  const more = others(d), numbers = list(d.orders.map((o) => o.order)).filter((n) => new Set(d.orders.filter((o) => o.order === n).map((o) => o.fx?.currency ?? HOME)).size > 1);
+  if (more.length || held.some((b) => b.currency !== HOME)) say('currencies', 'Amounts in other currencies make sense', [...d.tb.filter((t) => t.balance).flatMap((t) => wrong(`${t.code} ${t.name}`, t.code, t.fx)), ...d.uncleared.flatMap((u) => wrong(u.ref, u.account, u.fx)), ...numbers.map((n) => `${n} is in more than one currency`)], more.length ? `They do. ${listed(more.map(nameOf)).replace(/^./, (x) => x.toUpperCase())} will be switched on.` : 'They do.');
   say('uncleared', 'Uncleared bank items use a bank account', d.uncleared.filter((u) => !banks.includes(m.mapping[u.account] ?? u.account)).map((u) => `${u.ref} is on ${u.account}`), 'They do.');
   say('contracts', 'Contract dates make sense', d.contracts.filter((c) => c.end <= c.start).map((c) => c.title), 'They do.');
   if (d.suppliers.some((s) => s.bank)) out.push({ key: 'bank', title: 'Supplier bank details', state: 'note', detail: 'Bank details come across unverified. Nothing is paid until someone has checked each one.' });
@@ -315,37 +344,43 @@ async function load(ctx: Ctx, m: Project, d: Data): Promise<MigrationReport['loa
     } else to.set(t.code, code.get(v)!);
   }
   const target = (c: string) => to.get(c) ?? code.get(m.mapping[c] ?? c) ?? null;
+  await switchOn(ctx, others(d));
+  /** The columns that go with an amount in another currency. The rate is whatever joins it to the pounds in the old books. */
+  const fxOf = (i: { amount: number; fx: Abroad | null }) => [i.fx?.currency ?? HOME, i.fx ? rateFrom(i.fx.own, i.amount) : null, i.fx?.own ?? null];
 
   const ids = async (table: 'suppliers' | 'customers') => new Map((await ctx.db.q<{ id: string; name: string }>(`select id, name from ${table} where org_id = $1`, [ctx.org.id])).map((r) => [key(r.name), r.id]));
   const suppliers = await ids('suppliers'), customers = await ids('customers');
   let k = 0;
   const makeCode = (name: string) => `${name.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6) || 'X'}${String(++k).padStart(3, '0')}`;
-  for (const s of d.suppliers) if (!suppliers.has(key(s.name))) { const ok = s.sort?.length === 6 && s.bank?.length === 8; const [r] = await ctx.db.q('insert into suppliers (org_id, code, name, email, vat_number, terms_days, bank_sort_code, bank_account, address) values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning id', [ctx.org.id, makeCode(s.name), s.name, s.email, s.vat, Math.min(365, Math.round(s.terms)), ok ? s.sort : null, ok ? s.bank : null, s.address]); suppliers.set(key(s.name), r.id); }
-  for (const s of d.customers) if (!customers.has(key(s.name))) { const [r] = await ctx.db.q('insert into customers (org_id, code, name, email, terms_days, address) values ($1,$2,$3,$4,$5,$6) returning id', [ctx.org.id, makeCode(s.name), s.name, s.email, Math.min(365, Math.round(s.terms)), s.address]); customers.set(key(s.name), r.id); }
+  for (const s of d.suppliers) if (!suppliers.has(key(s.name))) { const ok = !s.iban && s.sort?.length === 6 && s.bank?.length === 8; const [r] = await ctx.db.q('insert into suppliers (org_id, code, name, email, vat_number, terms_days, bank_sort_code, bank_account, address, currency, abroad, bank_iban, bank_bic) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) returning id', [ctx.org.id, makeCode(s.name), s.name, s.email, s.vat, Math.min(365, Math.round(s.terms)), ok ? s.sort : null, ok ? s.bank : null, s.address, theirs(s, d.ap), s.abroad, s.iban, s.iban ? s.bic : null]); suppliers.set(key(s.name), r.id); }
+  for (const s of d.customers) if (!customers.has(key(s.name))) { const [r] = await ctx.db.q('insert into customers (org_id, code, name, email, terms_days, address, currency, abroad) values ($1,$2,$3,$4,$5,$6,$7,$8) returning id', [ctx.org.id, makeCode(s.name), s.name, s.email, Math.min(365, Math.round(s.terms)), s.address, theirs(s, d.ar), s.abroad]); customers.set(key(s.name), r.id); }
 
   const suspense = await control(ctx, 'suspense');
   const late = sum(d.uncleared, (u) => u.amount);
+  // A bank account that holds another currency opens with that much of it, beside the pounds it was in the old books at.
+  const away = new Set((await ctx.db.q<{ account_id: string }>('select account_id from bank_accounts where org_id = $1 and currency <> $2', [ctx.org.id, HOME])).map((b) => b.account_id)), own = new Map<string, number>([...away].map((a) => [a, 0]));
+  for (const x of [...d.tb.map((t) => ({ a: target(t.code), n: t.fx?.own ?? 0 })), ...d.uncleared.map((u) => ({ a: target(u.account), n: -(u.fx?.own ?? 0) }))]) if (x.a && away.has(x.a)) own.set(x.a, own.get(x.a)! + x.n);
   const totals = new Map<string, number>();
   for (const t of d.tb) if (t.balance) { const a = target(t.code)!; totals.set(a, (totals.get(a) ?? 0) + t.balance); }
   for (const u of d.uncleared) { const a = target(u.account)!; totals.set(a, (totals.get(a) ?? 0) - u.amount); }
   if (late) totals.set(suspense.id, (totals.get(suspense.id) ?? 0) + late);
-  const side = (accountId: string, v: number) => (v > 0 ? { accountId, debit: v } : { accountId, credit: -v });
-  const j = await post(sys, { date: m.cutover, description: `Opening balances from ${m.source_system}`, source: 'opening', sourceId: m.id, lines: [...totals].filter(([, v]) => v !== 0).map(([a, v]) => side(a, v)) });
+  const side = (accountId: string, v: number, moved?: number) => ({ accountId, ...(v > 0 ? { debit: v } : { credit: -v }), ...(away.has(accountId) ? { fxAmount: moved ?? 0 } : {}) });
+  const j = await post(sys, { date: m.cutover, description: `Opening balances from ${m.source_system}`, source: 'opening', sourceId: m.id, lines: [...totals].filter(([, v]) => v !== 0).map(([a, v]) => side(a, v, own.get(a))) });
   // Each uncleared item gets its own entry, so its bank line can be matched when it arrives.
-  for (const u of d.uncleared) await post(sys, { date: m.cutover, description: `${u.ref}, not yet cleared at ${showDate(m.cutover)}`, source: 'opening_item', sourceId: m.id, lines: [side(target(u.account)!, u.amount), side(suspense.id, -u.amount)] });
-  for (const b of await ctx.db.q('select id, account_id from bank_accounts where org_id = $1', [ctx.org.id])) await ctx.db.q('update bank_accounts set opening_balance = $2 where id = $1', [b.id, totals.get(b.account_id) ?? 0]);
+  for (const u of d.uncleared) await post(sys, { date: m.cutover, description: `${u.ref}, not yet cleared at ${showDate(m.cutover)}`, source: 'opening_item', sourceId: m.id, lines: [side(target(u.account)!, u.amount, u.fx?.own), side(suspense.id, -u.amount)] });
+  for (const b of await ctx.db.q('select id, account_id from bank_accounts where org_id = $1', [ctx.org.id])) await ctx.db.q('update bank_accounts set opening_balance = $2 where id = $1', [b.id, own.get(b.account_id) ?? totals.get(b.account_id) ?? 0]);
 
   const other = (await ctx.db.q<{ id: string }>("select id from accounts where org_id = $1 and code = '7600'", [ctx.org.id]))[0].id, income = (await ctx.db.q<{ id: string }>("select id from accounts where org_id = $1 and type = 'income' order by code limit 1", [ctx.org.id]))[0].id;
   for (const i of d.ap) {
     const s = suppliers.get(key(i.party))!, credit = i.type !== 'invoice', number = await nextNumber(ctx, 'ap');
-    const [r] = await ctx.db.q("insert into ap_invoices (org_id, number, kind, supplier_id, supplier_ref, invoice_date, due_date, received_date, net, vat, gross, status, source, journal_id, posted_at, opening) values ($1,$2,$3,$4,$5,$6,$7,$6,$8,0,$8,'posted','import',$9,nb_now(),true) returning id", [ctx.org.id, number, credit ? 'credit_note' : 'invoice', s, i.ref, i.date, i.due ?? (credit ? i.date : addDays(i.date, 30)), i.amount, j.id]);
-    await ctx.db.q("insert into ap_invoice_lines (org_id, invoice_id, line_no, description, qty, unit_price, net, vat, tax_code, account_id, match_status, match_note) values ($1,$2,1,$3,1,$4,$4,0,'O',$5,'matched','Brought forward')", [ctx.org.id, r.id, i.type === 'cash' ? `Payment on account from ${m.source_system}` : `Balance brought forward from ${m.source_system}`, i.amount, other]);
+    const [r] = await ctx.db.q("insert into ap_invoices (org_id, number, kind, supplier_id, supplier_ref, invoice_date, due_date, received_date, net, vat, gross, status, source, journal_id, posted_at, opening, currency, rate, fx_net, fx_vat, fx_gross, fx_paid) values ($1,$2,$3,$4,$5,$6,$7,$6,$8,0,$8,'posted','import',$9,nb_now(),true,$10,$11,$12,case when $12::bigint is null then null else 0 end,$12,case when $12::bigint is null then null else 0 end) returning id", [ctx.org.id, number, credit ? 'credit_note' : 'invoice', s, i.ref, i.date, i.due ?? (credit ? i.date : addDays(i.date, 30)), i.amount, j.id, ...fxOf(i)]);
+    await ctx.db.q("insert into ap_invoice_lines (org_id, invoice_id, line_no, description, qty, unit_price, net, vat, tax_code, account_id, match_status, match_note, fx_unit_price, fx_net, fx_vat) values ($1,$2,1,$3,1,$4,$4,0,'O',$5,'matched','Brought forward',$6,$6,case when $6::bigint is null then null else 0 end)", [ctx.org.id, r.id, i.type === 'cash' ? `Payment on account from ${m.source_system}` : `Balance brought forward from ${m.source_system}`, i.amount, other, i.fx?.own ?? null]);
   }
   for (const i of d.ar) {
     const c = customers.get(key(i.party))!;
-    if (i.type === 'cash') { await ctx.db.q('insert into receipts (org_id, number, customer_id, date, amount, reference, journal_id) values ($1,$2,$3,$4,$5,$6,$7)', [ctx.org.id, await nextNumber(ctx, 'receipt'), c, i.date, i.amount, i.ref, j.id]); continue; }
-    const [r] = await ctx.db.q("insert into ar_invoices (org_id, number, kind, customer_id, invoice_date, due_date, reference, net, vat, gross, status, journal_id, opening) values ($1,$2,$3,$4,$5,$6,$7,$8,0,$8,'issued',$9,true) returning id", [ctx.org.id, i.ref, i.type === 'credit' ? 'credit_note' : 'invoice', c, i.date, i.due ?? addDays(i.date, i.type === 'credit' ? 0 : 30), 'Brought forward', i.amount, j.id]);
-    await ctx.db.q("insert into ar_invoice_lines (org_id, invoice_id, line_no, description, qty, unit_price, net, vat, tax_code, account_id) values ($1,$2,1,$3,1,$4,$4,0,'O',$5)", [ctx.org.id, r.id, `Balance brought forward from ${m.source_system}`, i.amount, income]);
+    if (i.type === 'cash') { await ctx.db.q('insert into receipts (org_id, number, customer_id, date, amount, reference, journal_id, currency, fx_amount, fx_allocated) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)', [ctx.org.id, await nextNumber(ctx, 'receipt'), c, i.date, i.amount, i.ref, j.id, i.fx?.currency ?? HOME, i.fx?.own ?? null, i.fx ? 0 : null]); continue; }
+    const [r] = await ctx.db.q("insert into ar_invoices (org_id, number, kind, customer_id, invoice_date, due_date, reference, net, vat, gross, status, journal_id, opening, currency, rate, fx_net, fx_vat, fx_gross, fx_paid) values ($1,$2,$3,$4,$5,$6,$7,$8,0,$8,'issued',$9,true,$10,$11,$12,case when $12::bigint is null then null else 0 end,$12,case when $12::bigint is null then null else 0 end) returning id", [ctx.org.id, i.ref, i.type === 'credit' ? 'credit_note' : 'invoice', c, i.date, i.due ?? addDays(i.date, i.type === 'credit' ? 0 : 30), 'Brought forward', i.amount, j.id, ...fxOf(i)]);
+    await ctx.db.q("insert into ar_invoice_lines (org_id, invoice_id, line_no, description, qty, unit_price, net, vat, tax_code, account_id, fx_unit_price, fx_net, fx_vat) values ($1,$2,1,$3,1,$4,$4,0,'O',$5,$6,$6,case when $6::bigint is null then null else 0 end)", [ctx.org.id, r.id, `Balance brought forward from ${m.source_system}`, i.amount, income, i.fx?.own ?? null]);
   }
 
   const depts = await ctx.db.q<{ id: string; code: string; name: string }>('select id, code, name from departments where org_id = $1 order by code', [ctx.org.id]);
@@ -357,11 +392,11 @@ async function load(ctx: Ctx, m: Project, d: Data): Promise<MigrationReport['loa
     if (!dept && f.department.trim()) { [dept] = await ctx.db.q('insert into departments (org_id, code, name) values ($1,$2,$3) returning id, code, name', [ctx.org.id, f.department.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12), f.department.trim()]); depts.push(dept!); }
     dept ??= depts[0];
     const all = ls.every((o) => remaining(o).received >= remaining(o).qty), some = ls.some((o) => remaining(o).received > 0);
-    const [po] = await ctx.db.q('insert into purchase_orders (org_id, number, date, supplier_id, department_id, title, status) values ($1,$2,$3,$4,$5,$6,$7) returning id', [ctx.org.id, number, f.date, suppliers.get(key(f.supplier)), dept.id, ls.map((o) => o.description).join(', ').slice(0, 200), all ? 'received' : some ? 'part_received' : 'open']);
+    const [po] = await ctx.db.q('insert into purchase_orders (org_id, number, date, supplier_id, department_id, title, status, currency, rate) values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning id', [ctx.org.id, number, f.date, suppliers.get(key(f.supplier)), dept.id, ls.map((o) => o.description).join(', ').slice(0, 200), all ? 'received' : some ? 'part_received' : 'open', ...fxOf({ amount: sum(ls, (o) => lineTotal(o.ordered, o.price)), fx: f.fx && { ...f.fx, own: sum(ls, (o) => lineTotal(o.ordered, o.fx!.own)) } }).slice(0, 2)]);
     let grn: string | null = null, ln = 0;
     for (const o of ls) {
       const r = remaining(o);
-      const [l] = await ctx.db.q('insert into po_lines (org_id, po_id, line_no, description, qty, unit_price, tax_code, account_id, cost_vat_rate) values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning id', [ctx.org.id, po.id, ++ln, o.description, r.qty, o.price, o.tax, target(o.account), r.received > 0 ? 0 : costVatRate(ctx.org, m.cutover, false, o.tax)]);
+      const [l] = await ctx.db.q('insert into po_lines (org_id, po_id, line_no, description, qty, unit_price, tax_code, account_id, cost_vat_rate, fx_unit_price) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) returning id', [ctx.org.id, po.id, ++ln, o.description, r.qty, o.price, o.tax, target(o.account), r.received > 0 ? 0 : costVatRate(ctx.org, m.cutover, false, o.tax), o.fx?.own ?? null]);
       if (r.received > 0) {
         grn ??= (await ctx.db.q('insert into grns (org_id, number, po_id, date, note) values ($1,$2,$3,$4,$5) returning id', [ctx.org.id, await nextNumber(ctx, 'grn'), po.id, m.cutover, `Received before the move from ${m.source_system}. The accrual is in the opening balances.`]))[0].id;
         await ctx.db.q('insert into grn_lines (org_id, grn_id, po_line_id, qty) values ($1,$2,$3,$4)', [ctx.org.id, grn, l.id, r.received]);
@@ -381,7 +416,7 @@ async function load(ctx: Ctx, m: Project, d: Data): Promise<MigrationReport['loa
     if (put) throw new Error(`${x.code} put ${put} in the ledger during a move`);
   }
   await bringIn(ctx, m.cutover, m.source_system, d.advance.map((a) => ({ ...a, description: a.party && !suppliers.has(key(a.party)) && !customers.has(key(a.party)) ? `${a.description} (${a.party})` : a.description, accountId: target(a.account)!, supplierId: suppliers.get(key(a.party ?? '')) ?? null, customerId: customers.get(key(a.party ?? '')) ?? null })));
-  for (const c of d.contracts) await ctx.db.q('insert into contracts (org_id, number, title, supplier_id, start_date, end_date, notice_days, auto_renews, annual_value, licences_bought, licences_used) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)', [ctx.org.id, await nextNumber(ctx, 'contract'), c.title, suppliers.get(key(c.supplier)), c.start, c.end, Math.round(c.notice), c.renews, c.value, c.bought, c.used]);
+  for (const c of d.contracts) await ctx.db.q('insert into contracts (org_id, number, title, supplier_id, start_date, end_date, notice_days, auto_renews, annual_value, licences_bought, licences_used, currency, fx_annual_value) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)', [ctx.org.id, await nextNumber(ctx, 'contract'), c.title, suppliers.get(key(c.supplier)), c.start, c.end, Math.round(c.notice), c.renews, c.value, c.bought, c.used, c.fx?.currency ?? HOME, c.fx?.own ?? null]);
   for (let i = 0; i < d.history.length; i += 1000)
     await ctx.db.q('insert into archive_lines (org_id, migration_id, date, reference, account, party, description, amount) select $1, $2, * from unnest($3::date[], $4::text[], $5::text[], $6::text[], $7::text[], $8::bigint[])', [ctx.org.id, m.id, ...(['date', 'ref', 'account', 'party', 'description', 'amount'] as const).map((f) => d.history.slice(i, i + 1000).map((h) => h[f]))]);
   const value = (i: Item) => (i.type === 'invoice' ? i.amount : -i.amount);

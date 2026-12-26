@@ -1,6 +1,6 @@
 'use server';
 import { act, type Said } from '@/server/act';
-import { UserError } from '@/server/context';
+import { UserError, usesCurrencies } from '@/server/context';
 import { type Filed, accountsElsewhere, askHouse, connectHouse, isLost, sayHouseHas, sendAccounts } from '@/server/domain/accounts-filing';
 import { type Before, POLICIES, type Start, approveAccounts, dropAccounts, postDeferred, postTax, rowOf, saveBefore, saveKind, saveQuestions, undoApproval } from '@/server/domain/yearly';
 import type { Told } from '@/server/filing/accounts';
@@ -50,7 +50,7 @@ export async function questions(f: FormData): Promise<Said> {
     const small = row.framework !== 'small' ? was.small : {
       ...was.small, doubts: v.text('doubts'), events: v.text('events'), exceptional: v.text('exceptional'), parent: v.text('parent'), secured: n('secured', 'The loans that are secured'), secured_on: v.text('secured_on'), five_years: n('five_years', 'What is due after five years'), late_debtors: n('late_debtors', 'What is due from debtors after a year'),
       short_leases: { cost: n('lease_cost', 'The rent charged this year'), within: n('lease_within', 'The rent due within a year'), between: n('lease_between', 'The rent due in two to five years'), after: n('lease_after', 'The rent due after five years') },
-      policies: Object.fromEntries((Object.keys(POLICIES) as (keyof typeof POLICIES)[]).map((k) => [k, v.text(`policy_${k}`) || POLICIES[k]])) as typeof POLICIES,
+      policies: { ...Object.fromEntries((Object.keys(POLICIES) as (keyof typeof POLICIES)[]).map((k) => [k, v.text(`policy_${k}`) || POLICIES[k]])) as typeof POLICIES, ...(usesCurrencies(c.org) || v.text('policy_currency') ? { currency: v.text('policy_currency') } : {}) },
       lives: { ...was.small.lives, ...Object.fromEntries([...f.keys()].filter((k) => k.startsWith('life_')).map((k) => [k.slice(5), v.text(k)])) },
       related: v.rows('related').map((r) => ({ who: r.who, what: r.what, amount: whole(r.amount, 'What went between related parties'), owed: whole(r.owed, 'What is still owed between related parties'), terms: r.terms })),
       shares: v.rows('shares').map((r) => ({ kind: r.kind, number: whole(r.number, 'The number of shares'), nominal: whole(r.nominal, 'The nominal value of the shares') })),

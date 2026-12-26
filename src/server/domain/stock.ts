@@ -1,6 +1,6 @@
 import { type Ctx, UserError, asSystem, hasModule, inTx, need } from '../context';
 import { audit, finishTasks, maybe, nextNumber, one, raiseTask, signOff } from '../core';
-import { type Account, type Line, control, post, postingDate } from './ledger';
+import { type Account, type Line, control, madeFor, post, postingDate } from './ledger';
 import { type Day, isDay, showDate } from '@/lib/dates';
 import { money } from '@/lib/money';
 import { listed } from '@/lib/words';
@@ -27,18 +27,9 @@ export const unitCost = (i: Pick<Item, 'on_hand' | 'value'>): number | null => (
 const costOf = (i: Pick<Item, 'on_hand' | 'value'>, qty: number): number => (qty >= i.on_hand ? i.value : Math.round((i.value * qty) / i.on_hand));
 
 type Kind = 'stock' | 'stock_cost' | 'stock_adjust';
-const WANTED: Record<Kind, [code: number, name: string, type: 'asset' | 'expense', line: string]> = { stock: [1000, 'Stock', 'asset', 'stock'], stock_cost: [5005, 'Cost of stock sold', 'expense', 'cost_of_sales'], stock_adjust: [5006, 'Stock written off', 'expense', 'cost_of_sales'] };
+const WANTED: Record<Kind, Parameters<typeof madeFor>[2]> = { stock: [1000, 'Stock', 'asset', 'stock'], stock_cost: [5005, 'Cost of stock sold', 'expense', 'cost_of_sales'], stock_adjust: [5006, 'Stock written off', 'expense', 'cost_of_sales'] };
 /** One of the three accounts that stock needs. Books that were set up before there was stock get it the first time it is wanted. */
-export async function stockAccount(c: Ctx, k: Kind): Promise<Account> {
-  const had = await maybe<Account>(c, 'select * from accounts where org_id = $1 and control = $2 order by code limit 1', [c.org.id, k]);
-  if (had) return had;
-  const [from, name, type, line] = WANTED[k], used = new Set((await c.db.q<{ code: string }>('select code from accounts where org_id = $1', [c.org.id])).map((a) => a.code));
-  const code = Array.from({ length: 90 }, (_, i) => String(from + i)).find((x) => !used.has(x));
-  if (!code) throw new UserError(`There is no free account code near ${from} for ${name.toLowerCase()}.`);
-  const [a] = await c.db.q<Account>("insert into accounts (org_id, code, name, type, fs_line, control) values ($1,$2,$3,$4,$5,$6) returning *", [c.org.id, code, name, type, line, k]);
-  await audit(asSystem(c), 'account', a.id, 'added', `${code} ${name} added, because stock needs it`);
-  return a;
-}
+export const stockAccount = (c: Ctx, k: Kind): Promise<Account> => madeFor(c, k, WANTED[k], 'stock needs it');
 
 // Items -------------------------------------------------------------------------------------------
 

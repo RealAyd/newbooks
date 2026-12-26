@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { Table } from '@/components/table';
-import { Go, Page, Sect, Status, Tabs, Tell } from '@/components/ui';
+import { Amount, Go, Page, Sect, Status, Tabs, Tell } from '@/components/ui';
 import { allowed } from '@/server/context';
 import { contracts, noticeBy, unusedCost, worthReviewing } from '@/server/domain/contracts';
 import { Query, query, screen } from '@/server/session';
@@ -16,7 +16,7 @@ export default async function Contracts({ searchParams }: { searchParams: Query 
     <Sect title={look.length ? 'All contracts' : undefined}>
       {ended.length > 0 && <Tabs label="Views" on={view} items={[{ key: 'live', label: 'Running', href: '/contracts', count: live.length }, { key: 'ended', label: 'Ended', href: '/contracts?view=ended', count: ended.length }]} />}
       <Table caption="Contracts" rows={rows} href={(k) => `/contracts/${k.id}`} empty={view === 'ended' ? 'No contract has ended.' : 'No contracts have been added yet.'} total={rows.length ? { title: 'Total', value: money(sum(rows, (k) => k.annual_value), { symbol: false }) } : undefined}
-        cols={[{ key: 'title', label: 'Contract' }, { key: 'supplier', label: 'Supplier' }, { key: 'owner', label: 'Looked after by', cell: (k) => k.owner ?? 'Finance manager' }, { key: 'end_date', label: 'Ends', kind: 'date' }, { key: 'notice', label: 'Notice by', kind: 'date', cell: (k) => { const n = noticeBy(k); return view === 'live' && daysBetween(c.today, n) <= 60 && k.decision === 'undecided' ? <b className="hold">{showDate(n)}</b> : showDate(n); } }, { key: 'licences', label: 'Licences', cell: (k) => (k.licences_bought ? (unusedCost(k) ? <Tell tone="hold">{`${k.licences_used} of ${k.licences_bought} used`}</Tell> : k.licences_used === null ? `${k.licences_bought} paid for` : <Tell tone="good">All in use</Tell>) : '') }, { key: 'value', label: 'A year', kind: 'money', cell: (k) => money(k.annual_value, { symbol: false }) }, { key: 'decision', label: 'Decision', cell: (k) => <Status of="contract" is={k.decision} /> }]} />
+        cols={[{ key: 'title', label: 'Contract' }, { key: 'supplier', label: 'Supplier' }, { key: 'owner', label: 'Looked after by', cell: (k) => k.owner ?? 'Finance manager' }, { key: 'end_date', label: 'Ends', kind: 'date' }, { key: 'notice', label: 'Notice by', kind: 'date', cell: (k) => { const n = noticeBy(k); return view === 'live' && daysBetween(c.today, n) <= 60 && k.decision === 'undecided' ? <b className="hold">{showDate(n)}</b> : showDate(n); } }, { key: 'licences', label: 'Licences', cell: (k) => (k.licences_bought ? (unusedCost(k) ? <Tell tone="hold">{`${k.licences_used} of ${k.licences_bought} used`}</Tell> : k.licences_used === null ? `${k.licences_bought} paid for` : <Tell tone="good">All in use</Tell>) : '') }, { key: 'value', label: 'A year', kind: 'money', cell: (k) => <Amount pounds={k.annual_value} own={k.fx_annual_value} currency={k.currency} /> }, { key: 'decision', label: 'Decision', cell: (k) => <Status of="contract" is={k.decision} /> }]} />
     </Sect>
   </Page>;
 }

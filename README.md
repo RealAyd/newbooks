@@ -78,6 +78,7 @@ To see it with records of your own, choose **Set up a new organisation** on the 
 | Purchasing | Requisitions, suppliers' quotes side by side, approval limits, orders, deliveries and commitments |
 | Paying suppliers | Invoices read and matched line by line, payment runs, remittances and answers to suppliers' questions |
 | Getting paid | Invoices, reminders, disputes, credit notes and matching what customers pay |
+| Other currencies | Orders, bills, invoices, payments and bank accounts in 30 other currencies. The books stay in pounds. Rates come from HMRC each month, exchange gains and losses are worked out, and the VAT on services from abroad is entered on both sides |
 | Payroll | Pay, PAYE, National Insurance, workplace pensions, sick and family pay, student loans and court orders. Payslips, P45s and P60s go to people by themselves, and every figure shows how it was worked out. Each report for HMRC is ready as soon as pay is approved. |
 | Bank | Lines that come from the bank by themselves each morning, or from a statement file. Card payments, fees and payouts from Stripe. Matching, and a cash forecast from what is already known |
 | Planning | Budgets, transfers, commitments, forecasts and what-if scenarios |
@@ -90,7 +91,7 @@ To see it with records of your own, choose **Set up a new organisation** on the 
 | Audit | Evidence for any transaction, samples and requests |
 | Moving in | Opening balances and unfinished business from another system, rehearsed until they agree, with a trial copy to use first. From Xero, NewBooks reads the figures itself |
 
-There are 71 reports. All of them download as Excel or CSV. The monthly pack also comes as a PowerPoint presentation.
+There are 73 reports. All of them download as Excel or CSV. The monthly pack also comes as a PowerPoint presentation.
 
 ![The management accounts for November, with the main figures and a written summary that links to the detail.](docs/images/pack.webp)
 
@@ -116,7 +117,7 @@ NewBooks answers common questions with its own rules. With Claude connected, peo
 - **Direct links to other systems**, apart from a bank, [reading a move from Xero](docs/connections.md#xero) and [card payments from Stripe](docs/connections.md#stripe). The first two need whoever runs NewBooks to register first. Nothing comes straight from HR software, QuickBooks, Sage or any other payment provider. Their records come in as CSV files.
 - **Taking payments.** NewBooks reads what Stripe has taken. It doesn't make payment links or charge cards.
 - **Stock in more than one place**, batches, serial numbers, and things made from other things. Every item is costed at the average of what was paid. Goods sent back to a supplier are written off by hand.
-- **Currencies other than sterling.**
+- **Books in any currency but pounds.** You can buy, sell and hold money in other currencies, but budgets, contracts and the accounts themselves are in pounds.
 - **Accounts for anything but a small private company.** Groups, charities, academy trusts and companies that need an audit follow other rules.
 
 [UK rules in NewBooks](docs/uk-rules.md) lists every tax and funding rule it uses, with the source, and the ones it leaves out.

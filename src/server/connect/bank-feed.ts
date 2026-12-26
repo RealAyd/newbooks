@@ -62,13 +62,13 @@ export async function balanceOf(ctx: Ctx, link: string, account: string, by?: As
 
 export interface TheirLine { /** The bank's own name for it, which stays the same however often it is asked for. Not every bank gives one. */ ref: string | null; date: Day; description: string; /** Pence, with money paid in as more than nothing. */ amount: number }
 /** The settled lines of an account between two days, both included. What is still pending isn't here, because it can change or vanish. */
-export async function linesOf(ctx: Ctx, link: string, account: string, from: Day, to: Day, by?: Asker): Promise<TheirLine[]> {
+export async function linesOf(ctx: Ctx, link: string, account: string, currency: string, from: Day, to: Day, by?: Asker): Promise<TheirLine[]> {
   const all = await get(ctx, link, 'lines from the bank', `/data/v1/accounts/${encodeURIComponent(account)}/transactions?from=${from}&to=${to}`, by), out: TheirLine[] = [];
   for (const t of all) {
     const day = typeof t?.timestamp === 'string' ? t.timestamp.slice(0, 10) : '', size = pence(t?.amount);
     // Anything that can't be read for certain is a fault, because a line left out would never be noticed.
     if (!isDay(day) || size === null || (t.transaction_type !== 'DEBIT' && t.transaction_type !== 'CREDIT')) throw new FeedTrouble('other', 'unreadable_line');
-    if (t.currency !== 'GBP') throw new FeedTrouble('other', 'another_currency');
+    if (t.currency !== currency) throw new FeedTrouble('other', 'another_currency');
     if (size === 0) continue;
     const ref = [t.normalised_provider_transaction_id, t.provider_transaction_id].find((x) => typeof x === 'string' && x) ?? null;
     out.push({ ref, date: day, description: String(t.description ?? '').replace(/\s+/g, ' ').trim() || 'No description', amount: t.transaction_type === 'DEBIT' ? -Math.abs(size) : Math.abs(size) });

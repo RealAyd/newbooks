@@ -7,6 +7,7 @@ import { deliver, keepsMail, mailReady } from './domain/mail';
 import { SAID, isId, me } from './session';
 import { Day, isDay, parseDate } from '@/lib/dates';
 import { Pence, parseMoney } from '@/lib/money';
+import { HOME, amountIn } from '@/lib/currency';
 
 /** What a form hears back. An error keeps the person's typing in place. */
 export interface Said { error?: string; done?: string; /** Loads this address afresh. Used when the person or organisation changes, so nothing kept from before is shown. */ leave?: string }
@@ -21,7 +22,8 @@ export class Fields {
   need(k: string, label: string): string { const v = this.text(k); if (!v) throw new UserError(`${label} is missing.`); return v; }
   id(k = 'id', label = 'That record'): string { const v = this.text(k); if (!isId(v)) throw new UserError(k === 'id' ? 'That record was not found.' : `Choose ${label}.`); return v; }
   idOrNone(k: string): string | null { const v = this.text(k); return isId(v) ? v : null; }
-  money(k: string, label: string): Pence { const v = parseMoney(this.text(k)); if (v === null) throw new UserError(`${label} needs an amount like 1,250.00.`); return v; }
+  /** Pence, or hundredths of another currency when the form is in one. */
+  money(k: string, label: string, currency: string = HOME): Pence { const v = amountIn(this.text(k), currency); if (v === null) throw new UserError(`${label} needs an amount like 1,250.00.`); return v; }
   moneyOr(k: string, label: string, none: Pence): Pence { return this.text(k) ? this.money(k, label) : none; }
   day(k: string, label: string): Day { const v = this.text(k), d = isDay(v) ? v : parseDate(v); if (!d) throw new UserError(`${label} needs a date.`); return d; }
   dayOr(k: string): Day | null { const v = this.text(k); return isDay(v) ? v : parseDate(v); }
@@ -67,9 +69,9 @@ export function inWords(e: unknown): string {
   return 'Something went wrong and nothing was saved. Try again. If it keeps happening, tell your administrator.';
 }
 /** Rows from a line editor, as amounts. Blank rows are ignored. */
-export function linesFrom(rows: Record<string, string>[], needAccount = true): { description: string; qty: number; unitPrice: Pence; taxCode: string; accountId: string; departmentId: string | null; fundId: string | null; itemId: string | null }[] {
+export function linesFrom(rows: Record<string, string>[], needAccount = true, currency: string = HOME): { description: string; qty: number; unitPrice: Pence; taxCode: string; accountId: string; departmentId: string | null; fundId: string | null; itemId: string | null }[] {
   return rows.filter((r) => r.description || r.unitPrice).map((r, i) => {
-    const qty = Number((r.qty || '1').replace(/,/g, '')), unitPrice = parseMoney(r.unitPrice ?? '');
+    const qty = Number((r.qty || '1').replace(/,/g, '')), unitPrice = amountIn(r.unitPrice ?? '', currency);
     if (!r.description) throw new UserError(`Describe line ${i + 1}.`);
     if (!Number.isFinite(qty) || qty <= 0) throw new UserError(`Line ${i + 1} needs a quantity above zero.`);
     if (unitPrice === null) throw new UserError(`Line ${i + 1} needs a price like 185.00.`);

@@ -38,7 +38,7 @@ export interface Told {
 }
 /** What a small company has to add to that. */
 export interface Small {
-  doubts: string; policies: { turnover: string; assets: string; stock: string; leases: string; pensions: string; tax: string }; lives: Record<string, string>;
+  doubts: string; policies: { turnover: string; assets: string; stock: string; leases: string; pensions: string; tax: string; /** Only where something is owed or held in another currency. */ currency?: string }; lives: Record<string, string>;
   secured: number; secured_on: string; five_years: number; late_debtors: number; short_leases: { cost: number; within: number; between: number; after: number };
   related: Related[]; events: string; exceptional: string; shares: Shares[]; donations: { to: string; amount: number }[]; parent: string; tax: TaxNote | null; tax_before: TaxNote | null;
 }

@@ -4,31 +4,34 @@ import { systemCtx } from '../org';
 import { addressOf, inboxOf, receive } from './mail';
 import { explain, hearing } from './payables';
 import type { Day } from '@/lib/dates';
+import { totals } from '@/lib/currency';
 import { showDate } from '@/lib/dates';
+import { sum } from '@/lib/money';
 
 /** Everything here is limited to the supplier the person signed in for. The words are the ones written for suppliers, never the ones colleagues see. */
 const own = (ctx: Ctx): string => { need(ctx, 'portal.view'); if (!ctx.supplierId) throw new Forbidden('This login isn\'t linked to a supplier.'); return ctx.supplierId; };
 
-export interface Theirs { id: string; ref: string; date: Day; due: Day; gross: number; stage: string; words: string; payment: { id: string; number: string; date: Day } | null }
+/** Amounts here are in the currency of the paper itself, because that is what the supplier asked for and will be paid. */
+export interface Theirs { id: string; ref: string; date: Day; due: Day; gross: number; currency: string; stage: string; words: string; payment: { id: string; number: string; date: Day } | null }
 export interface Portal {
-  supplier: { name: string; account: string | null; checked: boolean }; open: Theirs[]; more: number; closed: Theirs[]; owed: number;
-  credits: { id: string; ref: string; date: Day; gross: number; words: string }[]; checking: { id: string; name: string; date: Day }[]; talk: { id: string; date: Day; asked: string; about: string; answer: string | null }[]; writeTo: string | null;
+  supplier: { name: string; account: string | null; checked: boolean }; open: Theirs[]; more: number; closed: Theirs[]; /** In pounds. */ owed: number; /** In whatever it was billed in. */ due: string;
+  credits: { id: string; ref: string; date: Day; gross: number; currency: string; words: string }[]; checking: { id: string; name: string; date: Day }[]; talk: { id: string; date: Day; asked: string; about: string; answer: string | null }[]; writeTo: string | null;
 }
 const OPEN = "status not in ('paid','rejected')";
 export async function portal(ctx: Ctx, limit = 40): Promise<Portal> {
   const id = own(ctx), sys = systemCtx(ctx.db, ctx.org, ctx.today), p = [ctx.org.id, id];
-  const s = await one(ctx, 'select name, bank_account, bank_verified from suppliers where org_id = $1 and id = $2', p);
-  type Row = { id: string; ref: string; date: Day; due: Day; gross: number };
+  const s = await one(ctx, 'select name, coalesce(bank_iban, bank_account) as bank_account, bank_verified from suppliers where org_id = $1 and id = $2', p);
+  type Row = Pick<Theirs, 'id' | 'ref' | 'date' | 'due' | 'gross' | 'currency'>;
   const list = async (where: string, order: string, n: number): Promise<Theirs[]> => {
-    const rows = await ctx.db.q<Row>(`select id, supplier_ref as ref, invoice_date as date, due_date as due, gross from ap_invoices where org_id = $1 and supplier_id = $2 and kind = 'invoice' and ${where} order by ${order}, number limit ${n}`, p), out: Theirs[] = [];
+    const rows = await ctx.db.q<Row>(`select id, supplier_ref as ref, invoice_date as date, due_date as due, coalesce(fx_gross, gross) as gross, currency from ap_invoices where org_id = $1 and supplier_id = $2 and kind = 'invoice' and ${where} order by ${order}, number limit ${n}`, p), out: Theirs[] = [];
     for (const r of rows) {
       const e = await explain(sys, r.id), pay = e.stage === 'Paid' ? await maybe<NonNullable<Theirs['payment']>>(ctx, 'select p.id, p.number, p.date from payment_allocations a join payments p on p.id = a.payment_id where a.org_id = $1 and a.invoice_id = $2 and p.cancelled_on is null order by p.date desc, p.number desc limit 1', [ctx.org.id, r.id]) : null;
       out.push({ ...r, stage: e.stage, words: e.external, payment: pay });
     }
     return out;
   };
-  const [n] = await ctx.db.q<{ n: number; owed: number }>(`select count(*) as n, coalesce(sum(gross - paid), 0) as owed from ap_invoices where org_id = $1 and supplier_id = $2 and kind = 'invoice' and ${OPEN}`, p);
-  const credits = await ctx.db.q<{ id: string; ref: string; date: Day; gross: number; status: string; paid: number; against: string | null }>("select k.id, k.supplier_ref as ref, k.invoice_date as date, k.gross, k.status, k.paid, i.supplier_ref as against from ap_invoices k left join ap_invoices i on i.id = k.credits_invoice_id where k.org_id = $1 and k.supplier_id = $2 and k.kind = 'credit_note' order by k.invoice_date desc, k.number desc limit 20", p);
+  const left = await ctx.db.q<{ currency: string; n: number; owed: number; own: number }>(`select currency, count(*) as n, sum(gross - paid) as owed, sum(coalesce(fx_gross - fx_paid, gross - paid)) as own from ap_invoices where org_id = $1 and supplier_id = $2 and kind = 'invoice' and ${OPEN} group by currency`, p), n = sum(left, (x) => x.n);
+  const credits = await ctx.db.q<{ id: string; ref: string; date: Day; gross: number; currency: string; status: string; paid: number; against: string | null }>("select k.id, k.supplier_ref as ref, k.invoice_date as date, coalesce(k.fx_gross, k.gross) as gross, k.currency, k.status, coalesce(k.fx_paid, k.paid) as paid, i.supplier_ref as against from ap_invoices k left join ap_invoices i on i.id = k.credits_invoice_id where k.org_id = $1 and k.supplier_id = $2 and k.kind = 'credit_note' order by k.invoice_date desc, k.number desc limit 20", p);
   const checking = await ctx.db.q<Portal['checking'][number]>("select distinct d.id, d.filename as name, m.on_date as date from messages m join document_links l on l.org_id = m.org_id and l.entity_type = 'message' and l.entity_id = m.id join documents d on d.id = l.document_id join tasks t on t.org_id = m.org_id and t.entity_id = d.id and t.kind = 'review_document' and t.status = 'open' where m.org_id = $1 and m.supplier_id = $2 and m.direction = 'in' order by m.on_date desc, name, d.id limit 20", p);
   // An answer appears only once somebody has approved it to be sent.
   const talk = await ctx.db.q<{ id: string; date: Day; subject: string; body: string; answer: string | null }>("select m.id, m.on_date as date, m.subject, m.body, (select r.body from messages r where r.org_id = m.org_id and r.in_reply_to = m.id and r.direction = 'out' and r.status in ('queued','sent','failed') order by r.created_at desc, r.id limit 1) as answer from messages m where m.org_id = $1 and m.supplier_id = $2 and m.direction = 'in' and m.kind = 'enquiry' order by m.created_at desc, m.id limit 8", p);
@@ -36,8 +39,8 @@ export async function portal(ctx: Ctx, limit = 40): Promise<Portal> {
   for (const k of credits) if (k.status === 'rejected') told.set(k.id, await hearing(ctx, k.id, 'why'));
   return {
     supplier: { name: s.name, account: s.bank_account ? s.bank_account.slice(-4) : null, checked: s.bank_verified },
-    open: await list(OPEN, 'due_date, invoice_date', limit), more: Math.max(0, n!.n - limit), closed: await list("status in ('paid','rejected')", 'invoice_date desc', 30), owed: n!.owed,
-    credits: credits.map((k) => ({ id: k.id, ref: k.ref, date: k.date, gross: k.gross, words: k.status === 'rejected' ? `Not accepted. ${told.get(k.id)}` : k.paid >= k.gross ? 'Taken off what you were paid.' : k.status === 'posted' ? 'Will be taken off your next payment.' : `Being checked${k.against ? ` with invoice ${k.against}` : ''}.` })),
+    open: await list(OPEN, 'due_date, invoice_date', limit), more: Math.max(0, n - limit), closed: await list("status in ('paid','rejected')", 'invoice_date desc', 30), owed: sum(left, (x) => x.owed), due: totals(left, (x) => x.own),
+    credits: credits.map((k) => ({ id: k.id, ref: k.ref, date: k.date, gross: k.gross, currency: k.currency, words: k.status === 'rejected' ? `Not accepted. ${told.get(k.id)}` : k.paid >= k.gross ? 'Taken off what you were paid.' : k.status === 'posted' ? 'Will be taken off your next payment.' : `Being checked${k.against ? ` with invoice ${k.against}` : ''}.` })),
     checking, talk: talk.map((t) => ({ id: t.id, date: t.date, about: t.subject, asked: t.body, answer: t.answer })), writeTo: ctx.org.email ?? inboxOf(ctx.org),
   };
 }

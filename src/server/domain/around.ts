@@ -5,6 +5,7 @@ import type { ServiceKey } from '../connect/services';
 import { tendAccounts } from './accounts-filing';
 import { fetchFeeds } from './feeds';
 import { chase } from './online';
+import { tendRates } from './currencies';
 import { tidySource } from './sources';
 import { nextVatPeriod } from './tax';
 import { askAfter, askHmrc, atHmrc, remindVat, vatFilings, vrnOf } from './vat-filing';
@@ -41,6 +42,7 @@ export async function askAround(ctx: Ctx): Promise<void> {
   }
   await tendLinks(ctx);
   await chase(ctx);
+  await tendRates(ctx);
   const next = ctx.org.vat_number ? await nextVatPeriod(ctx) : null;
   await inTx(ctx, (c) => remindVat(c, next));
 }

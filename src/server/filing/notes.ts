@@ -50,7 +50,7 @@ function policies(s: Sheet, m: Small): Html {
   const say = (title: string, tag: string, words: string, more: Bit = null) => words && html`<h3>${title}</h3><p>${t.text(`core:${tag}`, full(words), s.year)}</p>${more}`;
   return html`${say('Turnover', 'RevenueRecognitionPolicy', p.turnover)}${now.assets.length > 0 && say('Fixed assets', 'PropertyPlantEquipmentPolicy', p.assets, lives.length > 0 && s.grid(['', 'Expected to last'], lives.map((a) => [a.name, m.lives[a.code]])))}${has('stock') && say('Stocks', 'InventoriesPolicy', p.stock)}
 ${say('Debtors, creditors and loans', 'FinancialInstrumentsRecognitionMeasurementPolicy', 'Amounts due from customers and to suppliers are recorded at the amount of the invoice. An amount the company doesn\'t expect to collect is written off as a cost. Bank loans are recorded at the amount borrowed less what has been repaid, and interest is charged as it builds up')}${
-    say('Leases', 'LeasesPolicy', p.leases)}${say('Pensions', 'DefinedContributionPensionsPolicy', p.pensions)}${say('Tax', 'TaxPolicy', p.tax)}`;
+    say('Other currencies', 'ForeignCurrencyTranslationOperationsPolicy', p.currency ?? '')}${say('Leases', 'LeasesPolicy', p.leases)}${say('Pensions', 'DefinedContributionPensionsPolicy', p.pensions)}${say('Tax', 'TaxPolicy', p.tax)}`;
 }
 
 /** The notes of a small company, in the order of the statements they explain. `shared` are the ones a micro-entity has too. */

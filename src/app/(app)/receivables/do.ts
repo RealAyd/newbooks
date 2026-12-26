@@ -4,14 +4,14 @@ import { type Ctx, UserError } from '@/server/context';
 import { unsent } from '@/server/domain/mail';
 import { allocate, chasedByHand, createSale, discardSale, issueSale, recordReceipt, saveCustomer, setSaleDispute, writeOff } from '@/server/domain/receivables';
 import { isId } from '@/server/session';
-import { money, parseMoney } from '@/lib/money';
+import { HOME, amountIn, cash } from '@/lib/currency';
 import { upper } from '@/lib/words';
 
 const posted = async (c: Ctx, id: string, credit: boolean): Promise<string> => { const not = await unsent(c, credit ? 'credit_note' : 'sales_invoice', [id]); return not ? `posted, but not sent. ${not.why}.` : 'posted and sent.'; };
 export async function sell(f: FormData): Promise<Said> {
   return act(f, async (c, v) => {
-    const credit = v.text('kind') === 'credit_note', send = v.text('do') !== 'draft';
-    const r = await createSale(c, { kind: credit ? 'credit_note' : 'invoice', customerId: v.id('customer', 'a customer'), date: v.day('date', 'The date'), dueDate: v.dayOr('due'), reference: v.text('reference'), creditsInvoiceId: credit ? v.id('credits', 'the invoice this credits') : null, lines: linesFrom(v.rows()) }, send);
+    const credit = v.text('kind') === 'credit_note', send = v.text('do') !== 'draft', currency = v.text('currency') || HOME;
+    const r = await createSale(c, { kind: credit ? 'credit_note' : 'invoice', customerId: v.id('customer', 'a customer'), date: v.day('date', 'The date'), dueDate: v.dayOr('due'), reference: v.text('reference'), creditsInvoiceId: credit ? v.id('credits', 'the invoice this credits') : null, currency, rate: v.numberOr('rate', 'The exchange rate'), lines: linesFrom(v.rows(), true, currency) }, send);
     return { go: `/receivables/${r.id}`, said: send ? `${r.number} ${await posted(c, r.id, credit)}` : `${r.number} saved as a draft.` };
   });
 }
@@ -20,15 +20,15 @@ export async function issue(f: FormData): Promise<Said> {
 }
 export async function received(f: FormData): Promise<Said> {
   return act(f, async (c, v) => {
-    const amount = v.money('amount', 'The amount'), invoice = v.idOrNone('invoice');
-    const r = await recordReceipt(c, { customerId: v.id('customer', 'a customer'), date: v.day('date', 'The date it arrived'), amount, bankAccountId: v.id('bank', 'the bank account'), reference: v.text('reference'), allocate: invoice ? [{ invoiceId: invoice, amount: Math.min(amount, v.money('left', 'The balance')) }] : 'auto' });
-    if (r.allocated < amount) return { go: `/receivables/receipts/${r.id}`, said: `${r.number} recorded. ${money(amount - r.allocated)} still needs matching to an invoice.` };
+    const currency = v.text('currency') || HOME, amount = v.money('amount', 'The amount', currency), invoice = v.idOrNone('invoice');
+    const r = await recordReceipt(c, { customerId: v.id('customer', 'a customer'), date: v.day('date', 'The date it arrived'), amount, currency, banked: v.text('banked') ? v.money('banked', 'What reached the bank') : null, bankAccountId: v.id('bank', 'the bank account'), reference: v.text('reference'), allocate: invoice ? [{ invoiceId: invoice, amount: Math.min(amount, v.money('left', 'The balance', currency)) }] : 'auto' });
+    if (r.allocated < amount) return { go: `/receivables/receipts/${r.id}`, said: `${r.number} recorded. ${cash(amount - r.allocated, currency)} still needs matching to an invoice.` };
     return `${r.number} recorded and matched.`;
   });
 }
 export async function match(f: FormData): Promise<Said> {
   return act(f, async (c, v) => {
-    const parts = v.all('invoice').filter(isId).map((id) => { const t = v.text(`amount:${id}`), n = t ? parseMoney(t) : 0; if (n === null || n < 0) throw new UserError('Each amount should look like 1,250.00.'); return { invoiceId: id, amount: n }; });
+    const parts = v.all('invoice').filter(isId).map((id) => { const t = v.text(`amount:${id}`), n = t ? amountIn(t, v.text('currency') || HOME) : 0; if (n === null || n < 0) throw new UserError('Each amount should look like 1,250.00.'); return { invoiceId: id, amount: n }; });
     await allocate(c, v.id(), parts);
     return 'Matched. The invoices are up to date.';
   });
@@ -38,7 +38,7 @@ export async function chased(f: FormData): Promise<Said> { return act(f, async (
 export async function lose(f: FormData): Promise<Said> { return act(f, async (c, v) => { await writeOff(c, v.id(), v.text('reason')); return 'Written off to bad debts.'; }); }
 export async function customer(f: FormData): Promise<Said> {
   return act(f, async (c, v) => {
-    const old = v.idOrNone('id'), id = await saveCustomer(c, { name: v.text('name'), email: v.text('email'), address: v.text('address'), termsDays: v.number('terms', 'Payment terms'), chase: v.yes('chase') }, old ?? undefined);
+    const old = v.idOrNone('id'), id = await saveCustomer(c, { name: v.text('name'), email: v.text('email'), address: v.text('address'), termsDays: v.number('terms', 'Payment terms'), chase: v.yes('chase'), currency: v.text('currency') || HOME, abroad: v.maybe('abroad') }, old ?? undefined);
     return old ? 'Customer saved.' : { go: `/receivables/customers/${id}`, said: 'Customer added.' };
   });
 }

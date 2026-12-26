@@ -23,7 +23,7 @@ export const bill = (o: { ref: string; po?: string; date?: string; qty?: number;
 
 describe('reading an invoice with Claude', () => {
   let w: World, f: Awaited<ReturnType<typeof fakeClaude>>;
-  const read = { kind: 'invoice', supplierName: 'Northlight Displays Ltd', vatNumber: 'GB 987 6543 21', ref: 'ND-77', date: '2026-10-09', due: null, poNumber: null, creditsRef: null, lines: [{ description: '27 inch monitor', quantity: '2', unitPrice: '185.00', net: '370.00', vatPercent: '20' }], net: '370.00', vat: '74.00', gross: '444.00' };
+  const read = { kind: 'invoice', supplierName: 'Northlight Displays Ltd', vatNumber: 'GB 987 6543 21', ref: 'ND-77', date: '2026-10-09', due: null, poNumber: null, creditsRef: null, lines: [{ description: '27 inch monitor', quantity: '2', unitPrice: '185.00', net: '370.00', vatPercent: '20' }], net: '370.00', vat: '74.00', gross: '444.00', currency: 'GBP', vatInPounds: null };
   const photo = (n: number) => ({ name: `photo ${n}.png`, bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47, n]) });
   beforeAll(async () => { w = await world(); f = await fakeClaude(); });
   afterAll(async () => { await f.stop(); await w.db.close(); });

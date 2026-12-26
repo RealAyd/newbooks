@@ -8,7 +8,7 @@ import { FEE, PAYOUT, balanceAt, movementsOf, tryKey } from '../connect/stripe';
 import { saveBank } from '../org';
 import { type BankAccount, autoMatch, bankAccounts } from './banking';
 import { type Day, addDays, daysBetween, isDay, showDate } from '@/lib/dates';
-import { money } from '@/lib/money';
+import { cash } from '@/lib/currency';
 
 // Bank lines that come by themselves. Somebody agrees at the bank once, says which account there is which one here, and from then on
 // each morning's lines arrive, are matched, and only the ones NewBooks can't explain wait for a person.
@@ -95,7 +95,7 @@ export async function lookAt(ctx: Ctx, linkId: string, by?: Asker): Promise<Bank
         if (was.bank_account_id) out.push({ ...f, bank_account_id: was.bank_account_id, from_day: was.from_day, fetched_to: was.fetched_to });
         continue;
       }
-      const same = a.sort_code && a.number && a.currency === 'GBP' ? ours.filter((b) => (b.sort_code ?? '').replace(/\D/g, '') === a.sort_code && (b.account_number ?? '').replace(/\D/g, '') === a.number) : [];
+      const same = a.sort_code && a.number ? ours.filter((b) => b.currency === a.currency && (b.sort_code ?? '').replace(/\D/g, '') === a.sort_code && (b.account_number ?? '').replace(/\D/g, '') === a.number) : [];
       if (same.length !== 1 || await maybe(c, 'select 1 from bank_feeds where org_id = $1 and bank_account_id = $2', [c.org.id, same[0].id])) continue;
       const from = await usual(c, same[0].id);
       await c.db.q('update bank_feeds set bank_account_id = $3, from_day = $4 where org_id = $1 and id = $2', [c.org.id, f.id, same[0].id, from]);
@@ -131,8 +131,8 @@ export async function placeFeed(ctx: Ctx, feedId: string, to: { bankId: string; 
     const f = await one<Feed>(c, `${FEEDS} and f.id = $2 for update`, [c.org.id, feedId], 'That account isn\'t here any more.');
     if (f.bank_account_id) throw new UserError('That account is already feeding a bank account here. Stop it first.');
     if (to === 'none') { await c.db.q('update bank_feeds set ignored = true where org_id = $1 and id = $2', [c.org.id, feedId]); await remind(c); return null; }
-    if (f.currency !== 'GBP') throw new UserError(`${f.name} is kept in ${f.currency}, and NewBooks only keeps accounts in pounds.`);
     const b = await one<BankAccount>(c, 'select * from bank_accounts where org_id = $1 and id = $2', [c.org.id, to.bankId], 'Choose a bank account.'), after = await earliest(c, b.id);
+    if (f.currency !== b.currency) throw new UserError(`${f.name} is kept in ${f.currency} at the bank, and ${b.name} is in ${b.currency} here. Add an account in ${f.currency} under Settings first.`);
     if (await maybe(c, 'select 1 from bank_feeds where org_id = $1 and bank_account_id = $2', [c.org.id, b.id])) throw new UserError(`${b.name} already has lines coming from a bank.`);
     if (!isDay(to.from) || to.from > c.today) throw new UserError('Enter the day to start from, no later than today.');
     // Each day's lines come one way only. A bank words a line differently in a file, and the same line would be taken twice.
@@ -171,17 +171,17 @@ async function take(c: Ctx, bankId: string, lines: TheirLine[]): Promise<number>
 }
 export interface Fetched { added: number; matched: number; /** Why nothing came, when the bank said no. */ problem: string | null }
 /** Fetches one account's new lines and its balance, matches what it can, and keeps what the bank said when it said no. */
-async function fetchOne(ctx: Ctx, f: Pick<Feed, 'id' | 'connection_id' | 'their_id' | 'bank_account_id' | 'from_day' | 'fetched_to'>, by?: Asker): Promise<Fetched> {
+async function fetchOne(ctx: Ctx, f: Pick<Feed, 'id' | 'connection_id' | 'their_id' | 'currency' | 'bank_account_id' | 'from_day' | 'fetched_to'>, by?: Asker): Promise<Fetched> {
   if (!f.bank_account_id || !f.from_day) return { added: 0, matched: 0, problem: null };
   const to = ctx.today, wanted = f.fetched_to ? addDays(f.fetched_to, -AGAIN) : f.from_day, cards = (await linkOf(ctx, f.connection_id))?.service === 'stripe';
   let from = wanted < f.from_day ? f.from_day : wanted, lines: TheirLine[], gap: [Day, Day] | null = null;
   try {
-    try { lines = cards ? await movementsOf(ctx, f.connection_id, from, to) : await linesOf(ctx, f.connection_id, f.their_id, from, to, by); } catch (e) {
+    try { lines = cards ? await movementsOf(ctx, f.connection_id, from, to) : await linesOf(ctx, f.connection_id, f.their_id, f.currency, from, to, by); } catch (e) {
       // The bank won't go that far back now. It is asked for what it will give, and somebody is told which days are missing.
       const back = addDays(to, -REACH);
       if (!(e instanceof FeedTrouble) || e.kind !== 'old' || from >= back) throw e;
       gap = [from, addDays(back, -1)]; from = back;
-      lines = await linesOf(ctx, f.connection_id, f.their_id, from, to, by);
+      lines = await linesOf(ctx, f.connection_id, f.their_id, f.currency, from, to, by);
     }
     const balance = await (cards ? balanceAt(ctx, f.connection_id) : balanceOf(ctx, f.connection_id, f.their_id, by)).catch((e) => { if (e instanceof UserError) return null; throw e; });
     return await inTx(ctx, async (c) => {
@@ -235,7 +235,7 @@ export async function remind(c: Ctx): Promise<void> {
     if (f.failing_since && daysBetween(f.failing_since, c.today) >= 3) await ask('feed_failing', f, { title: `No lines have come from ${b.link.name} for ${f.name} since ${showDate(f.failing_since)}`, detail: f.problem ?? 'The bank hasn\'t answered.', high: true });
     if (f.differs_since && daysBetween(f.differs_since, c.today) >= 3 && f.balance !== null) {
       const [bank] = await c.db.q<BankAccount>('select * from bank_accounts where org_id = $1 and id = $2', [c.org.id, f.bank_account_id]), total = await comesTo(c, bank), off = f.balance - total;
-      if (off) await ask('feed_differs', f, { title: `${b.link.name} and the statement here differ by ${money(Math.abs(off))} for ${bank.name}`, role: 'finance_assistant', detail: `${b.link.name} says ${money(f.balance)} is in the account, and the lines here come to ${money(total)}. Lines from before the feed began on ${showDate(f.from_day!)} may be missing, or the balance the account began with may be wrong.` });
+      if (off) await ask('feed_differs', f, { title: `${b.link.name} and the statement here differ by ${cash(Math.abs(off), bank.currency)} for ${bank.name}`, role: 'finance_assistant', detail: `${b.link.name} says ${cash(f.balance, bank.currency)} is in the account, and the lines here come to ${cash(total, bank.currency)}. Lines from before the feed began on ${showDate(f.from_day!)} may be missing, or the balance the account began with may be wrong.` });
     }
   }
   // Days the bank wouldn't give are filled from a statement file. That is done when the bank's balance is what the lines come to.
