@@ -103,6 +103,7 @@ export const PAPER = `
 body { margin: 0; color: #000; background: #fff; font-family: Arial, Helvetica, sans-serif; font-size: 10.5pt; line-height: 1.4 }
 .sheet { max-width: 170mm; margin: 0 auto; page-break-after: always }
 .sheet.last { page-break-after: auto }
+@media screen { .sheet + .sheet { margin-top: 12mm; padding-top: 10mm; border-top: 1pt solid #bbb } }
 .cover { text-align: center; padding-top: 60mm }
 h1 { font-size: 20pt; line-height: 1.25; margin: 14pt 0 }
 h2 { font-size: 14pt; margin: 2pt 0 4pt }

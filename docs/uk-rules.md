@@ -2,10 +2,12 @@
 
 These are the tax and funding rules NewBooks works from, where each one comes from, and what it leaves to you.
 
-**Every page linked here was read on 25 December 2026.** Rules change. Check them again before you rely on a figure, and at least every April and after each Budget. NewBooks gives estimates and working papers, not tax advice. It can send VAT returns and payroll reports to HMRC, once whoever runs it has [registered it there](connections.md). It sends nothing else to HMRC, and nothing to the Department for Education or Companies House.
+**Every page linked here was read on 25 December 2026.** Rules change. Check them again before you rely on a figure, and at least every April and after each Budget. NewBooks gives estimates and working papers, not tax or accounting advice. It can send VAT returns and payroll reports to HMRC and yearly accounts to Companies House, once whoever runs it has [registered it there](connections.md). It prepares the company tax return, but [can't send a real one yet](connections.md#hmrc-for-corporation-tax). It sends nothing to the Department for Education.
 
 - [VAT](#vat)
 - [Corporation tax estimate](#corporation-tax-estimate)
+- [Yearly accounts](#yearly-accounts)
+- [Company tax return](#company-tax-return)
 - [Payroll](#payroll)
 - [Academies and colleges in England](#academies-and-colleges-in-england)
 - [Not handled](#not-handled)
@@ -51,6 +53,52 @@ For companies only. It starts from the profit in the ledger, plus the budget for
 | The main pool is written down by 18% a year before 1 April 2026 and 14% from then. A year that includes both uses a mixture, rounded up to two decimal places. | The same, once you enter the pool from your last return. | [Rates and pools](https://www.gov.uk/work-out-capital-allowances/rates-and-pools), [hybrid rate](https://www.gov.uk/guidance/calculate-your-hybrid-rate-of-writing-down-allowance) |
 
 **Not settled:** whether spending on leasehold improvements qualifies for the annual investment allowance. Some of it may, so NewBooks leaves it out and says so on the estimate.
+
+## Yearly accounts
+
+For private limited companies that are small enough to need no audit. NewBooks makes the accounts from the ledger, asks what the ledger can't know, and keeps them exactly as the directors approved them. Nobody at NewBooks is an accountant looking at your figures: the directors are responsible for the accounts, and should have them read by one if anything in them is unusual.
+
+| Rule | What NewBooks does | Source |
+| --- | --- | --- |
+| A company is a micro-entity if it meets two of these: turnover up to £1 million, assets up to £500,000 before anything is taken off, and up to 10 people. It is small with two of: £15 million, £7.5 million and 50 people. Years that began before 6 April 2025 have lower limits. | Works out which the company is, and says so. The turnover limit is shared out by days when the period isn't a year. | Companies Act 2006, sections [382](https://www.legislation.gov.uk/ukpga/2006/46/section/382) and [384A](https://www.legislation.gov.uk/ukpga/2006/46/section/384A); [SI 2024/1303](https://www.legislation.gov.uk/uksi/2024/1303/made) |
+| A company keeps the size it had until it has been the other side of the limits two years running. | The same. When the limits change, last year is judged by the new ones as well. | The same sections |
+| Some companies can't use these rules whatever their size, such as public companies and those in banking or insurance. | Asks. It makes no accounts for them, or for a charity or any company in a group. | Sections [384](https://www.legislation.gov.uk/ukpga/2006/46/section/384) and [384B](https://www.legislation.gov.uk/ukpga/2006/46/section/384B) |
+| A micro-entity's accounts follow FRS 105. A small company's follow Section 1A of FRS 102. | Makes either. A micro-entity gets a balance sheet with its notes at the foot, and a profit and loss account. A small company also gets a directors' report, its accounting policies, and notes on people, tax, dividends, fixed assets, debtors, creditors, share capital, leases, loans to directors, commitments and related parties. | [FRS 105](https://www.frc.org.uk/documents/7662/FRS_105_September_2024_V7owJHN.pdf), [FRS 102](https://www.frc.org.uk/documents/7668/FRS_102_September_2024_tmKYWO6.pdf); [SI 2008/409](https://www.legislation.gov.uk/uksi/2008/409) for the layouts |
+| A small company puts most leases in its balance sheet, for periods that begin on or after 1 January 2026. Before that, and always for a micro-entity, only finance leases go there. | **Asks which kind of lease there is, and stops if one belongs in the balance sheet.** It doesn't work out the figures. Short leases and leases of cheap things are shown in a note. | The same editions of FRS 102 and FRS 105 |
+| A small company shows deferred tax. A micro-entity can't. | Works out the tax on the difference between capital allowances and depreciation, and posts it when you ask. | FRS 102, section 29; FRS 105, section 24 |
+| A small company needs no audit unless its shareholders ask for one. The balance sheet has to say so, in set words. | Puts the statements in. It makes no accounts for a company that needs an audit. | Sections [475](https://www.legislation.gov.uk/ukpga/2006/46/section/475), [476](https://www.legislation.gov.uk/ukpga/2006/46/section/476) and [477](https://www.legislation.gov.uk/ukpga/2006/46/section/477) |
+| A company with nothing to account for in the year is dormant, and has its own audit exemption. | Makes dormant accounts when you say nothing happened, and warns if the books say otherwise. | Sections [480](https://www.legislation.gov.uk/ukpga/2006/46/section/480) and [1169](https://www.legislation.gov.uk/ukpga/2006/46/section/1169) |
+| Every loan to a director is shown, even one that was paid back in the year. | Finds them in the ledger, and checks them against what you say. | Section [413](https://www.legislation.gov.uk/ukpga/2006/46/section/413) |
+| The board approves the accounts and a director signs the balance sheet. | Records the day and the director. From then on the accounts can't change, unless somebody takes the approval back and says why. Months of that year with nothing in them are closed at the same time. | Section [414](https://www.legislation.gov.uk/ukpga/2006/46/section/414) |
+| A private company's accounts reach Companies House within nine months of the year end. First accounts for more than a year have 21 months from the day the company was formed, or three months from their end if that is later. | Shows the day, and keeps the work on somebody's list until Companies House has the accounts. | Section [442](https://www.legislation.gov.uk/ukpga/2006/46/section/442); [Companies House's guide](https://www.gov.uk/government/publications/filing-your-companies-house-accounts/life-of-a-company-part-1-accounts) |
+| Accounts that Companies House rejects after that day are late, and there is a penalty. | Says so where the accounts are sent. It doesn't work out the penalty. | The same guide |
+| A small company or a micro-entity can leave its profit and loss account, and its directors' report, off the public record. | Leaves them out of the copy for Companies House unless you ask for them to be there. That copy says how it was delivered, in the words the law asks for. | Section [444](https://www.legislation.gov.uk/ukpga/2006/46/section/444); [Companies House on its plans](https://www.gov.uk/government/news/companies-house-update-to-accounts-filing-from-april-2028) |
+| Companies House and HMRC take accounts as pages that computers can read as well as people, tagged with names from the Financial Reporting Council's list. | Tags them with the list for 2026. Sample accounts of every kind go through an independent checker with both sets of rules switched on, and [tests/accounts](../tests/accounts/README.md) says how. | [The taxonomies](https://www.frc.org.uk/library/standards-codes-policy/accounting-and-reporting/frc-taxonomies/); [what HMRC accepts](https://www.gov.uk/government/publications/taxonomies-accepted-by-hm-revenue-and-customs) |
+| From April 2028, Companies House takes accounts from software only. | [Sends them](connections.md#companies-house), once whoever runs NewBooks has been through Companies House's tests. Until then it records that they were filed another way. | [Companies House on its plans](https://www.gov.uk/government/news/companies-house-update-to-accounts-filing-from-april-2028) |
+
+**Not settled:** which kinds of company Companies House's own checks will turn away. The pages pass the published rules, and only its test service can show the rest.
+
+## Company tax return
+
+For the same companies. The return starts from the profit in the approved accounts, so the two always agree. NewBooks shows each step, the accounts behind it, and form CT600 box by box, and somebody at the company declares it before it can go anywhere.
+
+| Rule | What NewBooks does | Source |
+| --- | --- | --- |
+| A return covers no more than 12 months. Accounts for longer need two: the first 12 months, and the rest. | Makes both. Trading profit is shared between them by days, and each has its own allowances, limits and dates. | [Company tax returns](https://www.gov.uk/company-tax-returns); [the guide to the return](https://www.gov.uk/guidance/the-company-tax-return-guide) |
+| What the accounts call a cost isn't always one for tax. | Takes each account for what its name and place in the chart say it is, and you change any it has wrong, with a reason. It knows depreciation, entertaining, fines, gifts to charity, leased cars, fees that can't be deducted, pay and pension contributions that weren't paid in time, and the costs of letting property. | [BIM42215](https://www.gov.uk/hmrc-internal-manuals/business-income-manual/bim42215), [BIM45000](https://www.gov.uk/hmrc-internal-manuals/business-income-manual/bim45000) |
+| Interest, rent and the trade are taxed apart, and gifts to charity come off the total. | The same. Dividends from other companies aren't taxed, but count when the rate is chosen. | [The guide to the return](https://www.gov.uk/guidance/the-company-tax-return-guide); [gifts to charity](https://www.gov.uk/tax-limited-company-gives-to-charity); [CTM03915](https://www.gov.uk/hmrc-internal-manuals/company-taxation-manual/ctm03915) |
+| The limits for the small rate and marginal relief are shared with associated companies, and shrink for a short period. | The same, once you say how many there are. | [CTM03930](https://www.gov.uk/hmrc-internal-manuals/company-taxation-manual/ctm03930), [CTM03935](https://www.gov.uk/hmrc-internal-manuals/company-taxation-manual/ctm03935) |
+| Up to £1 million of equipment a year can be claimed in one go. The limit is shared with companies under the same control, and shrinks for a short period. | Claims it for what the asset register says was bought. You say what each thing is: ordinary equipment, something for the special rate, a car, or nothing that qualifies. | [Annual investment allowance](https://www.gov.uk/capital-allowances/annual-investment-allowance); [CA23085](https://www.gov.uk/hmrc-internal-manuals/capital-allowances-manual/ca23085) |
+| The main pool is written down by 18% a year before 1 April 2026 and 14% from then, and the special rate pool by 6%. A pool of £1,000 or less can be written off. What is sold comes off its pool, up to what it cost. | The same, with the rates mixed by days where they change. The pools carry from one return to the next. | [CA23220](https://www.gov.uk/hmrc-internal-manuals/capital-allowances-manual/ca23220), [CA23225](https://www.gov.uk/hmrc-internal-manuals/capital-allowances-manual/ca23225), [CA23250](https://www.gov.uk/hmrc-internal-manuals/capital-allowances-manual/ca23250), [the mixed rate](https://www.gov.uk/guidance/calculate-your-hybrid-rate-of-writing-down-allowance) |
+| A new car with no emissions is written off in full. Other cars go in the main pool or the special rate pool by their emissions. | The same, once you say which the car is. | [Business cars](https://www.gov.uk/capital-allowances/business-cars) |
+| A trading loss goes forward against later profits. Up to £5 million a year of earlier losses can be used without limit. | Carries the loss forward and uses it, when you ask. **It stops above the £5 million**, and doesn't carry a loss back. | [Carrying losses forward](https://www.gov.uk/guidance/carry-forward-corporation-tax-losses); [CTM05130](https://www.gov.uk/hmrc-internal-manuals/company-taxation-manual/ctm05130) |
+| A company controlled by a few people pays tax on money its directors or owners still owe it nine months after the period ends: 33.75%, or 35.75% for money lent from 6 April 2026. | Works it out from what you say was lent and repaid, on the extra page CT600A. | [Directors' loans](https://www.gov.uk/directors-loans/you-owe-your-company-money); [CTM61505](https://www.gov.uk/hmrc-internal-manuals/company-taxation-manual/ctm61505) |
+| HMRC's service doesn't know the 35.75% rate until 6 April 2027. | Holds a return with such a loan back until that day, and says why. | [Changes to HMRC's service](https://www.gov.uk/guidance/changes-and-issues-affecting-the-corporation-tax-online-service) |
+| For periods that begin on or after 1 April 2026, HMRC's service wants the allowance for cars with no emissions in a different box of the form. | Uses the box HMRC says to. | The same page |
+| The return goes with the accounts and a computation, both tagged for computers. | Attaches the accounts the directors approved, and a computation in the format HMRC prescribes. **The computation's tags haven't been checked against HMRC's list**, so a real return can't be sent. | [Computations](https://www.gov.uk/government/publications/hmrc-prescription-of-computations) |
+| Somebody declares that the return is right. | Shows HMRC's words, takes the name of whoever declared it and what they are, and keeps the return exactly as it then was. | [The guide to the return](https://www.gov.uk/guidance/the-company-tax-return-guide) |
+
+Every sample return is checked against [HMRC's own layout and rules](https://www.gov.uk/government/publications/corporation-tax-technical-specifications-ct600-rim-artefacts) for form CT600, with `npm run check:hmrc`, and returns that are wrong on purpose have to be refused for the right reason.
 
 ## Payroll
 
@@ -153,10 +201,23 @@ NewBooks doesn't work these out. Where it can tell that one might apply, it says
 
 **Corporation tax**
 
-- The dates and amounts of instalments.
-- The special rate pool, cars, full expensing and structures.
-- Research and development, group relief, capital gains, and the limits on using losses.
-- Periods that aren't 12 months long.
+- Companies that pay in instalments, which is most with profits above £1.5 million. NewBooks says so and makes no return for them.
+- Companies that mainly hold investments, and periods that began before 1 April 2023.
+- More equipment in a year than can be claimed in one go, full expensing and the other first-year allowances, and structures and buildings.
+- Research and development, group relief, capital gains, and carrying a loss back.
+- A loss on letting property, and using more than £5 million of earlier losses.
+- Tax from other countries, and income taxed before the company gets it.
+- The estimate, unlike the return, still takes every year for 12 months and leaves cars and the special rate pool out.
+
+**Yearly accounts**
+
+- Groups, charities, partnerships, public companies, and any company that needs an audit.
+- Abridged accounts.
+- Putting a lease in the balance sheet. NewBooks says when one belongs there, and an accountant has to post it.
+- Assets carried at more than they cost, investment property, pay in shares, and pension schemes that promise a pension.
+- Revised accounts, and accounts in Welsh.
+- The penalty when accounts are late.
+- The Annual Accounts Return and the accounts of academy trusts, which follow the Academies Accounts Direction.
 
 **Payroll**
 
@@ -173,7 +234,6 @@ NewBooks doesn't work these out. Where it can tell that one might apply, it says
 **Everything else**
 
 - The Construction Industry Scheme.
-- Statutory accounts in the format Companies House takes. The balance sheet and the profit and loss account are for managers.
 - The Academies Accounts Return and other returns to the Department for Education.
 
 ## Changing a rule
@@ -187,6 +247,10 @@ Each figure is kept in one place, and the tests that use it are named beside it.
 | Corporation tax rates and limits | `CT_RATES` in [`src/server/filing/rates.ts`](../src/server/filing/rates.ts). Add a row with the date the new rates start, and leave the earlier rows for the years they cover. | `tests/computation.test.ts`, `tests/close-tax.test.ts` |
 | The last day those rules were checked for | `CT_CHECKED_TO` in the same file. The estimate warns about any year that runs past it, and a tax return for such a year can't be finished. | |
 | Writing-down allowance, and the tax on loans to directors | `WDA_RATES` and `LOAN_RATES` in the same file | `tests/computation.test.ts` |
+| The limits for a micro-entity and a small company | `LIMITS` in [`src/server/filing/figures.ts`](../src/server/filing/figures.ts). Add a row with the day the new limits start. | `tests/yearly-figures.test.ts` |
+| HMRC's layout and rules for form CT600 | The files in [`tests/hmrc`](../tests/hmrc/README.md). HMRC publishes a new set most years, and the check picks one by the day a return is for. | `npm run check:hmrc` |
+| The list of names the accounts are tagged with | `tests/accounts/dictionary.json`, which [`tests/accounts/README.md`](../tests/accounts/README.md) says how to make again from the Financial Reporting Council's files | `tests/yearly-pages.test.ts` |
+| Companies House's layouts | The files in [`tests/companies-house`](../tests/companies-house/README.md) | `npm run check:house` |
 | Payroll figures for a tax year | `YEARS` in [`src/server/payroll/years.ts`](../src/server/payroll/years.ts). Copy the last year, change what HMRC has changed, and give the new minimum wage the date it starts. Check the P45 and P60 against HMRC's new editions. | `tests/payroll-rules.test.ts` |
 | Tables for council tax, fines and benefit debts | `WEEK`, `MONTH` and the tables beside them in [`src/server/payroll/deductions.ts`](../src/server/payroll/deductions.ts) | `tests/payroll-rules.test.ts` |
 | What the pension letters say | [`src/server/payroll/letters.ts`](../src/server/payroll/letters.ts) | `tests/pay-papers.test.ts` |

@@ -64,7 +64,7 @@ export default async function TaxReturn({ params }: { params: Promise<{ id: stri
       </Sect>}
       <Sect title="The form" id="form" lead={form?.final ? 'Form CT600 as it was declared, box by box.' : 'Form CT600 as it would go now, box by box. Boxes with nothing in them are left out.'}>
         {form && form.lacks.length > 0 ? <ul className="checks">{form.lacks.map((l) => <li key={l}>{l}</li>)}</ul>
-          : <table className="ct-boxes"><caption className="unseen">Form CT600</caption>{parts.map((p) => <tbody key={p}><tr className="part"><th colSpan={3} scope="rowgroup">{p}</th></tr>{form!.boxes.filter((b) => b.part === p).map((b, i) => <tr key={i}><th scope="row">{b.box}</th><td>{b.label}</td><td>{b.value}</td></tr>)}</tbody>)}</table>}
+          : <table className="ct-boxes"><caption className="unseen">Form CT600</caption>{parts.map((p) => <tbody key={p}><tr className="part"><th colSpan={3} scope="rowgroup">{p}</th></tr>{form!.boxes.filter((b) => b.part === p).map((b, i) => <tr key={i}><th scope="row">{b.box}</th><td>{b.label}</td><td>{b.box === '4' && b.value === '0' ? '0, for a company of no special kind' : b.value}</td></tr>)}</tbody>)}</table>}
       </Sect>
       <Sect title="The declaration" id="declaration">
         {draft ? (!file ? <p>Somebody who may file returns records the declaration.</p> : before.length ? <p>{`${before.length === 1 ? 'One thing has' : `${before.length} things have`} to be done first.`}</p>

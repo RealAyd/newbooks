@@ -13,6 +13,8 @@ export interface Service {
   live: Place; test?: Place;
   /** The server's settings that hold what this service gave to whoever runs NewBooks, and the one that says to use its test addresses. */
   id?: string; secret?: string; testing?: string;
+  /** Its test service takes software that hasn't been given anything of its own yet. */
+  freeTest?: boolean;
   scope?: string;
   /** How many months an agreement lasts before a person has to give it again. */
   months?: number;
@@ -34,6 +36,12 @@ export const SERVICES = {
     name: 'HMRC for corporation tax', what: 'Sends a company tax return with its accounts and computation once somebody at the company has declared it, and follows the answer. You type your HMRC sign-in each time you send, and NewBooks never keeps it.',
     how: 'typed', may: 'tax.file', module: 'tax', id: 'HMRC_VENDOR_ID', testing: 'HMRC_ONLINE_TEST',
     live: { api: 'https://transaction-engine.tax.service.gov.uk/submission' }, test: { api: 'https://test-transaction-engine.tax.service.gov.uk/submission' },
+  },
+  // Companies House gives a presenter an ID and a code, which are kept sealed, and gives the software a package reference once it has been tested.
+  companies_house: {
+    name: 'Companies House', what: 'Sends the yearly accounts once the directors have approved them, and follows them until Companies House accepts or rejects them. You type the company\'s authentication code each time, and NewBooks never keeps it.',
+    how: 'key', may: 'tax.file', module: 'tax', id: 'COMPANIES_HOUSE_PACKAGE', testing: 'COMPANIES_HOUSE_TEST', freeTest: true,
+    live: { api: 'https://xmlgw.companieshouse.gov.uk/v1-0/xmlgw/Gateway' }, test: { api: 'https://xmlgw.companieshouse.gov.uk/v1-0/xmlgw/Gateway' },
   },
 } as const satisfies Record<string, Service>;
 export type ServiceKey = keyof typeof SERVICES;
@@ -61,7 +69,7 @@ export const isTest = (k: ServiceKey): boolean => { const s = service(k); return
 /** Why a service can't be connected from this server yet, for whoever could put it right. Null when it can. */
 export function missing(k: ServiceKey, org: Pick<Ctx['org'], 'settings'>): string | null {
   if (practises(org)) return null;
-  const s = service(k), none = [...(s.how === 'typed' ? [] : [['NEWBOOKS_KEY', (process.env.NEWBOOKS_KEY ?? '').length >= 32]]), ...(s.how === 'agree' ? [['NEWBOOKS_URL', !!process.env.NEWBOOKS_URL]] : []), ...[s.id, s.secret].filter((x) => x).map((x) => [x, !!standIn() || !!process.env[x!]])].filter(([, ok]) => !ok).map(([n]) => n as string);
+  const s = service(k), none = [...(s.how === 'typed' ? [] : [['NEWBOOKS_KEY', (process.env.NEWBOOKS_KEY ?? '').length >= 32]]), ...(s.how === 'agree' ? [['NEWBOOKS_URL', !!process.env.NEWBOOKS_URL]] : []), ...[s.id, s.secret].filter((x) => x).map((x) => [x, !!standIn() || !!process.env[x!] || (!!s.freeTest && isTest(k))])].filter(([, ok]) => !ok).map(([n]) => n as string);
   return none.length ? `Whoever runs this server has to set ${none.length > 1 ? `${none.slice(0, -1).join(', ')} and ${none.at(-1)}` : none[0]} first.` : null;
 }
 /** The address people come back to after agreeing. It has to match the one registered with each service exactly. */

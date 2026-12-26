@@ -36,6 +36,11 @@ export async function returnSent(ctx: Ctx, id: string): Promise<ReturnSent> {
   const [all, row] = await Promise.all([ctx.db.q<Online>(`${filed()} order by f.sent_at, f.id`, [ctx.org.id, id]), returnRow(ctx, id)]);
   return { all, last: all.findLast((f) => f.status !== 'refused') ?? null, closed: ctClosed(ctx), wait: waits(ctx, row.kept) };
 }
+/** Which returns HMRC has, and which have gone and aren't answered yet, for a list of years. */
+export async function returnsGone(ctx: Ctx): Promise<Map<string, 'has' | 'with'>> {
+  const all = await ctx.db.q<{ entity_id: string; status: Online['status'] }>("select entity_id, status from filings where org_id = $1 and kind = 'ct' and status <> 'refused'", [ctx.org.id]);
+  return new Map(all.map((f) => [f.entity_id, f.status === 'accepted' ? 'has' : 'with']));
+}
 /** HMRC's own service only learns the higher rate of tax on loans on that day, and refuses a return that uses it before then. */
 const waits = (ctx: Ctx, w: { loans: { lent: { owed: number; early: number }[] } } | null): string | null =>
   (w && ctx.today < LOANS_FROM && sum(w.loans.lent, (l) => l.owed - l.early) > 0 ? `HMRC's service can't take the new rate of tax on loans made since 6 April 2026 until ${longDate(LOANS_FROM)}. This return can be sent from that day.` : null);

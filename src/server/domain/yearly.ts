@@ -2,6 +2,7 @@ import { type Ctx, UserError, asSystem, inTx, need } from '../context';
 import { audit, automated, finishTasks, maybe, one, raiseTask } from '../core';
 import type { Check } from './close';
 import { company, type Details, inOffice, missing, named, type OfficerRow, officers } from './company';
+import { remind as remindHouse } from './accounts-filing';
 import { type ForAccounts, forAccounts, startReturn } from './ct-return';
 import { type Account, control, isDirectors, post } from './ledger';
 import { type AccountsIn, accountsPage, type Officer, type Small, type Told } from '../filing/accounts';
@@ -447,6 +448,7 @@ export async function approveAccounts(ctx: Ctx, id: string, x: { on: Day; by: st
     await audit(c, 'yearly_accounts', id, 'approved', `${nameOf(row)} approved by the directors on ${showDate(x.on)} and signed by ${who.name}`);
     await automated(c, 'yearly_accounts', 'yearly_accounts', id);
     await finishTasks(c, 'finish_yearly', id);
+    await remindHouse(c, id);
   });
 }
 /** Nothing that has been sent can be taken back. The database checks that as well. */
@@ -458,6 +460,7 @@ export async function undoApproval(ctx: Ctx, id: string, why: string): Promise<v
     if (row.status !== 'approved') throw new UserError('These accounts haven\'t been approved.');
     await c.db.q("update yearly_accounts set status = 'draft', figures = null, document = null, public_document = null, approved_on = null, signed_by = null, approved_by = null, approved_at = null where org_id = $1 and id = $2", [c.org.id, id]);
     await audit(c, 'yearly_accounts', id, 'reopened', `${nameOf(row)} taken back to a draft: ${why.trim()}`);
+    await remindHouse(c, id);
   });
 }
 
@@ -468,7 +471,8 @@ export async function remindYearly(c: Ctx): Promise<void> {
   if (next) await raiseTask(sys, { kind: 'start_yearly', title: `Start the yearly accounts to ${showDate(next.to)}`, detail: `Companies House needs them by ${showDate(next.due.accounts)}. The corporation tax is due by ${showDate(next.due.tax[0])}, and the tax return by ${showDate(next.due.returns)}.`, entity: 'company', entityId: c.org.id, role: 'management_accountant', due: addMonths(next.to, 3) });
   else await finishTasks(sys, 'start_yearly', c.org.id);
   for (const y of over) if (y.accounts?.status === 'draft') await raiseTask(sys, { kind: 'finish_yearly', title: `Finish the yearly accounts to ${showDate(y.to)}`, detail: `The directors have to approve them, and Companies House needs them by ${showDate(y.due.accounts)}.`, entity: 'yearly_accounts', entityId: y.accounts.id, role: 'finance_manager', due: y.due.accounts });
-  // Once the accounts are approved, each return that goes with them has to reach HMRC.
+  // Once the accounts are approved they have to reach Companies House, and each return that goes with them has to reach HMRC.
+  for (const y of over) if (y.accounts?.status === 'approved') await remindHouse(c, y.accounts.id);
   const gone = new Set((await c.db.q<{ id: string }>("select entity_id as id from filings where org_id = $1 and kind = 'ct' and status <> 'refused'", [c.org.id])).map((f) => f.id));
   for (const y of over) for (const r of y.accounts?.status === 'approved' ? y.returns : []) {
     if (gone.has(r.id)) await finishTasks(sys, 'send_return', r.id);

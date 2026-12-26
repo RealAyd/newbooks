@@ -17,13 +17,15 @@ import { showDate } from '@/lib/dates';
 const START: Partial<Record<ServiceKey, (f: FormData) => Promise<import('@/server/act').Said>>> = { hmrc_vat: connect };
 /** Services that somebody signs in to each time, and the page where they do. */
 const TYPED: Partial<Record<ServiceKey, { href: string; label: string }>> = { hmrc_online: { href: '/payroll/hmrc', label: 'Reports to HMRC' }, hmrc_ct: { href: '/yearly', label: 'Yearly accounts' } };
+/** Services whose keys are asked for on the page that first needs them. */
+const KEYED: Partial<Record<ServiceKey, { href: string; label: string; how: string }>> = { companies_house: { href: '/yearly', label: 'Yearly accounts', how: 'You give the presenter ID and code that Companies House gave you when you first send a set of accounts.' } };
 function State({ l }: { l: Link }) {
   return <><Tell tone={l.status === 'on' ? (l.problem ? 'hold' : 'good') : 'bad'}>{l.status === 'on' ? (l.practice ? 'Connected to the practice copy' : isTest(l.service) ? 'Connected for testing' : 'Connected') : 'Has to be connected again'}</Tell>
     <Facts items={[['For', l.name], ['Since', `${when(l.started_at)}${l.by ? `, by ${l.by}` : ''}`], ['Last used', l.used_at ? when(l.used_at) : 'Not yet'], !!l.ends_on && l.status === 'on' && ['Lasts until', showDate(l.ends_on)]]} />
     {l.problem && <Note tone="bad">{l.problem}</Note>}</>;
 }
 export default async function Connections() {
-  const c = await screen(), mine = (Object.keys(SERVICES) as ServiceKey[]).filter((k) => (START[k] || TYPED[k]) && hasModule(c.org, service(k).module) && allowed(c, service(k).may)), manage = allowed(c, 'settings.manage');
+  const c = await screen(), mine = (Object.keys(SERVICES) as ServiceKey[]).filter((k) => (START[k] || TYPED[k] || KEYED[k]) && hasModule(c.org, service(k).module) && allowed(c, service(k).may) && (k !== 'companies_house' || c.org.sector === 'business')), manage = allowed(c, 'settings.manage');
   if (!mine.length && !manage) redirect('/not-allowed');
   const [on, all] = await Promise.all([links(c), calls(c, 200)]), log = occasions(all).slice(0, 20);
   return <Page title={manage ? 'Settings' : 'Connections'} lead={`Other services that NewBooks works with for ${c.org.name}. Each is only used for what it says here, and you can end it at any time.`}>
@@ -32,7 +34,7 @@ export default async function Connections() {
     {mine.map((k) => { const s = service(k), has = on.filter((l) => l.service === k), why = k === 'hmrc_ct' ? ctClosed(c) : missing(k, c.org);
       return <Sect key={k} title={s.name} lead={s.what}>
         {has.map((l) => <div key={l.id} className="stack"><State l={l} /><div className="buttons">{l.status === 'lapsed' && !why && START[k] && <Form act={START[k]} className="plain-form" label={`Connect to ${l.name} again`}><Send>Connect again</Send></Form>}<Form act={end} className="plain-form" label={`Disconnect from ${l.name}`} sure={`Disconnect from ${l.name}? NewBooks can't use it again until somebody connects it.`}><input type="hidden" name="id" value={l.id} /><Send kind="plain">Disconnect</Send></Form></div></div>)}
-        {!has.length && (why ? <><Tell tone="quiet">Not available on this server yet</Tell><p className="sub">{why}</p></> : TYPED[k] ? <><Tell tone="good">Ready to use</Tell><p className="sub">There is nothing to connect.</p><div className="buttons"><Go plain href={TYPED[k].href}>{TYPED[k].label}</Go></div></> : START[k] && <Form act={START[k]} label={`Connect to ${s.name}`}><div className="buttons"><Send>{`Connect to ${s.name.replace(/ for .*/, '')}`}</Send></div></Form>)}
+        {!has.length && (why ? <><Tell tone="quiet">Not available on this server yet</Tell><p className="sub">{why}</p></> : TYPED[k] ? <><Tell tone="good">Ready to use</Tell><p className="sub">There is nothing to connect.</p><div className="buttons"><Go plain href={TYPED[k].href}>{TYPED[k].label}</Go></div></> : KEYED[k] ? <><Tell tone="quiet">Not connected yet</Tell><p className="sub">{practises(c.org) ? 'It connects by itself the first time a set of accounts is sent.' : KEYED[k].how}</p><div className="buttons"><Go plain href={KEYED[k].href}>{KEYED[k].label}</Go></div></> : START[k] && <Form act={START[k]} label={`Connect to ${s.name}`}><div className="buttons"><Send>{`Connect to ${s.name.replace(/ for .*/, '')}`}</Send></div></Form>)}
         {k === 'hmrc_vat' && !why && isTest(k) && !practises(c.org) && <Form act={check} label="Check what HMRC is told"><Device /><p className="sub">Before it takes real returns, HMRC wants to see that software tells it the right things about each device. This asks its test service about the one you are using.</p><div className="buttons"><Send kind="plain">Check what HMRC is told</Send></div></Form>}
       </Sect>; })}
     <Sect title="What has been asked lately" lead="Every call to another service is noted here, but not what was sent or received.">

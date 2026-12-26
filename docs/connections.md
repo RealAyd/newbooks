@@ -5,6 +5,8 @@ NewBooks can work with services outside it. None is connected until someone in t
 - [Before any service](#before-any-service)
 - [HMRC for VAT](#hmrc-for-vat)
 - [HMRC for payroll](#hmrc-for-payroll)
+- [HMRC for corporation tax](#hmrc-for-corporation-tax)
+- [Companies House](#companies-house)
 - [What is kept](#what-is-kept)
 - [The practice copies](#the-practice-copies)
 
@@ -62,11 +64,59 @@ There is nothing to connect. Whoever sends a report types the user ID and passwo
 
 If the connection fails before HMRC answers, NewBooks doesn't send the report again. It asks HMRC what it has, the next time somebody signs in.
 
+## HMRC for corporation tax
+
+Sends a company tax return with its computation and the accounts, once somebody at the company has declared it, and follows HMRC's answer.
+
+**NewBooks can't send a real company tax return yet, and says so on the return.** The return goes with a computation that has to use tags from a list HMRC publishes. NewBooks writes the computation in [the format HMRC prescribes](https://www.gov.uk/government/publications/hmrc-prescription-of-computations), but its tags haven't been checked against [HMRC's list](https://www.gov.uk/government/publications/taxonomies-accepted-by-hm-revenue-and-customs), because the site that holds the list wasn't answering when this was written. [tests/ct/README.md](../tests/ct/README.md) says how to finish that check and switch sending on.
+
+Until then:
+
+- Every return is worked out, shown box by box, and declared in NewBooks.
+- Its form, computation and accounts download together, for filing with other software. Recording that it went that way settles it.
+- The demonstration and trial copies send to the practice copy of HMRC, which checks the return against HMRC's own published rules.
+
+What NewBooks sends has been put through [HMRC's layout and rules for form CT600](https://www.gov.uk/government/publications/corporation-tax-technical-specifications-ct600-rim-artefacts), both the set in force now and the set for April 2027. HMRC itself has seen none of it.
+
+When sending is switched on, it uses the same arrangement as payroll: `HMRC_VENDOR_ID`, and `HMRC_ONLINE_TEST=on` for HMRC's test service. Whoever sends a return types an HMRC user ID and password that can file for the company, and NewBooks never keeps them. An accountant in practice is sent as an agent, and anybody else as the company.
+
+## Companies House
+
+Sends the yearly accounts once the directors have approved them, and asks until Companies House has accepted or rejected them.
+
+**NewBooks hasn't been tested by Companies House, and Companies House hasn't authorised it.** Software has to pass Companies House's tests before it gets a reference of its own, and a real filing has to carry that reference. These are the steps:
+
+1. Read Companies House's [notes for software developers](https://www.gov.uk/government/publications/technical-interface-specifications-for-companies-house-software/important-information-for-software-developers-read-first) and apply for a test account with the form linked there. It asks who the main contact is and which filings you want to test, which is accounts.
+2. Set `COMPANIES_HOUSE_TEST=on`. NewBooks then marks everything as a test and uses the package reference `0012`, as the test service wants.
+3. In an organisation with invented figures, approve a set of accounts. Under **Yearly accounts**, connect with the test presenter ID and code, and send them.
+4. Tell Companies House by email, at xml@companieshouse.gov.uk, that you have sent tests. It reviews them by hand, and they stay pending until it has.
+5. When it is satisfied, it gives the software a package reference. Set `COMPANIES_HOUSE_PACKAGE` to it and leave `COMPANIES_HOUSE_TEST` empty.
+
+Each organisation then needs three things, which [Companies House explains](https://www.gov.uk/guidance/using-software-to-file-your-companys-information):
+
+| What | Who has it | What NewBooks does with it |
+| --- | --- | --- |
+| A presenter ID and its authentication code | Whoever files for the company: the company itself, or its accountants. Companies House gives them out with a presenter account. | Asks Companies House whether it knows them, then keeps them locked with `NEWBOOKS_KEY`. They go with every message. |
+| The company's authentication code | The company. Companies House sends it to the registered office. | Asks for it each time accounts are sent, passes it on and never keeps it. It stands for the company's signature. |
+| An email address, if you want to give one | The presenter | Passes it on. Companies House writes to it when an answer has been waiting to be collected. |
+
+What goes is the copy for the public record, exactly as the directors approved it. A small company or micro-entity can leave its profit and loss account out of that copy, and NewBooks does unless the directors ask for it to be there.
+
+Companies House takes a filing at once or turns it away at once, and what it turns away was never delivered. It then examines what it took, which it says can take up to five days. NewBooks asks about each filing every half hour until there is an answer, and puts a rejection on somebody's list with Companies House's own reason.
+
+If the connection fails before Companies House answers, NewBooks doesn't send the accounts again. It asks Companies House what it has first. Companies House only remembers an outcome for 90 days, so after that somebody has to look on the register and say.
+
+Three things to know before relying on this:
+
+- Companies House says it plans to replace this gateway with a newer service, and has no date for that yet.
+- The name of the message is `Accounts`, as in Companies House's own example. Its specification lists the form's name, `AA`, where the others have the message's name. Only the test service can settle which it takes.
+- From April 2028, Companies House [will only take accounts from software](https://www.gov.uk/government/news/companies-house-update-to-accounts-filing-from-april-2028). Until then, accounts can also be filed on its website or on paper, and NewBooks can record that they went that way.
+
 ## What is kept
 
-- The keys a service gives out, locked with `NEWBOOKS_KEY`. Disconnecting deletes them. For VAT, people sign in on HMRC's own page and NewBooks never sees their password. For payroll reports they type it into NewBooks, which passes it on and doesn't keep it.
+- The keys a service gives out, locked with `NEWBOOKS_KEY`. Disconnecting deletes them. For VAT, people sign in on HMRC's own page and NewBooks never sees their password. For payroll reports and company tax returns they type it into NewBooks, which passes it on and doesn't keep it. The same goes for the company's authentication code at Companies House.
 - One line for each call to a service: when, what for, who asked and whether it worked. Lines are deleted after 400 days.
-- Each VAT return and payroll report exactly as it was sent, with HMRC's receipt. Nobody can change or delete these.
+- Each VAT return, payroll report, company tax return and set of accounts exactly as it was sent, with the receipt or the answer. Nobody can change or delete these. The accounts are kept with the company's authentication code struck out.
 
 ## The practice copies
 

@@ -9,7 +9,7 @@ import { listed, upper } from '@/lib/words';
 
 /** A link to one account at another service. What opens it never leaves this file. */
 export interface Link { id: string; service: ServiceKey; name: string; status: 'on' | 'lapsed' | 'off'; practice: boolean; account: string; ends_on: Day | null; settings: Record<string, any>; used_at: string | null; problem: string | null; started_at: string; ended_at: string | null; by: string | null }
-interface Keys { access?: string; renew?: string; key?: string; user?: string; password?: string }
+export interface Keys { access?: string; renew?: string; key?: string; user?: string; password?: string }
 const COLS = 'c.id, c.service, c.name, c.status, c.practice, c.account, c.ends_on, c.settings, c.used_at, c.problem, c.started_at, c.ended_at, (select u.name from users u where u.id = c.started_by) as by';
 const hash = (s: string) => createHash('sha256').update(s).digest('hex'), random = () => randomBytes(32).toString('base64url');
 const about = (ctx: Ctx, id: string) => `${ctx.org.id}/${id}`;
@@ -137,10 +137,10 @@ async function renew(ctx: Ctx, l: Open, keys: Keys): Promise<void> {
   await free(); throw new Outside(`${s.name} couldn't renew this connection just now. Try again in a few minutes.`, r.status);
 }
 /** Calls the service on the other end of a link, with its key. A key that has stopped working early is renewed once. */
-export async function call(ctx: Ctx, id: string, a: Omit<Ask, 'url' | 'practice' | 'connectionId'> & { path: string }, header = (k: Keys): Record<string, string> => ({ authorization: `Bearer ${k.access ?? k.key}` })): Promise<Answer> {
+export async function call(ctx: Ctx, id: string, a: Omit<Ask, 'url' | 'practice' | 'connectionId'> & { path: string; /** For a service that wants its keys inside what is sent, and not beside it. */ write?: (k: Keys) => string }, header = (k: Keys): Record<string, string> => ({ authorization: `Bearer ${k.access ?? k.key}` })): Promise<Answer> {
   for (let stale: string | undefined; ;) {
-    const { l, keys } = await keysOf(ctx, id, stale), { path, ...rest } = a;
-    const r = await reach(ctx, l.service, { ...rest, url: `${placeOf(l.service, l.practice).api}${path}`, practice: l.practice, connectionId: id, headers: { ...a.headers, ...header(keys) } });
+    const { l, keys } = await keysOf(ctx, id, stale), { path, write, ...rest } = a;
+    const r = await reach(ctx, l.service, { ...rest, ...(write && { text: write(keys) }), url: `${placeOf(l.service, l.practice).api}${path}`, practice: l.practice, connectionId: id, headers: { ...a.headers, ...(write ? {} : header(keys)) } });
     if (r.status !== 401) { await ctx.db.q('update connections set used_at = nb_now(), problem = null where org_id = $1 and id = $2', [ctx.org.id, id]); return r; }
     if (stale || !keys.renew) return lapse(ctx, l, `${service(l.service).name} no longer lets NewBooks in, because the agreement ended or was withdrawn.`);
     stale = keys.access;

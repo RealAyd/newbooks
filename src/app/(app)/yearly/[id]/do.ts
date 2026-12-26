@@ -1,11 +1,13 @@
 'use server';
 import { act, type Said } from '@/server/act';
 import { UserError } from '@/server/context';
+import { type Filed, accountsElsewhere, askHouse, connectHouse, isLost, sayHouseHas, sendAccounts } from '@/server/domain/accounts-filing';
 import { type Before, POLICIES, type Start, approveAccounts, dropAccounts, postDeferred, postTax, rowOf, saveBefore, saveKind, saveQuestions, undoApproval } from '@/server/domain/yearly';
 import type { Told } from '@/server/filing/accounts';
 import type { Amounts } from '@/server/filing/figures';
 import { HEADINGS, type Heading } from '@/server/filing/headings';
 import { money } from '@/lib/money';
+import { upper } from '@/lib/words';
 
 /** Whole pounds as somebody typed them. An empty box is nothing. */
 const whole = (typed: string | undefined, label: string, signed = false): number => {
@@ -69,4 +71,29 @@ export async function before(f: FormData): Promise<Said> {
     await saveBefore(c, id, b, start);
     return { go: `/yearly/${id}`, said: 'Last year\'s figures are saved.' };
   });
+}
+
+/** What came of accounts that were sent, in a sentence. */
+function came(f: Filed): string | { wrong: string } {
+  if (f.status === 'accepted') return `Companies House has accepted the ${f.title}.`;
+  if (f.status === 'refused') return { wrong: `${upper(f.title)}: ${f.problem}` };
+  if (isLost(f)) return { wrong: `It isn't known yet whether Companies House has the ${f.title}. ${f.problem ?? ''}`.trim() };
+  return f.answer.parked ? { wrong: f.problem ?? '' } : `Companies House has the ${f.title} and is examining them, which can take a few days. NewBooks goes on asking.`;
+}
+/** Keeps the presenter's ID and code that Companies House gave. The code is used exactly as it was typed. */
+export async function house(f: FormData): Promise<Said> {
+  return act(f, async (c, v) => { await connectHouse(c, { presenter: v.text('presenter'), code: String(f.get('presenter_code') ?? ''), email: v.text('email') }); return 'Companies House knows that presenter ID and code. They are kept sealed, and the accounts can be sent.'; });
+}
+export async function file(f: FormData): Promise<Said> {
+  return act(f, async (c, v) => came(await sendAccounts(c, v.id(), { code: String(f.get('company_code') ?? '') })));
+}
+export async function filedElsewhere(f: FormData): Promise<Said> {
+  return act(f, async (c, v) => { await accountsElsewhere(c, v.id()); return 'Recorded that the accounts were filed at Companies House another way.'; });
+}
+export async function houseAsk(f: FormData): Promise<Said> {
+  return act(f, async (c, v) => { const { last, all } = await askHouse(c, v.id()), now = last ?? all.at(-1); return now ? came(now) : 'Nothing has been sent.'; });
+}
+/** Somebody has asked Companies House themselves whether it has accounts whose answer never came. */
+export async function houseHas(f: FormData): Promise<Said> {
+  return act(f, async (c, v) => { const yes = v.text('has') === 'yes'; await sayHouseHas(c, v.id('filing'), yes); return yes ? 'Recorded that Companies House has them.' : 'Recorded that Companies House doesn\'t have them. They can be sent again.'; });
 }

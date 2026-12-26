@@ -72,7 +72,7 @@ export const MODULES = {
   contracts: { name: 'Contracts', what: 'Register, notice dates, renewal decisions and licence use' },
   assets: { name: 'Assets', what: 'Register, depreciation, verification and disposal' },
   payroll: { name: 'Payroll', what: 'Pay, PAYE, pensions, statutory pay, payslips, and what is owed to HMRC' },
-  tax: { name: 'Tax', what: 'VAT return workings and corporation tax estimate' },
+  tax: { name: 'Tax', what: 'VAT returns, the corporation tax estimate, and a company\'s yearly accounts and tax return' },
   education: { name: 'Education', what: 'Restricted funds and individually assessed bursaries' },
   audit: { name: 'Audit', what: 'Evidence retrieval, sampling and audit requests' },
   migration: { name: 'Migration', what: 'Opening balances and open items, rehearsed before they are committed' },

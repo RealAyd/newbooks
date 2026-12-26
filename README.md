@@ -83,6 +83,7 @@ To see it with records of your own, choose **Set up a new organisation** on the 
 | Contracts | Notice dates, renewal decisions and licences nobody uses |
 | Assets | Register, depreciation, checks and disposals |
 | Tax | VAT returns that go to HMRC once somebody confirms them, and a corporation tax estimate with every step shown |
+| Year end | Yearly accounts for a micro-entity or a small company, made from the ledger and kept exactly as the directors approved them. The company tax return comes from the same figures, with every step and form CT600 box by box. Approved accounts go to Companies House, and NewBooks asks until it has accepted them. |
 | Education | Restricted funds, and 16 to 19 bursaries assessed one by one |
 | Audit | Evidence for any transaction, samples and requests |
 | Moving in | Opening balances and unfinished business from another system, rehearsed until they agree, with a trial copy to use first |
@@ -105,13 +106,14 @@ NewBooks answers common questions with its own rules. With Claude connected, peo
 
 ## What it doesn't do
 
-- **Filing, apart from VAT and payroll.** Corporation tax returns go from other software, and nothing is sent to Companies House or the Department for Education. VAT returns and payroll reports only reach HMRC once whoever runs NewBooks has [registered it there](docs/connections.md). HMRC hasn't tested or approved it. Until that is done, each pay day has to be reported from other software.
+- **Filing, until it has been registered.** VAT returns and payroll reports only reach HMRC, and accounts only reach Companies House, once whoever runs NewBooks has [registered it with each](docs/connections.md). Neither has tested or approved it. Until that is done, each pay day has to be reported from other software, and accounts filed another way.
+- **Sending a company tax return.** NewBooks prepares it and you declare it, but [a real one can't be sent yet](docs/connections.md#hmrc-for-corporation-tax). Its form, computation and accounts download together for other software. Nothing goes to the Department for Education.
 - **Pensions for teachers and council staff.** Teachers' Pensions and the Local Government Pension Scheme go by bands of salary, which NewBooks doesn't hold. Schools can turn payroll off and keep posting a journal.
 - **Moving money.** You pay an approved run at your bank, using the list NewBooks gives you, then record it as paid.
 - **Live bank feeds.** Statements are imported as CSV files.
 - **Direct links to other systems**, such as HR, payment providers or other accounting software. Records come in as CSV files.
 - **Stock control, and currencies other than sterling.**
-- **Statutory accounts** in the format Companies House takes.
+- **Accounts for anything but a small private company.** Groups, charities, academy trusts and companies that need an audit follow other rules.
 
 [UK rules in NewBooks](docs/uk-rules.md) lists every tax and funding rule it uses, with the source, and the ones it leaves out.
 
@@ -189,6 +191,8 @@ It is a [Next.js](https://nextjs.org) application in TypeScript. On your own com
 | --- | --- |
 | `src/server/domain` | The rules: buying, paying, getting paid, bank, budgets, tax, month end and the rest |
 | `src/server/payroll` | Pay, tax and National Insurance worked out from HMRC's figures, with nothing to do with the database |
+| `src/server/filing` | Yearly accounts, the company tax return and its computation, worked out and written the same way |
+| `src/server/connect` | Other services: their keys, every call to them, and a practice copy of each |
 | `src/server/db/migrations` | The tables, and what the database itself refuses |
 | `src/server/reports` | Reports, the monthly pack, and explanations of differences |
 | `src/server/assistant` | Questions and answers, with and without Claude |
@@ -201,9 +205,10 @@ npm run typecheck
 npm test
 npm run build && npm run e2e
 npm run check:hmrc
+npm run check:house
 ```
 
-`check:hmrc` puts payroll reports through HMRC's own layout and checks, and needs [Python with `lxml`](tests/hmrc/README.md). The browser stories need Chromium, which `npx playwright install chromium` fetches. They run on 25 December 2026 whatever the date is, on records of their own.
+`check:hmrc` puts payroll reports and company tax returns through HMRC's own layouts and checks, and `check:house` does the same for what goes to Companies House. Both need [Python with `lxml`](tests/hmrc/README.md). The browser stories need Chromium, which `npx playwright install chromium` fetches. They run on 25 December 2026 whatever the date is, on records of their own.
 
 `TEST_POSTGRES=postgres://user@localhost:5432/postgres npm test` runs the tests on a real server instead. Each file creates its own database there and removes it afterwards.
 

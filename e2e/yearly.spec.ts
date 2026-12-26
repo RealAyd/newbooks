@@ -81,6 +81,21 @@ test('the directors\' approval is recorded, and from then on nothing in the acco
   await tom.goto(`${accounts}/questions`); await expect(tom.locator('.note')).toContainText('The directors have approved these accounts, so the answers can\'t change.');
   // The months of that year that nothing was posted to were closed with it.
   await grace.goto('/yearly'); await expect(grace.getByRole('row', { name: /1 Apr 2025 to 31 Mar 2026/ })).toContainText('Approved by the directors');
+  // Getting them to Companies House is on her list from that moment, with the day they are needed.
+  await grace.goto('/work'); await expect(grace.locator('.work li', { hasText: 'Send the accounts to 31 Mar 2026 to Companies House' })).toContainText('Companies House needs them by 31 Dec 2026');
+});
+
+test('the approved accounts go to the practice copy of Companies House, which accepts them', async () => {
+  await tom.goto(accounts); await expect(tom.locator('#house')).toContainText('Somebody who may file returns sends them.'); await expect(tom.getByRole('button', { name: 'Send the accounts to Companies House' })).toHaveCount(0);
+  await grace.goto('/work'); await grace.getByRole('link', { name: 'Send the accounts to 31 Mar 2026 to Companies House' }).click();
+  const house = grace.locator('#house');
+  await expect(house).toContainText('Companies House needs them by 31 Dec 2026. It charges a penalty when they are late, and accounts that it rejects after that day count as late, so send them in good time.'); await expect(house).toContainText('This is a demonstration, so the accounts go to a practice copy of Companies House');
+  yes(grace); await grace.getByRole('button', { name: 'Send the accounts to Companies House' }).click(); await said(grace, 'Companies House has accepted the accounts to 31 Mar 2026.');
+  await expect(house).toContainText('to the practice copy of Companies House'); await expect(house).toContainText('Accepted'); await expect(house).toContainText(/Companies House received them on 25 Dec 2026 at \d\d:\d\d and has accepted them\. Its submission number is [0-9A-Z]{6}, and the message that carried it was number \d+\./);
+  // Nothing more is asked for, and what was filed can't be taken back.
+  await expect(grace.getByRole('button', { name: 'Send the accounts to Companies House' })).toHaveCount(0); await expect(grace.getByRole('button', { name: 'They were filed another way' })).toHaveCount(0); await expect(grace.getByRole('button', { name: 'Take the approval back' })).toHaveCount(0);
+  await grace.goto('/yearly'); await expect(grace.getByRole('row', { name: /1 Apr 2025 to 31 Mar 2026/ })).toContainText('Filed at Companies House');
+  await grace.goto('/work'); await expect(grace.locator('.work li', { hasText: 'Companies House' })).toHaveCount(0);
 });
 
 test('the return is declared by a director and goes to the practice copy of HMRC', async () => {
@@ -104,10 +119,14 @@ test('the return, its computation and the accounts can be taken away', async () 
   await grace.goto('/work'); await expect(grace.locator('.work li', { hasText: /yearly accounts|tax return/i })).toHaveCount(0);
 });
 
-test('corporation tax is listed among the connections, as something that needs no connecting', async () => {
+test('corporation tax and Companies House are listed among the connections', async () => {
   await grace.goto('/settings/connections');
   const ct = grace.locator('section', { has: grace.getByRole('heading', { name: 'HMRC for corporation tax' }) });
   await expect(ct).toContainText('Ready to use'); await expect(ct.getByRole('link', { name: 'Yearly accounts' })).toBeVisible();
+  // Sending the accounts connected the practice copy, and every call to it is in the list, without what was sent.
+  const house = grace.locator('section', { has: grace.getByRole('heading', { name: 'Companies House', exact: true }) });
+  await expect(house).toContainText('Connected to the practice copy'); await expect(house.getByRole('button', { name: 'Disconnect' })).toBeVisible();
+  await expect(grace.getByRole('table', { name: 'Calls to other services' }).getByRole('row', { name: /Companies House/ }).first()).toContainText(/the accounts|what became of the accounts/);
 });
 
 test('somebody who has no business with the accounts can\'t see them', async () => {

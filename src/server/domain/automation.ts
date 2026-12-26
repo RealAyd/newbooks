@@ -13,6 +13,7 @@ import { remindOwed } from './pay-owed';
 import { paperwork } from './pay-papers';
 import { remindHmrc } from './paye-filing';
 import { remindYearly } from './yearly';
+import { tendAllAccounts } from './accounts-filing';
 import { chaseAll } from './online';
 import { deliver, mailReady } from './mail';
 import { daysBetween, showDate, today, weekday } from '@/lib/dates';
@@ -95,6 +96,7 @@ export function startRounds(open: () => Promise<Db>): void {
       if (r.done || r.failed) console.log(`Daily round: ${r.done} done, ${r.failed} failed.`);
       await resend(d);
       await chaseAll(d);
+      await tendAllAccounts(d);
     } catch (e) { console.error('The daily round could not start', e); } finally { busy = false; }
   };
   setTimeout(() => { void tick(); setInterval(() => void tick(), 600_000).unref(); }, 60_000).unref();
