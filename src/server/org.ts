@@ -197,24 +197,25 @@ export async function saveOrg(ctx: Ctx, o: { name: string; vatNumber: string; co
   });
 }
 /** Changes an account, or adds one with its own place in the ledger. */
-export async function saveBank(ctx: Ctx, id: string | null, b: { name: string; sortCode: string; accountNumber: string }): Promise<void> {
+export async function saveBank(ctx: Ctx, id: string | null, b: { name: string; sortCode: string; accountNumber: string }): Promise<string> {
   need(ctx, 'settings.manage');
   const sc = b.sortCode.replace(/\D/g, ''), an = b.accountNumber.replace(/\D/g, '');
   if (!b.name.trim()) throw new UserError('Name the account.');
   if ((sc && sc.length !== 6) || (an && an.length !== 8)) throw new UserError('A sort code has six digits and an account number has eight.');
-  await inTx(ctx, async (c) => {
+  return inTx(ctx, async (c) => {
     if (!id) {
       const used = new Set((await c.db.q<{ code: string }>("select code from accounts where org_id = $1 and code between '1200' and '1299'", [c.org.id])).map((a) => a.code)), code = Array.from({ length: 100 }, (_, i) => String(1200 + i)).find((k) => Number(k) % 10 === 0 && !used.has(k)) ?? Array.from({ length: 100 }, (_, i) => String(1200 + i)).find((k) => !used.has(k));
       if (!code) throw new UserError('Every account code from 1200 to 1299 is in use.');
       const [a] = await c.db.q("insert into accounts (org_id, code, name, type, fs_line, control, ct_treatment) values ($1,$2,$3,'asset','cash','bank','allowable') returning id", [c.org.id, code, b.name.trim()]);
       const [n] = await c.db.q('insert into bank_accounts (org_id, name, sort_code, account_number, account_id) values ($1,$2,$3,$4,$5) returning id', [c.org.id, b.name.trim(), sc || null, an || null, a.id]);
       await audit(c, 'bank_account', n.id, 'added', `${b.name.trim()} added, as ${code} in the ledger`);
-      return;
+      return n.id as string;
     }
     const was = await one(c, 'select * from bank_accounts where org_id = $1 and id = $2 for update', [c.org.id, id]);
     await c.db.q('update bank_accounts set name = $2, sort_code = $3, account_number = $4 where id = $1', [id, b.name.trim(), sc || null, an || null]);
     await c.db.q('update accounts set name = $2 where id = $1 and name = $3', [was.account_id, b.name.trim(), was.name]);
     await audit(c, 'bank_account', id, 'updated', `Details of ${b.name.trim()} changed`, { was: { name: was.name, sortCode: was.sort_code, accountNumber: was.account_number } });
+    return id;
   });
 }
 export interface Department { id: string; code: string; name: string; manager_user_id: string | null; manager?: string | null }

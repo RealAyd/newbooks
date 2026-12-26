@@ -19,7 +19,8 @@ const START: Partial<Record<ServiceKey, (f: FormData) => Promise<import('@/serve
 const TYPED: Partial<Record<ServiceKey, { href: string; label: string }>> = { hmrc_online: { href: '/payroll/hmrc', label: 'Reports to HMRC' }, hmrc_ct: { href: '/yearly', label: 'Yearly accounts' } };
 /** Services whose keys are asked for on the page that first needs them. */
 const KEYED: Partial<Record<ServiceKey, { href: string; label: string; how: string }>> = { companies_house: { href: '/yearly', label: 'Yearly accounts', how: 'You give the presenter ID and code that Companies House gave you when you first send a set of accounts.' }, bank_feed: { href: '/banking/feeds', label: 'Bank feeds', how: 'Each bank is connected from the page for bank feeds, where you also say which account is which.' },
-  xero: { href: '/migration', label: 'Move records in', how: 'It is connected from a move that leaves Xero, and NewBooks ends it once the balances are loaded.' } };
+  xero: { href: '/migration', label: 'Move records in', how: 'It is connected from a move that leaves Xero, and NewBooks ends it once the balances are loaded.' },
+  stripe: { href: '/banking/feeds', label: 'Bank feeds', how: 'You paste a key that can only read on the page for bank feeds, and say which bank account Stripe pays out to.' } };
 function State({ l }: { l: Link }) {
   return <><Tell tone={l.status === 'on' ? (l.problem ? 'hold' : 'good') : 'bad'}>{l.status === 'on' ? (l.practice ? 'Connected to the practice copy' : isTest(l.service) ? 'Connected for testing' : 'Connected') : 'Has to be connected again'}</Tell>
     <Facts items={[['For', l.name], ['Since', `${when(l.started_at)}${l.by ? `, by ${l.by}` : ''}`], ['Last used', l.used_at ? when(l.used_at) : 'Not yet'], !!l.ends_on && l.status === 'on' && ['Lasts until', showDate(l.ends_on)]]} />

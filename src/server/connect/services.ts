@@ -63,6 +63,11 @@ export const SERVICES = {
     scope: 'offline_access accounting.reports.trialbalance.read accounting.settings.read accounting.contacts.read accounting.invoices.read accounting.payments.read',
     live: { agree: 'https://login.xero.com/identity/connect/authorize', token: 'https://identity.xero.com/connect/token', api: 'https://api.xero.com' },
   },
+  // Card payments. Each organisation pastes a key of its own that can only read, so whoever runs the server registers nothing.
+  stripe: {
+    name: 'Stripe', what: 'Brings in each card payment, fee and payout from Stripe every morning, so that a payout is explained without anybody running a report. You paste a key that can only read, and nothing here can take or move money.',
+    how: 'key', may: 'settings.manage', module: 'banking', live: { api: 'https://api.stripe.com' },
+  },
   // Companies House gives a presenter an ID and a code, which are kept sealed, and gives the software a package reference once it has been tested.
   companies_house: {
     name: 'Companies House', what: 'Sends the yearly accounts once the directors have approved them, and follows them until Companies House accepts or rejects them. You type the company\'s authentication code each time, and NewBooks never keeps it.',

@@ -1,6 +1,6 @@
 import Link from 'next/link';
-import { connect, fetchNow, look, place, stop, unplace } from './do';
-import { Field, Form, Over, Send } from '@/components/form';
+import { cards, connect, fetchNow, look, noCards, place, stop, unplace } from './do';
+import { Field, Form, Over, Secret, Send } from '@/components/form';
 import { Options } from '@/components/lines';
 import { when } from '@/components/trail';
 import { Empty, Facts, Go, Note, Page, Sect, Tell } from '@/components/ui';
@@ -8,9 +8,9 @@ import { bankList } from '@/server/choices';
 import { PROVIDER } from '@/server/connect/bank-feed';
 import { practises } from '@/server/connect/services';
 import { allowed } from '@/server/context';
-import { type BankLink, type Feed, bankLinks, feedsClosed } from '@/server/domain/feeds';
+import { type BankLink, type Feed, bankLinks, cardLink, cardsClosed, feedsClosed, isCardBalance } from '@/server/domain/feeds';
 import { screen } from '@/server/session';
-import { showDate } from '@/lib/dates';
+import { showDate, startOfMonth } from '@/lib/dates';
 import { money } from '@/lib/money';
 
 const numbers = (f: Feed): string => [f.sort_code?.replace(/(\d\d)(\d\d)(\d\d)/, '$1-$2-$3'), f.account_number].filter(Boolean).join(' ');
@@ -21,8 +21,10 @@ function State({ b }: { b: BankLink }) {
   return <Tell tone={b.left !== null && b.left <= 14 ? 'hold' : 'good'}>{l.practice ? 'Connected to the practice bank' : 'Connected'}</Tell>;
 }
 export default async function Feeds() {
-  const c = await screen('bank.view', 'banking'), [all, banks] = await Promise.all([bankLinks(c), bankList(c)]), manage = allowed(c, 'settings.manage'), process = allowed(c, 'bank.process'), closed = feedsClosed(c), practice = practises(c.org);
-  const name = new Map(banks.map((b) => [b.id, b.label])), taken = new Set(all.flatMap((b) => b.feeds.map((f) => f.bank_account_id))), free = banks.filter((b) => !taken.has(b.id)), fed = all.some((b) => b.link.status === 'on' && !b.over && b.feeds.some((f) => f.bank_account_id));
+  const c = await screen('bank.view', 'banking'), [all, every, card] = await Promise.all([bankLinks(c), bankList(c), cardLink(c)]), manage = allowed(c, 'settings.manage'), process = allowed(c, 'bank.process'), closed = feedsClosed(c), practice = practises(c.org);
+  // The balance at Stripe is kept as a bank account, but it isn't one that a bank's lines could go to, even after Stripe is stopped.
+  const banks = every.filter((b) => b.id !== card?.bank?.id && !isCardBalance({ name: b.label })), cardsOn = card?.link.status === 'on', noCard = cardsClosed(c);
+  const name = new Map(every.map((b) => [b.id, b.label])), taken = new Set(all.flatMap((b) => b.feeds.map((f) => f.bank_account_id))), free = banks.filter((b) => !taken.has(b.id)), fed = cardsOn || all.some((b) => b.link.status === 'on' && !b.over && b.feeds.some((f) => f.bank_account_id));
   return <Page title="Bank feeds" back={{ href: '/banking', label: 'Bank accounts' }} actions={process && fed && <Form act={fetchNow} className="plain-form" label="Fetch the latest lines"><Send kind="plain">Fetch the latest lines</Send></Form>}
     lead={`Once somebody has agreed at the bank, its lines come here by themselves every morning. NewBooks reads them through ${PROVIDER}, which the Financial Conduct Authority has authorised to. Nothing here can move money.`}>
     {practice && <Note>{`${c.org.settings.trial ? 'This is a trial copy' : 'This is a demonstration'}, so the bank is a practice copy that is part of NewBooks. `}<Link href="/connect/practice/bank">Make something happen at the practice bank</Link></Note>}
@@ -48,5 +50,19 @@ export default async function Feeds() {
     {manage && !closed && <Sect title={all.length ? 'Connect another bank' : 'Connect a bank'} lead={practice ? 'You agree on a practice page, and the practice bank shares the accounts that are kept here.' : `You choose your bank on ${PROVIDER}'s page and sign in to it there. NewBooks never sees what you sign in with. The bank then lets its accounts be read for 90 days, and NewBooks asks you before that ends.`}>
       <Form act={connect} label="Connect a bank"><div className="buttons"><Send>Connect a bank</Send></div></Form></Sect>}
     {!manage && !all.length && !closed && <p className="sub">Somebody who manages settings can connect a bank.</p>}
+    <Sect title="Card payments through Stripe" lead="The balance at Stripe is kept here as an account of its own, and everything that changes it is a line on its statement. So an invoice paid by card is marked paid in full, Stripe's fee goes to bank charges, and a payout is matched to the line it makes at your bank. Nobody has to run a report to explain a payout.">
+      {card && <>
+        <Tell tone={cardsOn ? (card.feed?.problem ? 'hold' : 'good') : 'bad'}>{cardsOn ? (card.link.practice ? 'Connected to the practice copy of Stripe' : card.link.name === 'Stripe' ? 'Connected' : 'Connected, in test mode') : 'Needs a new key'}</Tell>
+        <Facts items={[['Since', `${when(card.link.started_at)}${card.link.by ? `, by ${card.link.by}` : ''}`], !!card.bank && ['Kept here as', <Link key="b" href={`/banking?account=${card.bank.id}`}>{name.get(card.bank.id) ?? card.bank.name}</Link>], !!card.feed?.from_day && ['From', showDate(card.feed.from_day)], !!card.feed?.fetched_at && ['Last read', when(card.feed.fetched_at)], card.feed?.balance != null && ['Stripe says it holds', money(card.feed.balance)]]} />
+        {(card.link.problem ?? card.feed?.problem) && <Note tone="bad">{card.link.problem ?? card.feed?.problem}</Note>}
+        {manage && cardsOn && <Over label="Stop reading Stripe" title="Stripe" lead="NewBooks forgets the key, and nothing more comes. What came stays. Delete the key at Stripe as well, so that it is worth nothing anywhere."><Form act={noCards} label="Stop reading Stripe"><div className="buttons"><Send kind="stop">Stop reading Stripe</Send></div></Form></Over>}
+      </>}
+      {!cardsOn && (noCard ? <Note tone="hold">{`Stripe can't be connected from this server yet. ${noCard}`}</Note> : manage ? <Form act={cards} label="Connect Stripe" className="form">
+        {practice && <p className="sub">This is a demonstration, so Stripe is a practice copy that is part of NewBooks. Type any made-up key that starts rk_test_, such as rk_test_practice123.</p>}
+        <Secret label="Restricted key from Stripe" name="key" apart hint="Make it at Stripe, with read access to the balance, balance transactions and charges, and nothing more. It starts rk_live_. NewBooks only ever reads with it, and won't take a secret key, which could do anything." />
+        <div className="row"><Field label="The bank account that Stripe pays out to"><select name="to" defaultValue={banks[0]?.id ?? ''}><Options list={banks} /><option value="">Not one that is kept here</option></select></Field>
+          <Field label="Bring in what happened from" hint="Everything that changed the balance since this day"><input type="date" name="from" defaultValue={card?.feed?.from_day ?? startOfMonth(c.today)} max={c.today} required /></Field></div>
+        <div className="buttons"><Send>{card ? 'Connect Stripe again' : 'Connect Stripe'}</Send></div></Form> : <p className="sub">Somebody who manages settings can connect Stripe.</p>)}
+    </Sect>
   </Page>;
 }

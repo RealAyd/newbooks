@@ -128,8 +128,8 @@ async function lapse(ctx: Ctx, l: { id: string; service: ServiceKey; name: strin
     const done = await c.db.q("update connections set status = 'lapsed', secret = null, expires_at = null, renewing_at = null, problem = $3 where org_id = $1 and id = $2 and status = 'on' returning id", [c.org.id, l.id, why]);
     if (!done.length) return;
     await audit(c, 'connection', l.id, 'lapsed', `${l.name}: ${why}`);
-    // A bank is connected again from the page for bank feeds, so that is where its task leads.
-    await raiseTask(c, { kind: 'reconnect', title: `Connect to ${l.name} again`, detail: why, entity: service(l.service).days ? 'bank_link' : 'connection', entityId: l.id, role: (await roleFor(c, 'finance_manager', [], service(l.service).may)) ?? 'finance_manager', high: true });
+    // A bank, and Stripe, are connected again from the page for bank feeds, so that is where the task leads.
+    await raiseTask(c, { kind: 'reconnect', title: `Connect to ${l.name} again`, detail: why, entity: service(l.service).days || l.service === 'stripe' ? 'bank_link' : 'connection', entityId: l.id, role: (await roleFor(c, 'finance_manager', [], service(l.service).may)) ?? 'finance_manager', high: true });
   });
   throw new UserError(`${why} Connect to ${l.name} again.`);
 }

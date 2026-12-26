@@ -1,6 +1,6 @@
 'use server';
 import { act, type Said } from '@/server/act';
-import { carryBankOn, connectBank, fetchFeeds, lookAt, placeFeed, stopBank, unplaceFeed } from '@/server/domain/feeds';
+import { carryBankOn, connectBank, connectCards, fetchFeeds, lookAt, placeFeed, stopBank, stopCards, unplaceFeed } from '@/server/domain/feeds';
 import { whereFrom } from '@/server/visitor';
 import { showDate } from '@/lib/dates';
 
@@ -38,4 +38,11 @@ export async function stop(f: FormData): Promise<Said> {
 /** Asks the bank again which accounts it shares, for when it has a new one or the first look didn't work. */
 export async function look(f: FormData): Promise<Said> {
   return act(f, async (c, v) => { const b = await lookAt(c, v.id(), await whereFrom()); return `${b.link.name} shares ${plural(b.feeds.length, 'account')}.`; });
+}
+/** Connects Stripe with a key that somebody made there, which can only read. */
+export async function cards(f: FormData): Promise<Said> {
+  return act(f, async (c, v) => connectCards(c, { key: v.need('key', 'The key from Stripe'), payoutsTo: v.idOrNone('to'), from: v.day('from', 'The first day to bring in') }));
+}
+export async function noCards(f: FormData): Promise<Said> {
+  return act(f, async (c) => { await stopCards(c); return 'Stopped, and NewBooks has forgotten the key. Delete the key at Stripe as well, so that it is worth nothing anywhere. What came stays.'; });
 }

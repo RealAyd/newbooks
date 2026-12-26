@@ -79,7 +79,7 @@ To see it with records of your own, choose **Set up a new organisation** on the 
 | Paying suppliers | Invoices read and matched line by line, payment runs, remittances and answers to suppliers' questions |
 | Getting paid | Invoices, reminders, disputes, credit notes and matching what customers pay |
 | Payroll | Pay, PAYE, National Insurance, workplace pensions, sick and family pay, student loans and court orders. Payslips, P45s and P60s go to people by themselves, and every figure shows how it was worked out. Each report for HMRC is ready as soon as pay is approved. |
-| Bank | Lines that come from the bank by themselves each morning, or from a statement file. Matching, and a cash forecast from what is already known |
+| Bank | Lines that come from the bank by themselves each morning, or from a statement file. Card payments, fees and payouts from Stripe. Matching, and a cash forecast from what is already known |
 | Planning | Budgets, transfers, commitments, forecasts and what-if scenarios |
 | Contracts | Notice dates, renewal decisions and licences nobody uses |
 | Assets | Register, depreciation, checks and disposals |
@@ -112,7 +112,8 @@ NewBooks answers common questions with its own rules. With Claude connected, peo
 - **Sending a company tax return.** NewBooks prepares it and you declare it, but [a real one can't be sent yet](docs/connections.md#hmrc-for-corporation-tax). Its form, computation and accounts download together for other software. Nothing goes to the Department for Education.
 - **Pensions for teachers and council staff.** Teachers' Pensions and the Local Government Pension Scheme go by bands of salary, which NewBooks doesn't hold. Schools can turn payroll off and keep posting a journal.
 - **Moving money.** You pay an approved run at your bank, using the list NewBooks gives you, then record it as paid.
-- **Direct links to other systems**, apart from a bank and [reading a move from Xero](docs/connections.md#xero), which whoever runs NewBooks has to register for first. Nothing comes straight from HR software, payment providers, QuickBooks or Sage. Their records come in as CSV files.
+- **Direct links to other systems**, apart from a bank, [reading a move from Xero](docs/connections.md#xero) and [card payments from Stripe](docs/connections.md#stripe). The first two need whoever runs NewBooks to register first. Nothing comes straight from HR software, QuickBooks, Sage or any other payment provider. Their records come in as CSV files.
+- **Taking payments.** NewBooks reads what Stripe has taken. It doesn't make payment links or charge cards.
 - **Stock control, and currencies other than sterling.**
 - **Accounts for anything but a small private company.** Groups, charities, academy trusts and companies that need an audit follow other rules.
 

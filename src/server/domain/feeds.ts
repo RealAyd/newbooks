@@ -2,8 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { type Ctx, UserError, asSystem, inTx, need } from '../context';
 import { audit, automated, finishTasks, maybe, one, raiseTask } from '../core';
 import { type Asker, FeedTrouble, PROVIDER, type TheirLine, accountsAt, agreement, balanceOf, carryOn, forget, linesOf } from '../connect/bank-feed';
-import { type Link, begin, described, disconnect, linkOf, links, stopped } from '../connect/links';
-import { PRACTICE, missing } from '../connect/services';
+import { type Link, begin, connectWith, described, disconnect, linkOf, links, stopped } from '../connect/links';
+import { PRACTICE, missing, practises } from '../connect/services';
+import { FEE, PAYOUT, balanceAt, movementsOf, tryKey } from '../connect/stripe';
+import { saveBank } from '../org';
 import { type BankAccount, autoMatch, bankAccounts } from './banking';
 import { type Day, addDays, daysBetween, isDay, showDate } from '@/lib/dates';
 import { money } from '@/lib/money';
@@ -32,6 +34,11 @@ const state = (ctx: Ctx, link: Link, feeds: Feed[]): BankLink => ({ link, feeds:
 export async function bankLinks(ctx: Ctx): Promise<BankLink[]> {
   const [all, feeds] = await Promise.all([links(ctx, 'bank_feed'), ctx.db.q<Feed>(`${FEEDS} order by f.name, f.their_id`, [ctx.org.id])]);
   return all.map((l) => state(ctx, l, feeds));
+}
+/** Everything that puts lines on a statement by itself: the banks, and the balance at Stripe, which is read as a statement too. */
+async function sources(ctx: Ctx): Promise<BankLink[]> {
+  const [all, feeds] = await Promise.all([links(ctx), ctx.db.q<Feed>(`${FEEDS} order by f.name, f.their_id`, [ctx.org.id])]);
+  return all.filter((l) => l.service === 'bank_feed' || l.service === 'stripe').map((l) => state(ctx, l, feeds));
 }
 export async function bankLink(ctx: Ctx, id: string): Promise<BankLink> {
   const link = await linkOf(ctx, id);
@@ -166,20 +173,22 @@ export interface Fetched { added: number; matched: number; /** Why nothing came,
 /** Fetches one account's new lines and its balance, matches what it can, and keeps what the bank said when it said no. */
 async function fetchOne(ctx: Ctx, f: Pick<Feed, 'id' | 'connection_id' | 'their_id' | 'bank_account_id' | 'from_day' | 'fetched_to'>, by?: Asker): Promise<Fetched> {
   if (!f.bank_account_id || !f.from_day) return { added: 0, matched: 0, problem: null };
-  const to = ctx.today, wanted = f.fetched_to ? addDays(f.fetched_to, -AGAIN) : f.from_day;
+  const to = ctx.today, wanted = f.fetched_to ? addDays(f.fetched_to, -AGAIN) : f.from_day, cards = (await linkOf(ctx, f.connection_id))?.service === 'stripe';
   let from = wanted < f.from_day ? f.from_day : wanted, lines: TheirLine[], gap: [Day, Day] | null = null;
   try {
-    try { lines = await linesOf(ctx, f.connection_id, f.their_id, from, to, by); } catch (e) {
+    try { lines = cards ? await movementsOf(ctx, f.connection_id, from, to) : await linesOf(ctx, f.connection_id, f.their_id, from, to, by); } catch (e) {
       // The bank won't go that far back now. It is asked for what it will give, and somebody is told which days are missing.
       const back = addDays(to, -REACH);
       if (!(e instanceof FeedTrouble) || e.kind !== 'old' || from >= back) throw e;
       gap = [from, addDays(back, -1)]; from = back;
       lines = await linesOf(ctx, f.connection_id, f.their_id, from, to, by);
     }
-    const balance = await balanceOf(ctx, f.connection_id, f.their_id, by).catch((e) => { if (e instanceof UserError) return null; throw e; });
+    const balance = await (cards ? balanceAt(ctx, f.connection_id) : balanceOf(ctx, f.connection_id, f.their_id, by)).catch((e) => { if (e instanceof UserError) return null; throw e; });
     return await inTx(ctx, async (c) => {
       const b = await one<BankAccount>(c, 'select * from bank_accounts where org_id = $1 and id = $2', [c.org.id, f.bank_account_id]), l = await linkOf(c, f.connection_id);
       const added = await take(c, b.id, lines.filter((x) => x.date >= from && x.date <= to)), matched = added ? await autoMatch(c, b.id) : 0, total = await comesTo(c, b), differs = !!balance && balance.amount !== total;
+      // A payout leaves Stripe before it reaches the bank. If the bank's line was already waiting, it can be matched now.
+      if (cards && added) for (const other of await bankAccounts(c)) if (other.id !== b.id) await autoMatch(c, other.id);
       await c.db.q(`update bank_feeds set fetched_at = nb_now(), fetched_to = $3, from_day = case when $4::date is null then from_day else $4::date end, balance = coalesce($5, balance), balance_at = case when $5::bigint is null then balance_at else nb_now() end,
         problem = null, failing_since = null, differs_since = case when $6 then coalesce(differs_since, $3) else null end where org_id = $1 and id = $2`, [c.org.id, f.id, to, gap ? from : null, balance?.amount ?? null, differs]);
       if (added) { await audit(c, 'bank_account', b.id, 'fetched', `${added} line${added === 1 ? '' : 's'} came from ${l?.name ?? 'the bank'} for ${b.name}${matched ? `, and ${matched === added ? (added === 1 ? 'it was' : 'all were') : matched} matched` : ''}`); await automated(c, 'bank_fetch', 'bank_account', b.id); }
@@ -201,7 +210,7 @@ async function fetchOne(ctx: Ctx, f: Pick<Feed, 'id' | 'connection_id' | 'their_
 /** Fetches every account that is joined to one here: all of them, or those of one bank, or one. It is what the daily round does, and what "Fetch now" does. */
 export async function fetchFeeds(ctx: Ctx, only: { link?: string; bank?: string } = {}, by?: Asker): Promise<Fetched & { accounts: number }> {
   if (!ctx.system) need(ctx, 'bank.process');
-  const all = await bankLinks(ctx), out = { added: 0, matched: 0, problem: null as string | null, accounts: 0 };
+  const all = await sources(ctx), out = { added: 0, matched: 0, problem: null as string | null, accounts: 0 };
   for (const b of all) {
     if (b.link.status !== 'on' || (only.link && b.link.id !== only.link)) continue;
     for (const f of b.feeds) {
@@ -217,7 +226,7 @@ export async function fetchFeeds(ctx: Ctx, only: { link?: string; bank?: string 
 
 /** Keeps the right things on people's lists: accounts nobody has placed, a feed that has stopped working, and a balance the lines don't come to. */
 export async function remind(c: Ctx): Promise<void> {
-  const sys = asSystem(c), all = await bankLinks(c), want = new Set<string>();
+  const sys = asSystem(c), all = await sources(c), want = new Set<string>();
   const ask = async (kind: string, f: Feed, t: { title: string; detail: string; role?: 'finance_manager' | 'finance_assistant'; high?: boolean }) => { want.add(`${kind} ${f.id}`); await raiseTask(sys, { kind, entity: 'bank_feed', entityId: f.id, role: t.role ?? 'finance_manager', ...t }); };
   for (const b of all) for (const f of b.link.status === 'on' ? b.feeds : []) {
     const number = f.account_number ? `, account ${f.account_number}` : '';
@@ -268,4 +277,63 @@ export async function stopBank(ctx: Ctx, linkId: string): Promise<{ name: string
   });
   await disconnect(ctx, linkId);
   return { name: b.link.name, told };
+}
+
+
+// Card payments -----------------------------------------------------------------------------------
+// Stripe's balance is kept as a bank account of its own. Each card payment, fee and payout is a line on its statement, so the matching
+// that every statement gets pays the customers' invoices, a rule sends the fees to bank charges, and a payout is a transfer to the bank.
+
+export interface CardLink { link: Link; feed: Feed | null; /** The account here that stands for the balance at Stripe. */ bank: BankAccount | null }
+/** Why Stripe can't be connected from this server, for whoever is looking. Null when it can. */
+export const cardsClosed = (ctx: Ctx): string | null => missing('stripe', ctx.org);
+export async function cardLink(ctx: Ctx): Promise<CardLink | null> {
+  const [link] = await links(ctx, 'stripe');
+  if (!link) return null;
+  const feed = await maybe<Feed>(ctx, `${FEEDS} and f.connection_id = $2`, [ctx.org.id, link.id]), bank = feed?.bank_account_id ? await maybe<BankAccount>(ctx, 'select * from bank_accounts where org_id = $1 and id = $2', [ctx.org.id, feed.bank_account_id]) : null;
+  return { link, feed, bank };
+}
+const BALANCE = 'Stripe balance';
+/** Whether a bank account here stands for the balance at Stripe. It stays in the books after Stripe is stopped, and is never one that a bank's lines belong to. */
+export const isCardBalance = (b: Pick<BankAccount, 'name'>): boolean => b.name === BALANCE;
+/**
+ * Connects Stripe with a key that somebody made there. Only a key that is restricted is taken, because NewBooks only reads and a key
+ * that can do anything is too much to keep. The key is tried before anything is kept.
+ */
+export async function connectCards(ctx: Ctx, o: { key: string; /** The bank account that Stripe pays out to. */ payoutsTo: string | null; /** The first day to bring in. */ from: Day }): Promise<string> {
+  need(ctx, 'settings.manage');
+  const why = cardsClosed(ctx), key = o.key.trim(), practice = practises(ctx.org);
+  if (why) throw new UserError(why);
+  if (/^sk_/.test(key)) throw new UserError('That is a secret key, which can do anything in your Stripe account. NewBooks only reads, so make a restricted key there with read access and nothing more. It starts rk_.');
+  if (/^pk_/.test(key)) throw new UserError('That is a publishable key, which can\'t read anything. Make a restricted key in Stripe. It starts rk_.');
+  if (!/^rk_(live|test)_[A-Za-z0-9]{8,}$/.test(key)) throw new UserError('Paste the restricted key that Stripe gave you. It starts rk_live_.');
+  if (!isDay(o.from) || o.from > ctx.today) throw new UserError('Enter the first day to bring in, no later than today.');
+  if ((await links(ctx, 'stripe')).some((l) => l.status === 'on')) throw new UserError('Stripe is already connected. Stop it first to use another key.');
+  const to = o.payoutsTo ? (await bankAccounts(ctx)).find((b) => b.id === o.payoutsTo && b.name !== BALANCE) : null;
+  if (o.payoutsTo && !to) throw new UserError('Choose the bank account that Stripe pays out to.');
+  await tryKey(ctx, key, practice);
+  const link = await connectWith(ctx, 'stripe', { name: /^rk_test_/.test(key) && !practice ? 'Stripe, in test mode' : 'Stripe', keys: { key } });
+  const feed = await inTx(ctx, async (c) => {
+    // The same account as last time, if Stripe was connected before, so that its statement carries on.
+    const had = (await bankAccounts(c)).find((b) => b.name === BALANCE), bank = had?.id ?? await saveBank(c, null, { name: BALANCE, sortCode: '', accountNumber: '' }), after = await earliest(c, bank), from = after && after > o.from ? after : o.from;
+    await c.db.q('delete from bank_feeds where org_id = $1 and (bank_account_id = $2 or connection_id = $3)', [c.org.id, bank, link.id]);
+    const [f] = await c.db.q<Feed>("insert into bank_feeds (org_id, connection_id, their_id, name, kind, currency, bank_account_id, from_day) values ($1,$2,'gbp',$3,'PAYMENT_PROVIDER','GBP',$4,$5) returning *", [c.org.id, link.id, BALANCE, bank, from]);
+    // Fees go to bank charges without anybody saying so each time, and a payout is a move to the bank account it is paid into.
+    const [charges] = await c.db.q<{ id: string }>("select id from accounts where org_id = $1 and code = '7500' and active", [c.org.id]);
+    await c.db.q('delete from bank_rules where org_id = $1 and contains in ($2, $3)', [c.org.id, FEE, PAYOUT]);
+    if (charges) await c.db.q('insert into bank_rules (org_id, contains, account_id) values ($1,$2,$3)', [c.org.id, FEE, charges.id]);
+    if (to) await c.db.q('insert into bank_rules (org_id, contains, account_id) values ($1,$2,$3)', [c.org.id, PAYOUT, to.account_id]);
+    await audit(c, 'bank_account', bank, 'fed', `Card payments, fees and payouts now come from Stripe, starting with ${showDate(from)}${to ? `. Payouts go to ${to.name}` : ''}`);
+    return f;
+  });
+  const r = await fetchOne(ctx, feed);
+  return `Connected to Stripe. ${r.problem ?? (r.added ? `${r.added} line${r.added === 1 ? '' : 's'} came, and ${r.matched === r.added ? (r.added === 1 ? 'it was' : 'all were') : r.matched} matched.` : 'Nothing has happened there since that day.')}`;
+}
+/** Forgets the key, and nothing more comes. What came stays. The key itself can only be deleted at Stripe. */
+export async function stopCards(ctx: Ctx): Promise<void> {
+  need(ctx, 'settings.manage');
+  const c0 = await cardLink(ctx);
+  if (!c0) throw new UserError('Stripe isn\'t connected.');
+  if (c0.feed) await inTx(ctx, async (c) => { await finishTasks(asSystem(c), ['feed_failing', 'feed_differs', 'feed_gap'], c0.feed!.id, 'cancelled'); await c.db.q('delete from bank_feeds where org_id = $1 and id = $2', [c.org.id, c0.feed!.id]); });
+  await disconnect(ctx, c0.link.id);
 }

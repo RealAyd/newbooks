@@ -9,6 +9,7 @@ NewBooks can work with services outside it. None is connected until someone in t
 - [Companies House](#companies-house)
 - [Bank feed](#bank-feed)
 - [Xero](#xero)
+- [Stripe](#stripe)
 - [What is kept](#what-is-kept)
 - [The practice copies](#the-practice-copies)
 
@@ -170,9 +171,32 @@ What to know before relying on it:
 - **The connection ends by itself.** When the balances are loaded, when somebody presses **Disconnect**, or when nothing has been read for a month, NewBooks tells Xero to take back the keys and forgets them.
 - Reading from QuickBooks, Sage or any other system isn't built. Their figures come in as files.
 
+## Stripe
+
+Brings in everything that changes the balance at Stripe: each card payment, each fee and each payout. An invoice that was paid by card is then marked paid in full, the fee is a cost, and the payout is matched to the line it makes at the bank, so nobody runs a report to explain a payout.
+
+Whoever runs the server registers nothing for this, beyond `NEWBOOKS_KEY`. Each organisation uses a key of its own:
+
+1. At Stripe, [make a restricted key](https://docs.stripe.com/keys/restricted-api-keys) with read access to the balance, balance transactions and charges, and no access to anything else.
+2. Under **Bank accounts, Bank feeds**, paste it into **Card payments through Stripe**, and say which bank account Stripe pays out to and the first day to bring in.
+
+**Stripe hasn't reviewed this, and it has only been tried against a practice copy made from [Stripe's API documentation](https://docs.stripe.com/api/balance_transactions).** Try it with a key from a Stripe sandbox first, which starts `rk_test_`.
+
+What to know before relying on it:
+
+- **NewBooks only reads, and won't take a secret key**, which starts `sk_` and could do anything in the account. It can't see what a restricted key was allowed, so give the key no more than read access. The key is kept locked, is never shown again, and is forgotten when Stripe is stopped. Deleting it at Stripe as well makes it worth nothing anywhere.
+- **The balance at Stripe is kept as an account of its own**, called Stripe balance, beside the bank accounts. Stripe gives a payment with its fee inside it. Here they are two lines, so that the customer's invoice is paid in full and the fee goes to bank charges by a rule. A payout is a move from that account to the bank account you named, and the bank's own line is matched to it when it arrives, whichever comes first.
+- **A payment pays an invoice by itself when it says which.** NewBooks reads the payment's description, and anything filed with it under a name that contains invoice, order or ref, for an invoice number. Failing that it goes by the customer's name and what they owe. Anything else waits for a person, as a line from a bank does. So do refunds and disputed payments.
+- Fees are posted to bank charges with no VAT. Change the rule under **Bank accounts** if yours should go elsewhere.
+- Each morning NewBooks compares what Stripe says the balance holds with what the lines here come to, and asks somebody to look if they still differ after three days.
+- Only the balance in pounds is read.
+- NewBooks doesn't take payments. It makes no payment links and no charges, and nothing here can move money.
+- If the key is deleted at Stripe, NewBooks asks for a new one. With the new one it carries on from the last line it had.
+- It was written for the version of Stripe's API dated `2026-12-16.endive`, and says so with every question.
+
 ## What is kept
 
-- The keys a service gives out, locked with `NEWBOOKS_KEY`. Disconnecting deletes them. For VAT, people sign in on HMRC's own page and NewBooks never sees their password. For payroll reports and company tax returns they type it into NewBooks, which passes it on and doesn't keep it. The same goes for the company's authentication code at Companies House. For a bank, people sign in on TrueLayer's page and at the bank itself, and NewBooks never sees what they sign in with. The same goes for Xero.
+- The keys a service gives out, locked with `NEWBOOKS_KEY`. Disconnecting deletes them. For VAT, people sign in on HMRC's own page and NewBooks never sees their password. For payroll reports and company tax returns they type it into NewBooks, which passes it on and doesn't keep it. The same goes for the company's authentication code at Companies House. For a bank, people sign in on TrueLayer's page and at the bank itself, and NewBooks never sees what they sign in with. The same goes for Xero. A key from Stripe is pasted in once, kept locked with `NEWBOOKS_KEY`, and never shown again.
 - One line for each call to a service: when, what for, who asked and whether it worked. Lines are deleted after 400 days.
 - Each VAT return, payroll report, company tax return and set of accounts exactly as it was sent, with the receipt or the answer. Nobody can change or delete these. The accounts are kept with the company's authentication code struck out.
 
