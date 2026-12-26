@@ -12,6 +12,7 @@ import { preparePay } from './payroll';
 import { remindOwed } from './pay-owed';
 import { paperwork } from './pay-papers';
 import { remindHmrc } from './paye-filing';
+import { remindYearly } from './yearly';
 import { chaseAll } from './online';
 import { deliver, mailReady } from './mail';
 import { daysBetween, showDate, today, weekday } from '@/lib/dates';
@@ -52,6 +53,7 @@ export async function sweep(ctx: Ctx): Promise<Sweep> {
     await remindOwed(c);
     await paperwork(c);
     await remindHmrc(c);
+    await remindYearly(c);
     return r;
   });
   const sent = await deliver(sys);

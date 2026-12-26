@@ -63,7 +63,7 @@ const PAY_FILES = ['employee', 'pay_run'];
 const PRIVATE = `exists (select 1 from document_links x where x.org_id = d.org_id and x.document_id = d.id and x.entity_type in (${PAY_FILES.map((t) => `'${t}'`).join(',')}))`;
 /** SQL for the documents table under the name `d`. */
 export const mayFile = (ctx: Ctx, pay = true): string => (pay && allowed(ctx, 'payroll.view') ? 'true' : `not ${PRIVATE}`);
-const HOLDS: Record<string, string> = { employee: 'employees', pay_run: 'pay_runs', requisition: 'requisitions', po: 'purchase_orders', ap_invoice: 'ap_invoices', ar_invoice: 'ar_invoices', supplier: 'suppliers', customer: 'customers', contract: 'contracts', asset: 'assets', journal: 'journals', bursary: 'bursary_awards', audit_request: 'audit_requests', receipt: 'receipts', payment: 'payments', bank_transaction: 'bank_transactions' };
+const HOLDS: Record<string, string> = { employee: 'employees', pay_run: 'pay_runs', requisition: 'requisitions', po: 'purchase_orders', ap_invoice: 'ap_invoices', ar_invoice: 'ar_invoices', supplier: 'suppliers', customer: 'customers', contract: 'contracts', asset: 'assets', journal: 'journals', bursary: 'bursary_awards', audit_request: 'audit_requests', receipt: 'receipts', payment: 'payments', bank_transaction: 'bank_transactions', yearly_accounts: 'yearly_accounts', tax_return: 'tax_returns' };
 /** Adds papers to a record. Someone outside finance can add a quote or a delivery note to their own request or order. */
 export async function attach(ctx: Ctx, type: string, id: string, files: { name: string; bytes: Uint8Array }[]): Promise<number> {
   if (!files.length) throw new UserError('Choose a file first.');

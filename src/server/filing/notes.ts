@@ -36,13 +36,13 @@ function taxNote(s: Sheet, now: TaxNote, before: TaxNote | null): Html {
   const current = (t: TaxNote) => t.current + t.earlier, all = (t: TaxNote) => current(t) + t.deferred, a = totals(s.x.now.amounts), b = s.x.before && totals(s.x.before.amounts), names = [...new Set([...now.steps, ...(before?.steps ?? [])].map((x) => x.what))];
   const at = (t: TaxNote, profit: number) => Math.round((profit * t.rate) / 100), left = (t: TaxNote | null, profit: number) => (t ? all(t) - at(t, profit) - sum(t.steps, (x) => x.amount) : 0);
   return html`${s.table(true, [line('Corporation tax on the profit for the year', 'CurrentTaxForPeriod', (t) => t.current), line('Changes to the tax of earlier years', 'IncreaseDecreaseInCurrentTaxFromAdjustmentForPriorPeriods', (t) => t.earlier),
-    !!(now.earlier || before?.earlier) && line('Total current tax', 'TotalCurrentTaxExpenseCredit', current, { as: 'sum' }), line('Deferred tax', 'TotalDeferredTaxExpenseCredit', (t) => t.deferred), line('Tax on profit', 'TaxTaxCreditOnProfitOrLossOnOrdinaryActivities', all, { as: 'total', always: true })])}
+    !!(now.earlier || before?.earlier) && line('Total current tax', 'TotalCurrentTaxExpenseCredit', current, { as: 'sum' }), line('Deferred tax', 'TotalDeferredTaxExpenseCredit', (t) => t.deferred), line('Tax on profit', 'TaxTaxCreditOnProfitOrLossOnOrdinaryActivities', all, { as: 'total', always: true })], { years: !!before })}
 <p>The tax differs from the profit multiplied by the ${before && before.rate !== now.rate ? html`rate of tax, which was ${s.tags.percent('core:ApplicableTaxRate', now.rate, s.year)} (${s.tags.percent('core:ApplicableTaxRate', before.rate, s.last!)} last year)` : html`${s.tags.percent('core:ApplicableTaxRate', now.rate, s.year)} rate of corporation tax`} for these reasons:</p>${
     s.table(true, [{ label: `${either(a.before, b?.before, 'Profit', 'Loss')} before taxation`, tag: 'core:ProfitLossOnOrdinaryActivitiesBeforeTax', now: a.before, before: b?.before, always: true },
       { label: 'Tax on that at the rate above', tag: 'core:TaxExpenseCreditApplicableTaxRate', now: at(now, a.before), before: before && at(before, b!.before), as: 'sum' },
       ...names.map((what): Line => { const of = (t: TaxNote | null) => sum(t?.steps.filter((x) => x.what === what) ?? [], (x) => x.amount), tag = now.steps.find((x) => x.what === what)?.tag; return { label: what, tag: tag && `core:${tag}`, now: of(now), before: before && of(before) }; }),
       { label: 'Other differences and rounding', now: left(now, a.before), before: left(before, b?.before ?? 0) },
-      line('Tax on profit', 'TaxTaxCreditOnProfitOrLossOnOrdinaryActivities', all, { as: 'total', always: true })])}`;
+      line('Tax on profit', 'TaxTaxCreditOnProfitOrLossOnOrdinaryActivities', all, { as: 'total', always: true })], { years: !!before })}`;
 }
 
 function policies(s: Sheet, m: Small): Html {

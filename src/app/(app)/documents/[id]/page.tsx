@@ -14,7 +14,7 @@ import { idOf, screen } from '@/server/session';
 import { showDate } from '@/lib/dates';
 import { money } from '@/lib/money';
 
-const WHAT: Record<string, string> = { requisition: 'Request', po: 'Order', grn: 'Delivery', ap_invoice: 'Invoice', payment: 'Payment', message: 'Email', supplier: 'Supplier', customer: 'Customer', ar_invoice: 'Sales invoice', contract: 'Contract', asset: 'Asset', journal: 'Journal', bursary: 'Bursary', audit_request: 'Audit request', receipt: 'Receipt', bank_transaction: 'Bank line', migration: 'Old records', employee: 'Person on the payroll', pay_run: 'Pay run' };
+const WHAT: Record<string, string> = { requisition: 'Request', po: 'Order', grn: 'Delivery', ap_invoice: 'Invoice', payment: 'Payment', message: 'Email', supplier: 'Supplier', customer: 'Customer', ar_invoice: 'Sales invoice', contract: 'Contract', asset: 'Asset', journal: 'Journal', bursary: 'Bursary', audit_request: 'Audit request', receipt: 'Receipt', bank_transaction: 'Bank line', migration: 'Old records', employee: 'Person on the payroll', pay_run: 'Pay run', yearly_accounts: 'Yearly accounts', tax_return: 'Tax return' };
 const plain = (p: number | null) => (p === null ? '' : money(p, { symbol: false }));
 export default async function Paper({ params }: { params: Promise<{ id: string }> }) {
   const c = await screen('documents.view'), id = await idOf(params);

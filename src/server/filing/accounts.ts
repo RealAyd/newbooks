@@ -247,9 +247,9 @@ export function smallBalance(s: Sheet): Html {
     { label: 'Total capital and reserves', tag: 'core:Equity', now: now.equity, before: then?.equity, as: 'total', always: true }], { notes: true });
 }
 function report(s: Sheet): Html {
-  const { officers, told } = s.x, given = told.small?.donations.filter((d) => d.amount) ?? [];
-  return html`<div class="sheet">${head(s, 'Directors\' report')}<p>The directors present their report with the accounts of the company for the ${s.span} ended ${longDate(s.x.now.to)}.</p>
-<h3>Directors</h3><p>The directors who held office during the ${s.span} were ${listed(officers.filter((o) => o.role === 'director').map((o) => o.name))}.</p>
+  const { officers, told, now } = s.x, given = told.small?.donations.filter((d) => d.amount) ?? [], directors = officers.filter((o) => o.role === 'director' && !(o.joined && o.joined > now.to)).map((o) => o.name);
+  return html`<div class="sheet">${head(s, 'Directors\' report')}<p>The directors present their report with the accounts of the company for the ${s.span} ended ${longDate(now.to)}.</p>
+<h3>Directors</h3><p>${directors.length === 1 ? `The only director during the ${s.span} was` : `The directors who held office during the ${s.span} were`} ${listed(directors)}.</p>
 ${given.length > 0 && html`<h3>Political donations</h3><p>During the ${s.span} the company gave £${s.amount('direp:PoliticalDonations', sum(given, (d) => d.amount), s.year)} for political purposes: ${listed(given.map((d) => `£${d.amount.toLocaleString('en-GB')} to ${d.to}`))}.</p>`}
 <p>${s.tags.text('direp:StatementThatDirectorsReportHasBeenPreparedInAccordanceWithProvisionsSmallCompaniesRegime', 'This report has been prepared in accordance with the special provisions of Part 15 of the Companies Act 2006 that apply to companies subject to the small companies regime.', s.year)}</p>${signature(s, 'report')}</div>`;
 }

@@ -148,6 +148,8 @@ export async function reopenPeriod(ctx: Ctx, periodId: string, reason: string): 
     if (p.status !== 'closed') throw new UserError(`${p.name} is already open.`);
     const later = await maybe<{ name: string }>(c, "select name from periods where org_id = $1 and status = 'closed' and start_date > $2 order by start_date desc limit 1", [c.org.id, p.end_date]);
     if (later) throw new UserError(`Reopen ${later.name} first. Months are reopened in reverse order.`);
+    const signed = await maybe<{ ends_on: Day }>(c, "select ends_on from yearly_accounts where org_id = $1 and status = 'approved' and starts_on <= $2 and ends_on >= $3", [c.org.id, p.end_date, p.start_date]);
+    if (signed) throw new UserError(`${p.name} is part of the yearly accounts to ${showDate(signed.ends_on)}, which the directors have approved. Take the approval back first, or put the change in a later month.`);
     await c.db.q("update periods set status = 'open', closed_at = null, closed_by = null where id = $1", [p.id]);
     await audit(c, 'period', p.id, 'reopened', `${p.name} reopened: ${reason}`);
   });
