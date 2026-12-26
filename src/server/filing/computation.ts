@@ -176,6 +176,7 @@ export interface Worked {
   from: Day; to: Day; accounts: { from: Day; to: Day }; before: number;
   /** One row for each line of HMRC's layout that has something in it. */
   rows: Row[]; revised: number; /** The part of it that belongs to this period, when the accounts are longer than a year. */ share: number | null;
+  /** What the trade sold in this period. Longer accounts are shared out by days, as the profit is. */ turnover: number;
   plant: Allowances; adjusted: number;
   trading: number; loss: number; interest: number; deficit: number; rent: number; gifts: number; exempt: number;
   /** What each part of the income outside the trade was made of. */
@@ -202,7 +203,8 @@ export function compute(x: TaxIn): Worked {
   const rows = (Object.keys(KINDS) as Kind[]).map((kind) => { const items = all.filter((i) => i.kind === kind); return { kind, amount: sum(items, (i) => i.amount), items: shown(items) }; }).filter((r) => r.items.length);
   const part = (n: number) => sum(rows.filter((r) => rule(r.kind).part === n), (r) => r.amount), revised = x.before - part(2) + part(3) + part(4) - part(5);
   // The trade is shared out by days. Interest, rent, dividends and gifts belong to the period they fell in.
-  const whole = daysBetween(x.accounts.from, x.accounts.to) + 1, byDays = (days: number) => mulDiv(revised, days, whole), share = !long ? null : opening ? byDays(daysBetween(x.from, x.to) + 1) : revised - byDays(daysBetween(x.accounts.from, x.from));
+  const whole = daysBetween(x.accounts.from, x.accounts.to) + 1, inPeriod = (n: number) => (!long ? n : opening ? mulDiv(n, daysBetween(x.from, x.to) + 1, whole) : n - mulDiv(n, daysBetween(x.accounts.from, x.from), whole)), share = long ? inPeriod(revised) : null;
+  const turnover = Math.max(0, inPeriod(sum([...x.entries, ...x.extras].filter((i) => i.kind === 'trade'), (i) => i.amount)));
   const mine = (kind: Kind): Item[] => shown(all.filter((i) => i.kind === kind).map((i) => ({ ...i, amount: !long ? i.amount : opening ? i.first ?? 0 : i.amount - (i.first ?? 0) }))).filter((i) => i.amount);
   const outside = { interest: mine('interest'), loan_cost: mine('loan_cost'), rent: mine('rent'), rent_cost: mine('rent_cost'), gifts: mine('gifts'), dividends: mine('dividends') }, own = (k: keyof typeof outside) => sum(outside[k], (i) => i.amount);
 
@@ -220,9 +222,11 @@ export function compute(x: TaxIn): Worked {
   if (plant.over) cant.push(`More was spent on equipment than the £${plant.limit.toLocaleString('en-GB')} that can be claimed in one go. NewBooks doesn't work out the other first-year allowances.`);
   for (const s of plant.sold) if (s.got > s.cost) cant.push(`${s.name} was sold for more than it cost. There may be a capital gain, which NewBooks doesn't work out.`);
   if (early_used + later_used > allowance) cant.push(`More than £${allowance.toLocaleString('en-GB')} of earlier losses would be used. NewBooks doesn't work out the limit on them.`);
+  if (x.holding) cant.push('A company that exists mainly to hold investments claims its costs as expenses of management, not as costs of a trade. NewBooks doesn\'t work that out.');
+  if (x.from < CT_RATES[0].from) cant.push(`NewBooks has the tax rules from ${longDate(CT_RATES[0].from)}. A period that began before then has to be done elsewhere.`);
   if (x.to > CT_CHECKED_TO) cant.push(`NewBooks has the tax rules up to ${longDate(CT_CHECKED_TO)}, and this period goes past that. It has to be updated before the return can be finished.`);
   return {
-    from: x.from, to: x.to, accounts: x.accounts, before: x.before, rows, revised, share, plant, adjusted, trading, loss, interest, deficit, rent, gifts, exempt,
+    from: x.from, to: x.to, accounts: x.accounts, before: x.before, rows, revised, share, turnover, plant, adjusted, trading, loss, interest, deficit, rent, gifts, exempt,
     outside, losses: x.losses, allowance, early_used, deficit_used, loss_used, later_used, gifts_used, income, before_gifts, profit,
     associated: x.associated, small: profit > 0 && years.some((y) => y.band !== 'main'), years, tax, relief, net,
     loans: lent, payable, paid: x.paid, owed: Math.max(0, payable - x.paid), back: Math.max(0, x.paid - payable),

@@ -39,5 +39,11 @@ const start = { accounts: long, before: 61_700, entries: [line('Fees', 'turnover
 const one = compute(given({ ...start, ...first })), two = compute(given({ ...start, ...second, pools: one.left.pools, losses: one.left.losses }));
 const studio = (part: string, worked: Worked): Sample => ({ name: `studio-${part}`, company: { name: 'Larkfield Studio Ltd', number: 'SC990123' }, utr: '4455667787', note: '', worked });
 
-export const SAMPLES: Sample[] = [bakery, builders, cafe, studio('first', one), studio('second', two)];
+/** A year that ended in 2026: an electric car, and a director who borrowed before and after the tax on loans went up. */
+const calendar = { from: '2026-01-01', to: '2026-12-31' };
+const work: Partial<TaxIn> = { ...calendar, accounts: calendar, before: 58_200, entries: [line('Repairs and servicing', 'turnover', 286_400, 'trade'), line('Depreciation of equipment', 'depreciation', 6_300, 'depreciation')],
+  bought: [{ id: 'r', name: 'Vehicle ramp', on: '2026-03-02', cost: 7_900, plant: 'main' }, { id: 'e', name: 'Electric courtesy car', on: '2026-05-18', cost: 24_500, plant: 'zero' }], pools: { main: 12_250, special: 0 } };
+const garage = (name: string, more: Partial<TaxIn>): Sample => ({ name, company: { name: 'Fellside Garage Ltd', number: '99056789' }, utr: '2233445566', note: '', worked: compute(given({ ...work, ...more })) });
+
+export const SAMPLES: Sample[] = [bakery, builders, cafe, studio('first', one), studio('second', two), garage('garage', { lent: [{ name: 'Owen Fell', owed: 10_000, early: 4_000, back: [] }], owing: 10_000 }), garage('garage-no-loan', {})];
 export const workings = (s: Sample, draft = false): WorkingsIn => ({ company: s.company, utr: s.utr, worked: s.worked, note: s.note, draft });

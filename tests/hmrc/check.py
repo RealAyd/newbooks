@@ -1,5 +1,5 @@
 """
-Checks messages for HMRC with HMRC's own files: the layout of the envelope and of each report, the business rules, and the IRmark.
+Checks messages for HMRC with HMRC's own files: the layout of the envelope and of each report or return, the business rules, and the IRmark.
 Everything here is worked out without NewBooks' code. Run it with `npm run check:hmrc`.
 
     python3 check.py <folder of messages> <the day to check them as, YYYY-MM-DD>
@@ -56,9 +56,10 @@ def broken(x):
 def main():
     folder, day = pathlib.Path(sys.argv[1]), sys.argv[2]
     envelope, known, held, bad, seen = schema('envelope-v2-0-HMRC.xsd'), {}, {}, 0, 0
-    for kind in ('FullPaymentSubmission-2027-v1-0', 'EmployerPaymentSummary-2027-v1-0'):
+    # The company tax return has two sets of rules: the ones HMRC applies now, and the ones it has said it will apply from 6 April 2027.
+    for kind, since in (('FullPaymentSubmission-2027-v1-0', ''), ('EmployerPaymentSummary-2027-v1-0', ''), ('CT-2014-v1-994', ''), ('CT-2014-v1-995', '2027-04-06')):
         x = etree.parse(str(HERE / f'{kind}.xsd')).getroot()
-        known[x.get('targetNamespace')] = (schema(f'{kind}.xsd'), kind)
+        known.setdefault(x.get('targetNamespace'), []).append((since, schema(f'{kind}.xsd'), kind))
     for f in sorted(folder.glob('*.xml')):
         seen += 1
         doc, faults = etree.parse(str(f), SAFE), []
@@ -71,8 +72,8 @@ def main():
             if space not in known:
                 faults.append(f'no rules are held for {space}')
             else:
-                layout, kind = known[space]
                 when = m.group() if (m := re.search(r'\d{4}-\d\d-\d\d', f.name)) else day
+                _, layout, kind = [v for v in known[space] if v[0] <= when][-1]
                 if (kind, when) not in held:
                     held[kind, when] = rules(f'{kind}.sch', when)
                 business = held[kind, when]

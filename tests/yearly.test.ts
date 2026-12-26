@@ -6,7 +6,8 @@ import { reopenPeriod } from '@/server/domain/close';
 import { disposeAsset, runDepreciation } from '@/server/domain/assets';
 import { balanceOf, periodFor } from '@/server/domain/ledger';
 import { accountsDue, approveAccounts, type Before, beginAccounts, checks, document, dropAccounts, made, postDeferred, postTax, remindYearly, saveBefore, saveKind, saveQuestions, undoApproval, years } from '@/server/domain/yearly';
-import { lentFrom, saveAdjustments, saveGear, saveOutside, saveTaxQuestions, taxReturn } from '@/server/domain/ct-return';
+import { computation, finalReturn, formFor, lentFrom, returnToSend, saveAdjustments, saveGear, saveOutside, saveTaxQuestions, taxReturn, undoFinal } from '@/server/domain/ct-return';
+import { at, inner, markOf, readXml, words, wordsAt } from '@/server/connect/xml';
 import { totals } from '@/server/filing/figures';
 import { sweep } from '@/server/domain/automation';
 
@@ -91,7 +92,7 @@ describe('a first year, from the ledger to the signature', () => {
   });
   it('works out the tax from the same figures, and puts it in a month that is closed', async () => {
     const { m } = await look(), [r] = m.tax.each;
-    expect(todo(r.checks)).toEqual(['questions', 'accounts', 'utr']); expect(m.tax.ready).toBe(false); await expect(postTax(mgr(), id)).rejects.toThrow(/Finish the tax return/);
+    expect(todo(r.checks)).toEqual(['questions', 'accounts', 'utr', 'declared']); expect(m.tax.ready).toBe(false); await expect(postTax(mgr(), id)).rejects.toThrow(/Finish the tax return/);
     await saveTaxQuestions(acc(), r.row.id, taxAnswers());
     const { m: next, list } = await look(), [now] = next.tax.each;
     // £25,537 and depreciation of £4,263 and entertaining of £240, less £21,000 of equipment: £9,040 at 19%.
@@ -204,6 +205,85 @@ describe('the year after, with a loan to the director and a van sold', () => {
     expect(m.tax.owed).toBe(m.tax.posted); await ok(w);
     await undoApproval(mgr(), first, 'To see what happens'); expect((await look()).list.find((c) => c.key === 'before')).toMatchObject({ state: 'todo', detail: 'The accounts to 31 Mar 2026 haven\'t been approved, so their figures can still change.' });
     await dropAccounts(acc(), id); expect((await years(acc())).map((y) => [y.to, y.accounts?.status, y.returns.length])).toEqual([['2028-03-31', undefined, 0], ['2027-03-31', undefined, 0], ['2026-03-31', 'draft', 1]]);
+  });
+});
+
+describe('a tax return, from the figures to the declaration', () => {
+  let w: World, id: string, rid: string, saw: string;
+  const acc = () => w.as('accountant'), mgr = () => w.as('manager'), BANK = { bank: 'Tarnwick & District Bank', sort: '40-11-22', account: '0012 3456', name: 'Marlow Joinery Ltd' }, ines = { name: 'Ines Marlow', as: 'Director' };
+  const byBox = async (who = acc(), r = rid) => { const f = await formFor(who, r), out: Record<string, string[]> = {}; for (const b of f.boxes) (out[b.box] ??= []).push(b.value); return { ...f, at: out }; };
+  beforeAll(async () => {
+    w = await joinery('2026-04-20');
+    await book(w, '2025-04-01', 'Shares issued', { 3000: -100 }); saw = await buy(w, '2025-05-10', 'Panel saw', '0040', 12_000, 60);
+    await book(w, '2025-09-30', 'The year', { 4000: -96_400, 5000: 31_200, 6000: 24_000, 7000: 9_600 });
+    await runDepreciation(acc(), (await periodFor(mgr(), '2026-03-31')).id); await closeTo(w, '2026-03-31');
+    id = await beginAccounts(acc(), '2026-03-31'); await saveQuestions(acc(), id, await answers(w, id, { told: { people: 2 } }));
+    rid = (await made(acc(), id)).returns[0].id;
+  }, 60_000);
+
+  it('shows the form as it stands, before anybody has declared it', async () => {
+    const f = await byBox();
+    // £29,400 of profit and £2,200 of depreciation, less £12,000 for the saw: £19,600 at 19%.
+    expect([f.final, f.lacks, f.at['1'], f.at['2'], f.at['3'], f.at['30'], f.at['35'], f.at['145'], f.at['315'], f.at['345'], f.at['525'], f.at['690']]).toEqual([false, [], ['Marlow Joinery Ltd'], ['99055512'], ['9901234567'], ['1 April 2025'], ['31 March 2026'], ['£96,400'], ['£19,600'], ['£3,724.00'], ['£3,724.00'], ['£12,000']]);
+    expect(f.at['975'] ?? f.at['920']).toBeUndefined(); expect((await computation(acc(), rid)).html).toContain('Draft');
+  });
+  it('is only declared once everything else is done, by somebody who may', async () => {
+    await expect(finalReturn(mgr(), rid, ines)).rejects.toThrow('What NewBooks can\'t know: Somebody has to answer some questions about tax.');
+    await expect(saveTaxQuestions(acc(), rid, taxAnswers({ bank: { ...BANK, sort: '4011' } }))).rejects.toThrow(/six digits/); await expect(saveTaxQuestions(acc(), rid, taxAnswers({ bank: { ...BANK, bank: '£' } }))).rejects.toThrow(/name of the bank/);
+    await saveTaxQuestions(acc(), rid, taxAnswers()); expect((await taxReturn(acc(), rid)).mine.checks.find((c) => c.key === 'bank')).toMatchObject({ state: 'note', detail: expect.stringMatching(/^HMRC asks for a bank account on every return/) });
+    await saveTaxQuestions(acc(), rid, taxAnswers({ bank: BANK })); expect(states((await taxReturn(acc(), rid)).mine.checks)).toEqual({ questions: 'done', brought: 'done', gear: 'done', accounts: 'todo', utr: 'done', declared: 'todo' });
+    await expect(finalReturn(mgr(), rid, ines)).rejects.toThrow('The accounts it goes with: The directors have to approve them first.');
+    await postTax(mgr(), id); await approveAccounts(mgr(), id, { on: '2026-04-18', by: (await officers(acc()))[0].id });
+    await expect(finalReturn(acc(), rid, ines)).rejects.toThrow(/role/); await expect(finalReturn(mgr(), rid, { name: ' ', as: 'Director' })).rejects.toThrow('The name of the person who declares the return is needed.');
+    await expect(finalReturn(mgr(), rid, { name: 'Ines Marlow', as: '' })).rejects.toThrow(/What that person is in the company/);
+    await finalReturn(mgr(), rid, ines); await expect(finalReturn(mgr(), rid, ines)).rejects.toThrow(/This return is final/);
+  });
+  it('keeps the figures, the computation and the form exactly as they were declared', async () => {
+    const { mine } = await taxReturn(acc(), rid), f = await byBox(w.as('auditor')), page = (await computation(acc(), rid)).html;
+    expect(mine.row).toMatchObject({ status: 'final', declared_by: 'Ines Marlow', declared_as: 'Director', finisher: 'manager' }); expect(mine.row.kept).toEqual(mine.worked);
+    expect(mine.checks.find((c) => c.key === 'declared')).toMatchObject({ state: 'done', detail: expect.stringMatching(/^Ines Marlow, Director, declared it on \d+ \w+ \d{4}\.$/) }); expect(todo(mine.checks)).toEqual([]);
+    expect([f.final, f.at['315'], f.at['525'], f.at['600'], f.at['920'], f.at['925'], f.at['930'], f.at['935'], f.at['975'], f.at['985']]).toEqual([true, ['£19,600'], ['£3,724.00'], ['£3,724.00'], ['Tarnwick & District Bank'], ['401122'], ['00123456'], ['Marlow Joinery Ltd'], ['Ines Marlow'], ['Director']]);
+    expect(page).not.toContain('Draft'); expect(page).toContain('9901234567'); expect(page).not.toMatch(/undefined|NaN|\[object/);
+    expect(await w.db.q("select kind, entity_type from automation_log where org_id = $1 and kind = 'tax_return'", [w.org.id])).toEqual([{ kind: 'tax_return', entity_type: 'tax_return' }]);
+    expect((await w.db.q("select summary from audit_log where org_id = $1 and entity_type = 'tax_return' and action = 'declared'", [w.org.id]))[0].summary).toBe('Tax return to 31 Mar 2026 made final. Ines Marlow, Director, declared it. Tax to pay: £3,724.00.');
+  });
+  it('can\'t be changed afterwards, and nor can what it was made from', async () => {
+    await expect(saveTaxQuestions(acc(), rid, taxAnswers())).rejects.toThrow(/This return is final/); await expect(saveAdjustments(acc(), rid, { kinds: {}, extras: [] })).rejects.toThrow(/final/); await expect(saveOutside(acc(), rid, 100)).rejects.toThrow(/final/);
+    await expect(saveGear(acc(), { [saw]: 'special' })).rejects.toThrow('The return to 31 Mar 2026 is final, and Panel saw is on it.');
+    await expect(undoApproval(mgr(), id, 'A bill was left out')).rejects.toThrow('The tax return for these accounts is final, so take that back first.');
+    await expect(w.db.q("update tax_returns set form = 'x' where id = $1", [rid])).rejects.toThrow(/can't be changed once/); await expect(w.db.q('delete from tax_returns where id = $1', [rid])).rejects.toThrow(/can't be removed/);
+  });
+  it('goes to HMRC as the form that was declared, with the computation and the accounts that belong to it', async () => {
+    await expect(returnToSend(mgr(), (await made(acc(), id)).returns[0].id, 'Company')).resolves.toBeTruthy();
+    const s = await returnToSend(mgr(), rid, 'Company'), body = readXml(`<Body>${s.marked.xml}</Body>`), top = at(body, 'IRenvelope/CompanyTaxReturn'), [{ form }] = await w.db.q<{ form: string }>('select form from tax_returns where id = $1', [rid]);
+    expect([s.utr, wordsAt(body, 'IRenvelope/IRheader/Keys/Key'), wordsAt(body, 'IRenvelope/IRheader/PeriodEnd'), wordsAt(body, 'IRenvelope/IRheader/Sender'), markOf(body)]).toEqual(['9901234567', '9901234567', '2026-03-31', 'Company', s.marked.mark]);
+    expect(s.marked.xml).toContain(`<CompanyTaxReturn ReturnType="new">${form}<AttachedFiles>`);
+    const [comp, accounts] = inner(at(top, 'AttachedFiles/XBRLsubmission'), '*').map((n) => ({ name: at(n, 'Instance/EncodedInlineXBRLDocument')!.attrs.Filename, page: Buffer.from(words(at(n, 'Instance/EncodedInlineXBRLDocument')), 'base64').toString('utf8') }));
+    expect([comp.name, accounts.name]).toEqual(['computation-2026-03-31.html', 'accounts-2026-03-31.html']);
+    // HMRC compares these three across the files: the company's number, its tax reference, and the day the period ended.
+    expect(accounts.page).toMatch(/name="bus:UKCompaniesHouseRegisteredNumber"[^>]*>99055512</); expect(wordsAt(top, 'CompanyInformation/RegistrationNumber')).toBe('99055512');
+    expect(comp.page).toMatch(/TaxReference"[^>]*>9901234567</); expect(comp.page).toContain('31/03/2026'); expect(accounts.page).not.toContain('Draft'); expect(accounts.page).toContain('Ines Marlow');
+    for (const page of [comp.page, accounts.page]) expect(page.startsWith('<?xml')).toBe(false);
+  });
+  it('goes back to a draft with a reason, and the return after it waits for it', async () => {
+    await expect(undoFinal(mgr(), rid, ' ')).rejects.toThrow(/Say why/); await expect(undoFinal(acc(), rid, 'x')).rejects.toThrow(/role/);
+    await undoFinal(mgr(), rid, 'The bank account was wrong'); await expect(undoFinal(mgr(), rid, 'Again')).rejects.toThrow(/still a draft/);
+    expect([(await taxReturn(acc(), rid)).mine.row.status, (await byBox()).final]).toEqual(['draft', false]); await expect(returnToSend(mgr(), rid, 'Company')).rejects.toThrow(/Only a return that somebody has declared/);
+    w.at('2027-04-15');
+    await book(w, '2026-10-31', 'The year', { 4000: -120_300, 5000: 40_100, 6000: 26_000, 7000: 9_600 }); await runDepreciation(acc(), (await periodFor(mgr(), '2027-03-31')).id);
+    const next = await finish(w, '2027-03-31', '2027-04-12', { told: { people: 2 } }, { bank: BANK }), r2 = (await made(acc(), next)).returns[0].id;
+    expect(todo((await taxReturn(acc(), r2)).mine.checks)).toEqual(['prev', 'declared']);
+    await expect(finalReturn(mgr(), r2, ines)).rejects.toThrow('The return before this one: The return to 31 Mar 2026 isn\'t final, so what it carries forward can still change.');
+    await finalReturn(mgr(), rid, ines); await finalReturn(mgr(), r2, ines);
+    await expect(undoFinal(mgr(), rid, 'Again')).rejects.toThrow('The return to 31 Mar 2027 was worked out from what this one carries forward. Take that one back first.');
+    // The profit before depreciation. Nothing is left to claim on the saw, because all of it was claimed in the first year.
+    expect((await byBox(acc(), r2)).at['315']).toEqual(['£44,600']);
+  });
+  it('can\'t be taken back once it has been sent', async () => {
+    const r2 = (await w.db.q<{ id: string }>("select id from tax_returns where org_id = $1 and ends_on = '2027-03-31'", [w.org.id]))[0].id;
+    await w.db.q("insert into filings (org_id, kind, entity_id, title, practice, test, status, body, follow, sent_by) values ($1,'ct',$2,'Company tax return',true,true,'waiting','{}','{}',$3)", [w.org.id, r2, mgr().userId]);
+    await expect(undoFinal(mgr(), r2, 'Again')).rejects.toThrow(/ha(s|ve) been sent, so (it|they) can't be changed/);
+    await ok(w);
   });
 });
 

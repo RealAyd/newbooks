@@ -1,14 +1,17 @@
 import { type Ctx, UserError, inTx, need } from '../context';
-import { audit, maybe, one } from '../core';
+import { audit, automated, maybe, one } from '../core';
 import type { Check } from './close';
 import { company, type Details } from './company';
-import { type Made, made, type ReturnRef, type Row } from './yearly';
+import { document as accountsDocument, type Made, made, type ReturnRef, type Row } from './yearly';
+import { type Marked, readXml, wordsAt } from '../connect/xml';
 import type { TaxNote } from '../filing/accounts';
 import { type Bought, compute, type Entry, type Extra, isKind, isPlant, type Kind, kindsFor, type Lent, type Losses, PLANT, type Plant, type Pools, rule, type Sold, type TaxIn, usual, type Worked } from '../filing/computation';
 import { type Figures, totals } from '../filing/figures';
-import { CT_INSTALMENTS } from '../filing/rates';
+import { type Bank, type Box, boxesOf, formOf, type FormIn, lacking, readable, returnMessage } from '../filing/ct600';
+import { CT_INSTALMENTS, LOANS_FROM } from '../filing/rates';
 import { taxNote } from '../filing/tax-note';
-import { addDays, type Day, isDay, showDate } from '@/lib/dates';
+import { workingsPage } from '../filing/workings';
+import { addDays, type Day, dayOf, isDay, longDate, showDate } from '@/lib/dates';
 import { money, sum } from '@/lib/money';
 import { few } from '@/lib/words';
 
@@ -29,8 +32,10 @@ export interface TaxAnswers {
   lent: Lent[]; owing: number; /** Pence. */ paid: number; note: string;
   /** The tax in pence, for a return that is made with other software. */
   outside: number | null;
+  /** Where HMRC is to pay anything back. */
+  bank: Bank | null;
 }
-export const blankTax = (): TaxAnswers => ({ done: false, kinds: {}, extras: [], pools: null, losses: null, others: 0, use_loss: true, associated: 0, holding: false, instalments: null, lent: [], owing: 0, paid: 0, note: '', outside: null });
+export const blankTax = (): TaxAnswers => ({ done: false, kinds: {}, extras: [], pools: null, losses: null, others: 0, use_loss: true, associated: 0, holding: false, instalments: null, lent: [], owing: 0, paid: 0, note: '', outside: null, bank: null });
 
 export interface ReturnRow {
   id: string; accounts_id: string; starts_on: Day; ends_on: Day; answers: TaxAnswers; status: 'draft' | 'final'; kept: Worked | null;
@@ -123,7 +128,7 @@ async function judged(ctx: Ctx, figures: Figures, a: TaxAnswers, refs: ReturnRef
 }
 
 /** These wait until the accounts are signed, so they don't hold up the figures. */
-const AFTER = ['accounts', 'utr', 'prev'];
+const AFTER = ['accounts', 'utr', 'prev', 'declared'];
 function checksFor(ctx: Ctx, r: Omit<Return, 'checks' | 'ready'>, acc: Row, refs: ReturnRef[], co: Details): Check[] {
   const { row, worked: w, gear, carried, prev, spent } = r, a = row.answers, at = `/yearly/tax/${row.id}`, out: Check[] = [];
   const add = (key: string, title: string, bad: string | false | null | undefined, good: string, more: Partial<Check> = {}) => out.push({ key, title, state: bad ? 'todo' : 'done', detail: bad || good, ...more });
@@ -136,11 +141,15 @@ function checksFor(ctx: Ctx, r: Omit<Return, 'checks' | 'ready'>, acc: Row, refs
   const loans = acc.answers.told.loans, owed = sum(loans, (l) => l.start + l.lent - l.repaid - l.dropped), fresh = sum(loans, (l) => Math.max(0, Math.min(l.lent, l.start + l.lent - l.repaid - l.dropped))), listed = sum(a.lent, (l) => l.owed);
   if (loans.length || a.lent.length || a.owing) add('loans', 'Loans to directors and other owners', a.owing < owed ? `The accounts say directors owed ${pounds(owed)} at the end, and this return says ${pounds(a.owing)}.` : refs.length === 1 && listed < fresh && `The accounts say ${pounds(fresh)} lent to directors in the period was still owed at the end, and this return says ${pounds(listed)}. There is tax to pay on it.`, listed ? `${pounds(listed)} lent in the period was still owed at the end.` : 'Nothing lent in the period was still owed at the end.', { href: `${at}/questions` });
   const large = Math.floor(CT_INSTALMENTS / 100 / (a.associated + 1));
-  if (w.profit + w.exempt > large) add('instalments', 'Paying in instalments', a.instalments === null && `Profits are over ${pounds(large)}, so the company may have had to pay in instalments. Say whether it did.`, a.instalments ? 'It had to pay in instalments.' : 'It didn\'t have to.', { href: `${at}/questions` });
+  if (w.profit + w.exempt > large) add('instalments', 'Paying in instalments', a.instalments === null ? `Profits are over ${pounds(large)}, so the company may have had to pay in instalments. Say whether it did.` : a.instalments && 'A company that pays in instalments has more to tell HMRC than NewBooks asks about, so its return has to be made elsewhere. Say that the return is made with other software, and NewBooks still puts the tax in the accounts.', 'It didn\'t have to.', { href: `${at}/questions` });
   w.cant.forEach((c, i) => out.push({ key: `cant:${i}`, title: 'Something NewBooks doesn\'t work out', state: 'todo', detail: c }));
   add('accounts', 'The accounts it goes with', acc.status !== 'approved' && 'The directors have to approve them first.', `Approved on ${acc.approved_on && showDate(acc.approved_on)}.`, { href: `/yearly/${acc.id}` });
   add('utr', 'The company\'s tax reference', !co.utr && 'HMRC\'s letters about corporation tax have a Unique Taxpayer Reference with ten digits.', `It is ${co.utr}.`, { href: '/yearly/company' });
   if (prev && prev.status !== 'final' && prev.answers.outside === null) add('prev', 'The return before this one', `The return to ${showDate(prev.ends_on)} isn't final, so what it carries forward can still change.`, '', { href: `/yearly/tax/${prev.id}` });
+  if (!a.bank) out.push({ key: 'bank', title: 'Where HMRC pays anything back', state: 'note', detail: w.back > 0 ? `HMRC owes the company ${money(w.back)}. Give a bank account for it, or HMRC decides how to pay.` : 'HMRC asks for a bank account on every return, in case there is something to pay back. It can be left out.', href: `${at}/questions` });
+  // HMRC's own service only learns the higher rate on that day, and until then it refuses a return that uses it.
+  if (ctx.today < LOANS_FROM && sum(w.loans.lent, (l) => l.owed - l.early) > 0) out.push({ key: 'loan_rate', title: 'Tax on a loan made since 6 April 2026', state: 'note', detail: `HMRC's service can't take the new rate of tax on these loans until ${longDate(LOANS_FROM)}. The return can be finished now, and sent from that day.` });
+  add('declared', 'The declaration', row.status !== 'final' && 'Somebody at the company has to declare that the return is right. That makes it final.', `${row.declared_by}, ${row.declared_as}, declared it${row.final_at ? ` on ${showDate(dayOf(row.final_at))}` : ''}.`, { href: at });
   return out;
 }
 const pounds = (n: number): string => money(n * 100, { round: true });
@@ -161,7 +170,7 @@ export const lentFrom = (m: Made): { lent: Lent[]; owing: number } => {
 /** Puts a return in place for a period. Whatever the last one said that is usually the same every year comes with it. */
 export async function startReturn(c: Ctx, accountsId: string, from: Day, to: Day): Promise<void> {
   const was = (await returnEnding(c, addDays(from, -1)))?.answers ?? blankTax();
-  const answers: TaxAnswers = { ...blankTax(), kinds: was.kinds, associated: was.associated, holding: was.holding, use_loss: was.use_loss };
+  const answers: TaxAnswers = { ...blankTax(), kinds: was.kinds, associated: was.associated, holding: was.holding, use_loss: was.use_loss, bank: was.bank ?? null };
   await c.db.q('insert into tax_returns (org_id, accounts_id, starts_on, ends_on, answers) values ($1,$2,$3,$4,$5)', [c.org.id, accountsId, from, to, JSON.stringify(answers)]);
 }
 const nameOf = (r: Pick<ReturnRow, 'ends_on'>): string => `Tax return to ${showDate(r.ends_on)}`;
@@ -188,6 +197,9 @@ export async function saveTaxQuestions(ctx: Ctx, id: string, x: TaxQuestions): P
   if (x.pools) { whether(x.pools.main, 'the main pool'); whether(x.pools.special, 'the special rate pool'); }
   if (x.losses) { whether(x.losses.early, 'losses from before April 2017'); whether(x.losses.later, 'losses since April 2017'); }
   if (!(x.paid >= 0)) throw new UserError('Enter the corporation tax already paid for this period, or 0.');
+  const bank = x.bank && { bank: x.bank.bank.trim(), sort: x.bank.sort.replace(/\D/g, ''), account: x.bank.account.replace(/\D/g, ''), name: x.bank.name.trim() };
+  if (bank && (bank.sort.length !== 6 || bank.account.length !== 8)) throw new UserError('A sort code has six digits and an account number has eight.');
+  if (bank && (readable(bank.bank, 56).length < 2 || readable(bank.name, 28).length < 2)) throw new UserError('Enter the name of the bank, and the name the account is in.');
   await change(ctx, id, 'questions answered', (a, row) => {
     for (const l of x.lent) {
       whether(l.owed, 'what was still owed of each loan'); whether(l.early, 'the part lent before 6 April 2026');
@@ -197,7 +209,7 @@ export async function saveTaxQuestions(ctx: Ctx, id: string, x: TaxQuestions): P
       if (sum(l.back, (b) => b.amount) > l.owed) throw new UserError(`${l.name}: more was paid back than was owed.`);
     }
     if (sum(x.lent, (l) => l.owed) > x.owing) throw new UserError('What owners owed the company in all can\'t be less than what they were lent in the period and still owed.');
-    return { ...a, ...x, done: true };
+    return { ...a, ...x, bank, done: true };
   });
 }
 /** What accounts are for tax, and amounts that aren't a whole account. Two returns for one set of accounts share them, because the profit is worked out once. */
@@ -240,3 +252,74 @@ export const saveOutside = (ctx: Ctx, id: string, tax: number | null): Promise<v
   if (tax !== null && !(tax >= 0)) throw new UserError('Enter the tax that the return comes to, or 0.');
   return { ...a, outside: tax };
 });
+
+// Declaring it -----------------------------------------------------------------------------------
+
+/** What goes on HMRC's form besides the figures. */
+function formIn(m: Made, r: Return, declared: { name: string; as: string }): FormIn {
+  // A loan counts as given up in the period when more was written off than was owed from before.
+  const released = m.row.answers.told.loans.some((l) => l.lent > 0 && l.dropped > Math.max(0, l.start - l.repaid));
+  return { company: { name: m.company.name, number: m.company.number || null, utr: m.company.utr ?? '' }, worked: r.worked, accounts: m.returns.length > 1 ? 'different' : 'same', more: m.returns.length > 1, released, bank: r.row.answers.bank, declared };
+}
+const NOBODY = { name: 'Not declared yet', as: 'Not declared yet' };
+export interface FormShown { boxes: Box[]; /** What stops the form from being written. */ lacks: string[]; final: boolean }
+/** The form box by box: the one that was declared, or the one that would be declared as things stand. */
+export async function formFor(ctx: Ctx, id: string): Promise<FormShown> {
+  const kept = await one<{ form: string | null }>(ctx, 'select form from tax_returns where org_id = $1 and id = $2', [ctx.org.id, id], 'That tax return isn\'t here any more.');
+  if (kept.form) return { boxes: boxesOf(kept.form), lacks: [], final: true };
+  const { accounts: m, mine } = await taxReturn(ctx, id);
+  if (mine.row.answers.outside !== null) return { boxes: [], lacks: ['This return is made with other software.'], final: false };
+  const x = formIn(m, mine, NOBODY), lacks = lacking(x, ctx.today);
+  return { boxes: lacks.length ? [] : boxesOf(formOf(x)).filter((b) => b.part !== 'Declaration'), lacks, final: false };
+}
+/** The computation that goes to HMRC with the form: the one that was declared, or a draft of it as things stand. */
+export async function computation(ctx: Ctx, id: string): Promise<{ row: ReturnRow; html: string }> {
+  const kept = await one<{ document: string | null }>(ctx, 'select document from tax_returns where org_id = $1 and id = $2', [ctx.org.id, id], 'That tax return isn\'t here any more.');
+  const { accounts: m, mine } = await taxReturn(ctx, id);
+  if (mine.row.answers.outside !== null) throw new UserError('This return is made with other software, so NewBooks has no computation for it.');
+  return { row: mine.row, html: kept.document ?? workingsPage({ company: m.company, utr: m.company.utr ?? '', worked: mine.worked, note: mine.row.answers.note, draft: true }) };
+}
+
+/**
+ * Makes a return final. Somebody at the company declares that it is right, and its figures, its computation and the form are kept
+ * exactly as they are then, so that what is sent later is what was declared.
+ */
+export async function finalReturn(ctx: Ctx, id: string, x: { name: string; as: string }): Promise<void> {
+  need(ctx, 'tax.file');
+  const declared = { name: x.name.trim(), as: x.as.trim() };
+  await inTx(ctx, async (c) => {
+    const row = await draftOf(c, id), { accounts: m, mine } = await taxReturn(c, id);
+    if (row.answers.outside !== null) throw new UserError('This return is made with other software, so there is nothing here to declare.');
+    const left = mine.checks.find((k) => k.state === 'todo' && k.key !== 'declared');
+    if (left) throw new UserError(`${left.title}: ${left.detail}`);
+    const input = formIn(m, mine, declared), lacks = lacking(input, c.today);
+    if (lacks.length) throw new UserError(lacks[0]);
+    const page = workingsPage({ company: m.company, utr: input.company.utr, worked: mine.worked, note: row.answers.note, draft: false });
+    await c.db.q("update tax_returns set status = 'final', figures = $2, document = $3, form = $4, declared_by = $5, declared_as = $6, final_by = $7, final_at = nb_now() where id = $1", [id, JSON.stringify(mine.worked), page, formOf(input), readable(declared.name, 56), readable(declared.as, 56), c.userId]);
+    await audit(c, 'tax_return', id, 'declared', `${nameOf(row)} made final. ${declared.name}, ${declared.as}, declared it. Tax to pay: ${money(mine.worked.payable)}.`);
+    await automated(c, 'tax_return', 'tax_return', id);
+  });
+}
+/** Takes a final return back to a draft, which can only be done while nothing has been sent. */
+export async function undoFinal(ctx: Ctx, id: string, why: string): Promise<void> {
+  need(ctx, 'tax.file');
+  if (!why.trim()) throw new UserError('Say why the return is being taken back.');
+  await inTx(ctx, async (c) => {
+    await one(c, 'select id from tax_returns where org_id = $1 and id = $2 for update', [c.org.id, id], 'That tax return isn\'t here any more.');
+    const row = await returnRow(c, id);
+    if (row.status !== 'final') throw new UserError('This return is still a draft.');
+    const next = await maybe<{ ends_on: Day }>(c, "select ends_on from tax_returns where org_id = $1 and status = 'final' and starts_on > $2 order by starts_on limit 1", [c.org.id, row.ends_on]);
+    if (next) throw new UserError(`The return to ${showDate(next.ends_on)} was worked out from what this one carries forward. Take that one back first.`);
+    await c.db.q("update tax_returns set status = 'draft', figures = null, document = null, form = null, declared_by = null, declared_as = null, final_by = null, final_at = null where id = $1", [id]);
+    await audit(c, 'tax_return', id, 'taken back', `${nameOf(row)} taken back to a draft: ${why.trim()}`);
+  });
+}
+
+/** A final return as it goes to HMRC: the form that was declared, its computation, and the accounts the directors approved. */
+export async function returnToSend(ctx: Ctx, id: string, sender: 'Company' | 'Agent'): Promise<{ row: ReturnRow; utr: string; marked: Marked }> {
+  const k = await one<{ form: string | null; document: string | null; accounts_id: string; ends_on: Day }>(ctx, 'select form, document, accounts_id, ends_on from tax_returns where org_id = $1 and id = $2', [ctx.org.id, id], 'That tax return isn\'t here any more.');
+  if (!k.form || !k.document) throw new UserError('Only a return that somebody has declared can be sent.');
+  const acc = await accountsDocument(ctx, k.accounts_id, 'members'), utr = wordsAt(readXml(`<Form>${k.form}</Form>`), 'CompanyInformation/Reference') ?? '';
+  if (acc.row.status !== 'approved') throw new UserError('The accounts that go with this return aren\'t approved.');
+  return { row: await returnRow(ctx, id), utr, marked: returnMessage({ form: k.form, utr, to: k.ends_on, sender, computation: { name: `computation-${k.ends_on}.html`, html: k.document }, accounts: { name: `accounts-${acc.row.ends_on}.html`, html: acc.html } }) };
+}
