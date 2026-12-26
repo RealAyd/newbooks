@@ -5,6 +5,7 @@ import { VAT_BACK } from './coding';
 import { activity, control, post, postingDate, profitAndLoss, yearOf } from './ledger';
 import { TAX, TaxCode, registered } from './tax-codes';
 import { atHmrc, remindVat, vatLink } from './vat-filing';
+import { AIA_LIMIT, CT_CHECKED_TO, CT_INSTALMENTS, CT_RATES, type CtRates, wdaRate } from '../filing/rates';
 import { addDays, addMonths, Day, daysBetween, endOfMonth, isDay, showDate, fyStart, showMonth, startOfMonth } from '@/lib/dates';
 import { money, mulDiv, sum } from '@/lib/money';
 
@@ -269,27 +270,6 @@ export async function finaliseVat(ctx: Ctx, start: Day, end: Day): Promise<strin
 
 // Corporation tax --------------------------------------------------------------------------------
 
-/**
- * Rates by HMRC financial year, which starts on 1 April. Checked on GOV.UK on 25 December 2026.
- * Sources are listed in docs/uk-rules.md. Add a row when a Finance Act changes them, and leave the earlier rows for the years they cover.
- */
-export interface CtRates { from: Day; main: number; small: number; lower: number; upper: number; fraction: readonly [number, number] }
-export const CT_RATES: CtRates[] = [
-  { from: '2023-04-01', main: 2500, small: 1900, lower: 5_000_000, upper: 25_000_000, fraction: [3, 200] },
-];
-export const CT_CHECKED_TO = '2027-03-31';
-const AIA_LIMIT = 100_000_000;
-/** Above this, tax is normally paid in instalments that start before the year ends. Associated companies share it, as they share the other limits. */
-const CT_INSTALMENTS = 150_000_000;
-const WDA_CHANGE = '2026-04-01';
-
-/** Main pool writing-down rate in hundredths of a percent: 18%, 14%, or HMRC's hybrid rounded up to two decimals. */
-export function wdaRate(start: Day, end: Day): number {
-  if (end < WDA_CHANGE) return 1800;
-  if (start >= WDA_CHANGE) return 1400;
-  const total = daysBetween(start, end) + 1, before = daysBetween(start, WDA_CHANGE);
-  return Math.ceil((before * 1800 + (total - before) * 1400) / total);
-}
 export interface CtInputs { associated: number; losses: number; pool: number; adjustments: { label: string; amount: number }[] }
 export interface CtStep { label: string; amount: number; note?: string; href?: string; total?: boolean; items?: { text: string; amount: number; href?: string }[] }
 export interface CtResult { fy: number; start: Day; end: Day; complete: boolean; toDate: number; projected: number; steps: CtStep[]; taxable: number; tax: number; relief: number; effective: number | null; alreadyProvided: number; payBy: Day; /** HMRC normally wants the tax in instalments, so `payBy` is not the day it is due. */ instalments: boolean; fileBy: Day; assumptions: string[]; inputs: CtInputs }

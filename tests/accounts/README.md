@@ -6,7 +6,7 @@ Yearly accounts are written as a page that people read and sign, in which every 
 
 ```
 npx tsx tests/accounts/write.mts .data/accounts
-python3 -I tests/accounts/dictionary.py <the dictionary's folder> .data/accounts > tests/accounts/dictionary.json
+python3 -I tests/accounts/dictionary.py <the dictionary's folder> .data/accounts src/server/filing/detail.ts > tests/accounts/dictionary.json
 ```
 
 The tests know nothing of HMRC's own rules for accounts. [Arelle](https://arelle.org) does: with its `validate/UK` plug-in it reads the sample pages against the whole dictionary and HMRC's joint filing rules. It isn't part of the automatic checks, because it takes about fifteen seconds a page and needs the dictionary downloaded. Run it whenever the pages change:

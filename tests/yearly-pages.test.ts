@@ -3,7 +3,10 @@ import { readFileSync } from 'node:fs';
 import { accountsPage, type AccountsIn } from '@/server/filing/accounts';
 import { every, type Node, readXml, words } from '@/server/connect/xml';
 import { html, Tags } from '@/server/filing/ixbrl';
+import { type Detail, tagOf } from '@/server/filing/detail';
 import { totals } from '@/server/filing/figures';
+import { headingOf } from '@/server/filing/headings';
+import { CHART } from '@/server/domain/ledger';
 import { bakery, builders, newcomer, pages, sleeper } from './accounts/samples';
 
 type Dictionary = { names: Record<string, { kind: string; at: 'instant' | 'duration'; by: string[][] }>; groupings: Record<string, { usual: string | null; of: string[] }> };
@@ -142,6 +145,28 @@ describe('what the accounts say', () => {
   });
   it('adds up on every page', () => {
     for (const x of [bakery(), builders(), sleeper(), newcomer()]) for (const f of [x.now, x.before]) if (f) { const t = totals(f.amounts); expect(t.net).toBe(t.equity); expect((f.amounts.retained ?? 0) - f.opening + f.dividends).toBe(t.profit); }
+  });
+  it('shows shareholders and HMRC every account behind the profit, and never the public', () => {
+    for (const [name, page] of Object.entries(all)) expect(seen(page).includes('Detailed profit and loss account'), name).toBe(!/public|with-profit|dormant/.test(name));
+    const page = seen(all['small-members']);
+    expect(page).toMatch(/Detailed profit and loss account.*Turnover.*Sales.*Services.*Direct costs.*Gross profit.*Overheads.*Rent.*Profit before tax 155,326/); expect(page).toContain('This page isn\'t part of the accounts the law asks for.');
+  });
+  it('makes those accounts come to the profit that was signed', () => {
+    for (const x of [bakery(), builders(), sleeper(), newcomer()]) for (const f of [x.now, x.before]) if (f) {
+      const all = f.detail!.reduce((t, d) => t + (['turnover', 'other_income', 'interest_in'].includes(d.heading) ? d.amount : ['tax', 'tax_later'].includes(d.heading) ? 0 : -d.amount), 0);
+      expect(all).toBe(totals(f.amounts).before);
+    }
+  });
+  it('has a name from the dictionary for every income and cost in a new set of books', () => {
+    for (const [code, name, type, fs_line, control, ct, heading] of CHART) if (type === 'income' || type === 'expense') {
+      const h = headingOf({ code, type, fs_line, control: control ?? null, ct_treatment: ct ?? 'allowable', heading: heading ?? null });
+      if (h !== 'tax' && h !== 'tax_later') expect(dictionary.names[tagOf({ id: code, code, name, heading: h, control: control ?? null, amount: 1 }).name], `${code} ${name}`).toBeTruthy();
+    }
+  });
+  it('tags as many accounts with one name as the dictionary has room for, and still shows the rest', () => {
+    const x = bakery(), one = x.now.detail!.find((d) => d.heading === 'overheads')!, more: Detail[] = Array.from({ length: 45 }, (_, i) => ({ ...one, id: `x${i}`, code: `76${i + 10}`, name: `Sundry ${i + 1}`, amount: i + 1 }));
+    const page = accountsPage({ ...x, before: null, now: { ...x.now, detail: more } }, 'members'), said = read(page).filter((s) => s.name === 'dpl:OtherOperationalAdministrationCosts');
+    expect(new Set(said.map((s) => s.split['dpl:DetailedAnalysisDimension'])).size).toBe(40); expect(seen(page)).toMatch(/Sundry 45 \(45\)/);
   });
   it('keeps the tax note in step with the profit and loss account', () => {
     const x = builders(), page = seen(accountsPage({ ...x, told: { ...x.told, small: { ...x.told.small!, tax: { ...x.told.small!.tax!, steps: [] } } } } as AccountsIn, 'members'));

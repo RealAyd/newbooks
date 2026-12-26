@@ -4,7 +4,8 @@ import { activity, decideJournal, periodFor, reverseManual, submitJournal, trial
 import { showMonth } from '@/lib/dates';
 import { closeChecks, closePeriod, postAccrual, reopenPeriod, suggestAccruals } from '@/server/domain/close';
 import { addAsset, chargeFor, disposeAsset, runDepreciation } from '@/server/domain/assets';
-import { CT_RATES, ctEstimate, ctFor, ctOn, declared, finaliseVat, pastReturns, provideTax, saveCtInputs, vatReturn, wdaRate } from '@/server/domain/tax';
+import { ctEstimate, ctFor, ctOn, declared, finaliseVat, pastReturns, provideTax, saveCtInputs, vatReturn } from '@/server/domain/tax';
+import { CT_RATES, wdaRate } from '@/server/filing/rates';
 import { captureInvoice, decideInvoice } from '@/server/domain/payables';
 import { createSale } from '@/server/domain/receivables';
 import { saveContract } from '@/server/domain/contracts';

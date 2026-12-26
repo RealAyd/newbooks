@@ -16,6 +16,7 @@ export interface When { from?: Day; to: Day }
 /** Which part of a figure this is: each grouping in the dictionary, and the member of it. Things that can happen any number of times are numbered instead. */
 export type Split = Record<string, string | { of: string; n: number }>;
 export const DASH = '\u2013';
+export const figures = (d: Day): string => d.split('-').reverse().join('/');
 
 const NAMES = {
   '': 'http://www.w3.org/1999/xhtml', ix: 'http://www.xbrl.org/2013/inlineXBRL', ixt: 'http://www.xbrl.org/inlineXBRL/transformation/2011-07-31', xbrli: 'http://www.xbrl.org/2003/instance', xbrldi: 'http://xbrl.org/2006/xbrldi',
@@ -66,10 +67,13 @@ export class Tags {
     this.once(name, at, inner);
     return new Html(`<ix:nonNumeric name="${name}" contextRef="${at}">${inner}</ix:nonNumeric>`);
   }
-  date(name: string, day: Day, when: When, split?: Split): Html {
+  date(name: string, day: Day, when: When, split?: Split): Html { return this.day(name, day, when, 'ixt:datedaymonthyearen', longDate(day), split); }
+  /** The same in figures, 31/03/2027, which is how HMRC wants dates in a computation. */
+  dateInFigures(name: string, day: Day, when: When, split?: Split): Html { return this.day(name, day, when, 'ixt:datedaymonthyear', figures(day), split); }
+  private day(name: string, day: Day, when: When, format: string, shown: string, split?: Split): Html {
     const at = this.place(when, split);
     this.once(name, at, day);
-    return new Html(`<ix:nonNumeric name="${name}" contextRef="${at}" format="ixt:datedaymonthyearen">${longDate(day)}</ix:nonNumeric>`);
+    return new Html(`<ix:nonNumeric name="${name}" contextRef="${at}" format="${format}">${shown}</ix:nonNumeric>`);
   }
   /** Something said in plain words that the dictionary has a fixed name for. The name carries the meaning, so it takes no words with it. */
   fixed(name: string, words: Bit, when: When, split?: Split): Html {
@@ -92,3 +96,37 @@ export class Tags {
 }
 /** Its first line, exactly as Companies House wants it. */
 export const forCompaniesHouse = (page: string): string => `<?xml version="1.0"?>\n${page}`;
+
+/** How every page that is filed looks: A4 sheets, one readable size, and tables that don't break across two of them. */
+export const PAPER = `
+@page { size: A4; margin: 20mm }
+body { margin: 0; color: #000; background: #fff; font-family: Arial, Helvetica, sans-serif; font-size: 10.5pt; line-height: 1.4 }
+.sheet { max-width: 170mm; margin: 0 auto; page-break-after: always }
+.sheet.last { page-break-after: auto }
+.cover { text-align: center; padding-top: 60mm }
+h1 { font-size: 20pt; line-height: 1.25; margin: 14pt 0 }
+h2 { font-size: 14pt; margin: 2pt 0 4pt }
+h3 { font-size: 11pt; margin: 14pt 0 3pt; page-break-after: avoid }
+p { margin: 0 0 6pt }
+p.title { font-size: 14pt }
+.head { border-bottom: 1pt solid #000; margin-bottom: 12pt }
+.draft { font-weight: bold; border: 1pt solid #000; padding: 3pt 6pt; display: inline-block }
+table { width: 100%; border-collapse: collapse; margin: 0 0 8pt; font-size: 10.5pt; line-height: 1.4; page-break-inside: avoid }
+td, th { padding: 2pt 0 2pt 10pt; text-align: right; vertical-align: bottom; font-weight: normal }
+td.n { white-space: nowrap }
+td.what, th.what { padding-left: 0; text-align: left }
+td.note, th.note { width: 28pt; text-align: center }
+th.n { width: 78pt; font-weight: bold }
+.grid th.n { width: auto }
+.grid th.what { width: 26% }
+tr.sum td.n { border-top: 0.75pt solid #000 }
+tr.total td { font-weight: bold }
+tr.total td.n { border-top: 0.75pt solid #000; border-bottom: 2.25pt double #000 }
+tr.title td { font-weight: bold; padding-top: 8pt }
+.facts th { width: 45mm; font-weight: bold; vertical-align: top; padding: 4pt 8pt 4pt 0 }
+.facts td { vertical-align: top; padding: 4pt 0 }
+.statements { margin-top: 12pt }
+.signature { margin-top: 14pt; page-break-inside: avoid }
+.notes { margin-top: 18pt }
+.line { border-bottom: 0.75pt solid #000; width: 70mm; height: 12mm }
+`;

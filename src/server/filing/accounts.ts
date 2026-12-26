@@ -2,14 +2,15 @@ import { addDays, type Day, longDate } from '@/lib/dates';
 import { sum } from '@/lib/money';
 import { full, listed, upper } from '@/lib/words';
 import { PRODUCT, VERSION } from '../connect/hmrc';
+import { detailPage, hasDetail } from './detail';
 import { type Figures, type Framework, spanOf, totals, whole } from './figures';
-import { type Bit, DASH, type Html, html, type Split, Tags, type When } from './ixbrl';
+import { type Bit, DASH, type Html, html, PAPER, type Split, Tags, type When } from './ixbrl';
 import { smallNotes } from './notes';
 
 /** The Financial Reporting Council's dictionary for 2026, which HMRC and Companies House both take. Micro-entities use the same file as everybody else. */
 const DICTIONARY = {
   entry: 'https://xbrl.frc.org.uk/FRS-102/2026-01-01/FRS-102-2026-01-01.xsd',
-  names: { core: 'http://xbrl.frc.org.uk/fr/2026-01-01/core', bus: 'http://xbrl.frc.org.uk/cd/2026-01-01/business', direp: 'http://xbrl.frc.org.uk/reports/2026-01-01/direp', countries: 'http://xbrl.frc.org.uk/cd/2026-01-01/countries' },
+  names: { core: 'http://xbrl.frc.org.uk/fr/2026-01-01/core', bus: 'http://xbrl.frc.org.uk/cd/2026-01-01/business', direp: 'http://xbrl.frc.org.uk/reports/2026-01-01/direp', dpl: 'http://xbrl.frc.org.uk/dpl/2026-01-01', countries: 'http://xbrl.frc.org.uk/cd/2026-01-01/countries' },
 };
 
 export interface Company { name: string; number: string; registered_in: 'EW' | 'SC' | 'NI'; limited_by: 'shares' | 'guarantee'; office: string[]; activity: string }
@@ -55,7 +56,7 @@ export const SOON: Split = { [CURRENT]: 'core:CurrentFinancialInstruments' }, LA
 export const reserve = (r: string): Split => ({ 'core:EquityClassesDimension': `core:${r}` });
 
 /** One line of a statement with both years on it. Its brackets show what is taken away, or what is less than nothing. */
-export interface Line { label: Bit; tag?: string; split?: Split; now: number; before?: number | null; less?: boolean; note?: string; as?: 'sum' | 'total' | 'title'; /** Shown even when it is nothing. */ always?: boolean }
+export interface Line { label: Bit; tag?: string; split?: Split; /** -1 when the dictionary counts it the other way round. */ sign?: 1 | -1; now: number; before?: number | null; less?: boolean; note?: string; as?: 'sum' | 'total' | 'title'; /** Shown even when it is nothing. */ always?: boolean }
 export interface Note { key: string; title: string; body: Html; /** About the profit and loss account, so it is left out wherever that is. */ profit?: boolean }
 
 /** A set of accounts while it is being written: its two years, the tags on them, and the tables that everything goes into. */
@@ -77,21 +78,21 @@ export class Sheet {
   }
   nameOf(id: string): string { return this.x.officers.find((o) => o.id === id)?.name ?? ''; }
   /** An amount as it is printed. Nothing at all is a dash, which isn't tagged. */
-  amount(tag: string | undefined, value: number, when: When, o: { split?: Split; less?: boolean; always?: boolean } = {}): Html {
+  amount(tag: string | undefined, value: number, when: When, o: { split?: Split; less?: boolean; always?: boolean; sign?: 1 | -1 } = {}): Html {
     if (!value && !o.always) return html`${DASH}`;
-    if (tag) return this.tags.money(tag, value, when, o);
+    if (tag) return o.sign === -1 ? this.tags.money(tag, -value, when, { split: o.split, less: !o.less }) : this.tags.money(tag, value, when, { split: o.split, less: o.less });
     const shown = o.less ? -value : value, text = Math.abs(value).toLocaleString('en-GB');
     return html`${shown < 0 ? `(${text})` : text}`;
   }
-  heads(over: boolean): Html {
+  heads(over: boolean, both = true): Html {
     const of = (f: Figures) => (over ? html`${upper(spanOf(f.from, f.to))} ended<br/>${longDate(f.to)}` : html`${longDate(f.to)}`);
-    return html`<th class="n">${of(this.x.now)}<br/>£</th>${this.x.before && html`<th class="n">${of(this.x.before)}<br/>£</th>`}`;
+    return html`<th class="n">${of(this.x.now)}<br/>£</th>${both && this.x.before && html`<th class="n">${of(this.x.before)}<br/>£</th>`}`;
   }
   /** A statement, or a note with a figure for each year. Lines with nothing in either year are left out, as the law asks. */
-  table(over: boolean, lines: (Line | false | null | undefined)[], o: { notes?: boolean; heads?: boolean } = {}): Html {
-    const [now, then] = over ? [this.year, this.last] : [this.end, this.then], used = lines.filter((l): l is Line => !!l && (l.as === 'title' || !!l.always || !!l.now || !!l.before));
+  table(over: boolean, lines: (Line | false | null | undefined)[], o: { notes?: boolean; heads?: boolean; /** False when there is nothing to show for the year before. */ years?: boolean } = {}): Html {
+    const both = o.years !== false, [now, then] = over ? [this.year, both ? this.last : null] : [this.end, both ? this.then : null], used = lines.filter((l): l is Line => !!l && (l.as === 'title' || !!l.always || !!l.now || !!l.before));
     const shown = used.filter((l, i) => l.as !== 'title' || (used[i + 1] && used[i + 1].as !== 'title'));
-    return html`<table>${o.heads !== false && html`<tr><th class="what"></th>${o.notes && html`<th class="note">Note</th>`}${this.heads(over)}</tr>`}${shown.map((l) => html`<tr${l.as ? html` class="${l.as}"` : ''}><td class="what">${l.label}</td>${o.notes && html`<td class="note">${l.note && this.number(l.note)}</td>`}${
+    return html`<table>${o.heads !== false && html`<tr><th class="what"></th>${o.notes && html`<th class="note">Note</th>`}${this.heads(over, both)}</tr>`}${shown.map((l) => html`<tr${l.as ? html` class="${l.as}"` : ''}><td class="what">${l.label}</td>${o.notes && html`<td class="note">${l.note && this.number(l.note)}</td>`}${
       l.as === 'title' ? html`<td></td>${then && html`<td></td>`}` : html`<td class="n">${this.amount(l.tag, l.now, now, l)}</td>${then && html`<td class="n">${this.amount(l.tag, l.before ?? 0, then, l)}</td>`}`}</tr>`)}</table>`;
   }
   /** Any other table. The first column is words, and `sums` says which rows have a line above them. */
@@ -253,38 +254,6 @@ ${given.length > 0 && html`<h3>Political donations</h3><p>During the ${s.span} t
 <p>${s.tags.text('direp:StatementThatDirectorsReportHasBeenPreparedInAccordanceWithProvisionsSmallCompaniesRegime', 'This report has been prepared in accordance with the special provisions of Part 15 of the Companies Act 2006 that apply to companies subject to the small companies regime.', s.year)}</p>${signature(s, 'report')}</div>`;
 }
 
-const STYLE = `
-@page { size: A4; margin: 20mm }
-body { margin: 0; color: #000; background: #fff; font-family: Arial, Helvetica, sans-serif; font-size: 10.5pt; line-height: 1.4 }
-.sheet { max-width: 170mm; margin: 0 auto; page-break-after: always }
-.sheet.last { page-break-after: auto }
-.cover { text-align: center; padding-top: 60mm }
-h1 { font-size: 20pt; line-height: 1.25; margin: 14pt 0 }
-h2 { font-size: 14pt; margin: 2pt 0 4pt }
-h3 { font-size: 11pt; margin: 14pt 0 3pt; page-break-after: avoid }
-p { margin: 0 0 6pt }
-.title { font-size: 14pt }
-.head { border-bottom: 1pt solid #000; margin-bottom: 12pt }
-.draft { font-weight: bold; border: 1pt solid #000; padding: 3pt 6pt; display: inline-block }
-table { width: 100%; border-collapse: collapse; margin: 0 0 8pt; font-size: 10.5pt; line-height: 1.4; page-break-inside: avoid }
-td, th { padding: 2pt 0 2pt 10pt; text-align: right; vertical-align: bottom; font-weight: normal }
-td.n { white-space: nowrap }
-td.what, th.what { padding-left: 0; text-align: left }
-td.note, th.note { width: 28pt; text-align: center }
-th.n { width: 78pt; font-weight: bold }
-.grid th.n { width: auto }
-tr.sum td.n { border-top: 0.75pt solid #000 }
-tr.total td { font-weight: bold }
-tr.total td.n { border-top: 0.75pt solid #000; border-bottom: 2.25pt double #000 }
-tr.title td { font-weight: bold; padding-top: 8pt }
-.facts th { width: 45mm; font-weight: bold; vertical-align: top; padding: 4pt 8pt 4pt 0 }
-.facts td { vertical-align: top; padding: 4pt 0 }
-.statements { margin-top: 12pt }
-.signature { margin-top: 14pt; page-break-inside: avoid }
-.notes { margin-top: 18pt }
-.line { border-bottom: 0.75pt solid #000; width: 70mm; height: 12mm }
-`;
-
 /** The accounts as one page of XHTML, which is what is read, printed, signed and filed. */
 export function accountsPage(x: AccountsIn, copy: Copy): string {
   const s = new Sheet(x, copy), { framework, told, now, before } = x, t = s.tags, micro = framework === 'micro';
@@ -293,12 +262,14 @@ export function accountsPage(x: AccountsIn, copy: Copy): string {
   s.notes.push(...notes.filter((n) => !(n.profit && without)));
   const at = html`As at ${t.date('bus:BalanceSheetDate', now.to, s.end)}`, during = html`For the ${s.span} ended ${longDate(now.to)}`;
   const written = s.notes.map((n, i) => html`<h3>${micro ? '' : `${i + 1}. `}${n.title}</h3>${n.body}`);
+  // Shareholders and HMRC also get every account behind the profit, which the law doesn't ask for and the public never sees.
+  const detail = copy === 'members' && hasDetail(now.detail) && html`<div class="sheet last">${head(s, 'Detailed profit and loss account', during)}<p>This page isn't part of the accounts the law asks for. It's for the shareholders and HMRC.</p>${detailPage(s)}</div>`, end = !detail && ' last';
   const body = html`${cover(s)}${information(s)}${!micro && copy === 'members' && report(s)}${!without && html`<div class="sheet">${head(s, 'Profit and loss account', during)}${micro ? microProfit(s) : smallProfit(s)}</div>`}
-<div class="sheet${micro && ' last'}">${head(s, 'Balance sheet', at)}${micro ? microBalance(s) : smallBalance(s)}${statements(s, without && traded)}${micro && s.notes.length > 0 && html`<h2 class="notes">Notes</h2>${written}`}</div>${!micro && html`<div class="sheet last">${head(s, 'Notes to the accounts')}${written}</div>`}`;
+<div class="sheet${micro && end}">${head(s, 'Balance sheet', at)}${micro ? microBalance(s) : smallBalance(s)}${statements(s, without && traded)}${micro && s.notes.length > 0 && html`<h2 class="notes">Notes</h2>${written}`}</div>${!micro && html`<div class="sheet${end}">${head(s, 'Notes to the accounts')}${written}</div>`}${detail}`;
   const is = (name: string, member: string | null, dimension = `${name}Dimension`) => t.hide(`bus:${name}`, null, s.year, member ? { [`bus:${dimension}`]: `bus:${member}` } : undefined);
   t.hide('bus:EntityDormantTruefalse', told.dormant, s.year); is('EntityTradingStatus', { yes: null, stopped: 'EntityNoLongerTradingButTradedInPast', never: 'EntityHasNeverTraded' }[told.trading]);
   is('AccountingStandardsApplied', micro ? 'Micro-entities' : 'SmallEntities', 'AccountingStandardsDimension'); is('AccountsStatusAuditedOrUnaudited', 'AuditExempt-NoAccountantsReport', 'AccountsStatusDimension');
   is('AccountsType', copy === 'public' && (without && traded || !micro) ? 'FilletedAccounts' : 'FullAccounts');
   t.hide('bus:NameProductionSoftware', PRODUCT, s.year); t.hide('bus:VersionProductionSoftware', VERSION, s.year);
-  return t.page({ title: `${x.company.name} ${DASH} Accounts`, style: STYLE, body });
+  return t.page({ title: `${x.company.name} ${DASH} Accounts`, style: PAPER, body });
 }

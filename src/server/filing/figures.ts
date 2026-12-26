@@ -1,3 +1,4 @@
+import { type Detail, detailOf } from './detail';
 import { HEADINGS, type Heading, type Held, type Leaf, className, headingOf, place, toPounds } from './headings';
 import { type Day, addDays, addMonths, daysBetween, endOfMonth, startOfMonth } from '@/lib/dates';
 import { sum } from '@/lib/money';
@@ -12,6 +13,8 @@ export interface Figures {
   /** What the profit and loss account held on the first morning, and what was paid out of it to shareholders. */
   opening: number; dividends: number;
   assets: AssetClass[];
+  /** Every account behind the profit. It isn't there for figures copied in from accounts that were made somewhere else. */
+  detail?: Detail[];
 }
 
 const TAX: Heading[] = ['tax', 'tax_later'];
@@ -62,7 +65,7 @@ export function yearOf(x: YearIn): { figures: Figures; leaves: Leaf[] } {
   const opening = amounts.retained ?? 0, dividends = nought(-(amounts.dividends ?? 0));
   amounts.retained = nought(opening - dividends + totals(amounts).profit);
   delete amounts.dividends;
-  return { figures: { from: x.from, to: x.to, amounts, opening, dividends, assets: [...classes.values()].sort((a, b) => (a.code < b.code ? -1 : 1)) }, leaves };
+  return { figures: { from: x.from, to: x.to, amounts, opening, dividends, assets: [...classes.values()].sort((a, b) => (a.code < b.code ? -1 : 1)), detail: detailOf(leaves, pounds, x.held) }, leaves };
 }
 const still = (n: number): Move => ({ start: n, added: 0, gone: n, end: 0 });
 

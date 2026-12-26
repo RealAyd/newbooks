@@ -184,9 +184,9 @@ Each figure is kept in one place, and the tests that use it are named beside it.
 | --- | --- | --- |
 | VAT rates | `TAX` in [`src/server/domain/tax-codes.ts`](../src/server/domain/tax-codes.ts) | `tests/vat.test.ts` |
 | The registration limit, and the smallest VAT126 claim | `VAT_LIMIT` and `CLAIM_LEAST` in [`src/server/domain/tax.ts`](../src/server/domain/tax.ts) | `tests/unregistered.test.ts` |
-| Corporation tax rates and limits | `CT_RATES` in the same file. Add a row with the date the new rates start, and leave the earlier rows for the years they cover. | `tests/close-tax.test.ts` |
-| The last day those rates were checked for | `CT_CHECKED_TO` in the same file. The estimate warns about any year that runs past it. | |
-| Writing-down allowance | `wdaRate` in the same file | `tests/close-tax.test.ts` |
+| Corporation tax rates and limits | `CT_RATES` in [`src/server/filing/rates.ts`](../src/server/filing/rates.ts). Add a row with the date the new rates start, and leave the earlier rows for the years they cover. | `tests/computation.test.ts`, `tests/close-tax.test.ts` |
+| The last day those rules were checked for | `CT_CHECKED_TO` in the same file. The estimate warns about any year that runs past it, and a tax return for such a year can't be finished. | |
+| Writing-down allowance, and the tax on loans to directors | `WDA_RATES` and `LOAN_RATES` in the same file | `tests/computation.test.ts` |
 | Payroll figures for a tax year | `YEARS` in [`src/server/payroll/years.ts`](../src/server/payroll/years.ts). Copy the last year, change what HMRC has changed, and give the new minimum wage the date it starts. Check the P45 and P60 against HMRC's new editions. | `tests/payroll-rules.test.ts` |
 | Tables for council tax, fines and benefit debts | `WEEK`, `MONTH` and the tables beside them in [`src/server/payroll/deductions.ts`](../src/server/payroll/deductions.ts) | `tests/payroll-rules.test.ts` |
 | What the pension letters say | [`src/server/payroll/letters.ts`](../src/server/payroll/letters.ts) | `tests/pay-papers.test.ts` |

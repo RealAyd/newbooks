@@ -1,18 +1,21 @@
-"""Takes what the tests need out of the Financial Reporting Council's dictionary: python3 -I dictionary.py <its folder> <folder of accounts> > dictionary.json"""
+"""Takes what the tests need out of the Financial Reporting Council's dictionary: python3 -I dictionary.py <its folder> <folder of accounts> <detail.ts> > dictionary.json"""
 import glob, json, os, re, sys
 from lxml import etree
 
-folder, accounts = sys.argv[1:3]
+folder, accounts, detail = sys.argv[1:4]
 XS, XL, LINK, XBRLI = ('{%s}' % n for n in ('http://www.w3.org/2001/XMLSchema', 'http://www.w3.org/1999/xlink', 'http://www.xbrl.org/2003/linkbase', 'http://www.xbrl.org/2003/instance'))
 parser = etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=True)
 used = set()
 for page in glob.glob(accounts + '/*.html'):
     text = open(page, encoding='utf8').read()
     used |= set(re.findall(r'<ix:non\w+ name="([^"]+)"', text))
+# Any account can turn up in the detailed profit and loss account, so every name it may be given has to be right, not only the ones in the samples.
+used |= {n for n in re.findall(r"'((?:core|dpl|direp):[\w-]+)'", open(detail, encoding='utf8').read()) if not n.endswith('Dimension')}
 known, by_id = {}, {}
 for f in glob.glob(folder + '/**/*.xsd', recursive=True):
     root = etree.parse(f, parser).getroot()
     space = (root.get('targetNamespace') or '').rsplit('/', 1)[-1]
+    if '/dpl/' in (root.get('targetNamespace') or ''): space = 'dpl'
     prefix = {'core': 'core', 'business': 'bus', 'direp': 'direp', 'countries': 'countries'}.get(space, space)
     for e in root.findall(XS + 'element'):
         if e.get('id'):
