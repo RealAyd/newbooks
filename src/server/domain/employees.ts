@@ -256,6 +256,10 @@ export async function saveDetails(ctx: Ctx, id: string, d: DetailsIn): Promise<s
     await change(c, id, f);
     // A letter that was waiting for an address can go now.
     await paperwork(c);
+    if (run && old.schedule_id !== d.scheduleId) {
+      const [{ upto }] = await c.db.q<{ upto: Day | null }>(`select max(r.ends_on) as upto from payslips s join pay_runs r on r.id = s.run_id where s.org_id = $1 and s.employee_id = $2 and r.kind = 'regular' and r.status in ${STANDS}`, [c.org.id, id]);
+      if (upto) return `They have been paid up to ${showDate(upto)}, so ${(await schedules(c)).find((x) => x.id === d.scheduleId)!.name} pays them for the days after that.`;
+    }
     return d.once && !old.once ? 'They are taxed with code 0T on this payment by itself, and have no P45 afterwards.' : old.once && !d.once ? 'They are now paid like everybody else. Their tax code stays 0T until you enter the one from their P45 or starter checklist.' : '';
   });
 }

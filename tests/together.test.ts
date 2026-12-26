@@ -1,12 +1,16 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { World, invariants, world } from './world';
+import { addStaff, startPayroll } from './payroll-world';
 import { Ctx, UserError, inTx, still } from '@/server/context';
 import { sweep } from '@/server/domain/automation';
 import { importStatement, reconcile } from '@/server/domain/banking';
 import { submitJournal } from '@/server/domain/ledger';
 import { captureInvoice, proposeRun } from '@/server/domain/payables';
+import { saveSchedule } from '@/server/domain/employees';
+import { approvePay, prepareRun, submitPay } from '@/server/domain/payroll';
 import { createRequisition, decideRequisition, recordReceipt } from '@/server/domain/purchasing';
 import { createSale, recordReceipt as moneyIn } from '@/server/domain/receivables';
+import { YEARS } from '@/server/payroll/years';
 
 // The embedded database takes one change at a time whatever happens, so these only prove something on a real server: set TEST_POSTGRES to run them there.
 describe('people working at the same moment', () => {
@@ -55,6 +59,16 @@ describe('people working at the same moment', () => {
     });
     await other; expect(after).toBe(before); expect(await entries(w.as('manager'))).toBe(before + 1);
     await expect(still(w.as('manager'), (c) => c.db.q("update organisations set name = 'Changed' where id = $1", [c.org.id]))).rejects.toThrow('read-only');
+  });
+  it('claims the Employment Allowance once when two pay runs are approved together', async () => {
+    const p = await world({ today: '2026-04-20' }), one = await startPayroll(p, '2026-04-06'), most = YEARS[2027].allowance;
+    const two = await saveSchedule(p.as('accountant'), { name: 'Second pay day', frequency: 'month', anchor: null, payDay: 28, inArrears: false }), runs: string[] = [];
+    // Each run has more employer's National Insurance than the allowance for the whole year.
+    for (const s of [one, two]) { for (const name of ['Ann', 'Bea', 'Cat', 'Dee']) await addStaff(p, s, name, { pay: { amount: 30_000_000 } }); const { id } = await prepareRun(p.as('accountant'), s); await submitPay(p.as('accountant'), id); runs.push(id); }
+    expect(failures(await Promise.allSettled(runs.map((id) => approvePay(p.as('director'), id))))).toEqual([]);
+    const got = await p.db.q<{ allowance: number; ni: number }>('select r.allowance, (select sum(s.ni_employer) from payslips s where s.run_id = r.id)::int as ni from pay_runs r where r.org_id = $1 order by r.allowance', [p.org.id]);
+    expect(got.map((r) => r.allowance)).toEqual([0, most]); for (const r of got) expect(r.ni).toBeGreaterThan(most);
+    expect(await invariants(p)).toEqual({ ok: true, why: [] }); await p.db.close();
   });
   it('gets through a busy morning with nothing lost and the books straight', async () => {
     const orders = []; for (let i = 0; i < 6; i++) orders.push(await order());

@@ -5,7 +5,7 @@ import { showMonth } from '@/lib/dates';
 import { closeChecks, closePeriod, postAccrual, reopenPeriod, suggestAccruals } from '@/server/domain/close';
 import { addAsset, chargeFor, disposeAsset, runDepreciation } from '@/server/domain/assets';
 import { ctEstimate, ctFor, ctOn, declared, finaliseVat, pastReturns, provideTax, saveCtInputs, vatReturn } from '@/server/domain/tax';
-import { CT_RATES, wdaRate } from '@/server/filing/rates';
+import { CT_RATES, wdaRate, wdaWhy } from '@/server/filing/rates';
 import { captureInvoice, decideInvoice } from '@/server/domain/payables';
 import { createSale } from '@/server/domain/receivables';
 import { saveContract } from '@/server/domain/contracts';
@@ -42,6 +42,11 @@ describe('corporation tax rates', () => {
   it('uses HMRC\'s hybrid writing-down rate for a year that straddles 1 April 2026', () => {
     expect(wdaRate('2025-04-01', '2026-03-31')).toBe(1800); expect(wdaRate('2026-04-01', '2027-03-31')).toBe(1400);
     expect(wdaRate('2026-01-01', '2026-12-31')).toBe(1499);
+    expect([wdaWhy('2025-04-01', '2026-03-31'), wdaWhy('2026-04-01', '2027-03-31')]).toEqual(['', '']);
+    expect(wdaWhy('2026-01-01', '2026-12-31')).toBe('This is HMRC\'s hybrid rate, because the year includes the change from 18% to 14% on 1 April 2026.');
+    // The next cut has only been announced.
+    expect(wdaWhy('2027-01-01', '2027-12-31')).toBe('This is HMRC\'s hybrid rate, because the year includes the change from 14% to 12% on 1 April 2027. The cut to 12% was announced in the Budget of autumn 2026 and wasn\'t law when this was checked.');
+    expect(wdaWhy('2027-04-01', '2028-03-31')).toBe('The cut to 12% was announced in the Budget of autumn 2026 and wasn\'t law when this was checked.');
   });
 });
 

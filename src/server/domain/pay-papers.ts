@@ -230,7 +230,7 @@ export async function p60Wait(c: Ctx, year: number): Promise<string | null> {
   if (open) return `${open.number} hasn't been approved yet.`;
   for (const s of (await schedules(c)).filter((x) => x.active)) {
     const p = await nextUnpaid(c, s, e);
-    if (p.pays <= end && (await maybe(c, 'select 1 from employees where org_id = $1 and schedule_id = $2 and started_on <= $3 and (left_on is null or left_on >= $4) limit 1', [c.org.id, s.id, p.end, p.start]))) return `Pay for ${runName({ kind: 'regular', starts_on: p.start, ends_on: p.end, pay_day: p.pays }, s)} hasn't been worked out yet.`;
+    if (p && p.pays <= end) return `Pay for ${runName({ kind: 'regular', starts_on: p.start, ends_on: p.end, pay_day: p.pays }, s)} hasn't been worked out yet.`;
   }
   return null;
 }

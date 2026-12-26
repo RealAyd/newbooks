@@ -92,7 +92,7 @@ export function makeFile(a: Asked): Made {
   const sun = a.from.serviceUser ?? '';
   if (!/^\d{6}$/.test(sun)) throw new UserError('A Bacs file needs your service user number, which your bank gives you. Add it to the account under Settings.');
   const { worked, paid } = bacsDays(a.day, a.today), total = sum(a.payees, (p) => p.amount), gap = (n: number) => ' '.repeat(n), pad = (s: string, n: number) => s.padEnd(n), num = (n: number, k: number) => String(n).padStart(k, '0');
-  const serial = a.random(6), name = pad(w(a.from.name, 18), 18), file = `A${sun}S   ${sun}`, head = `${file}${serial}00010001${gap(6)}${julian(a.today)}${julian(addDays(worked, 1))} 000000${gap(20)}`;
+  const serial = a.random(6), name = pad(w(a.from.name, 18), 18), /** One batch to a file, so its serial number is 1. */ file = `A${sun}S  1${sun}`, head = `${file}${serial}00010001${gap(6)}${julian(a.today)}${julian(addDays(worked, 1))} 000000${gap(20)}`;
   const text = [
     `VOL1${serial}${gap(31)}${sun}${gap(32)}1`, `HDR1${head}`, `HDR2F0200000100${gap(35)}00${gap(28)}`, `UHL1${julian(worked)}999999${gap(4)}000000001 DAILY  001${gap(40)}`,
     ...a.payees.map((p) => `${p.sort}${p.account}099${us}${a.wages ? `/${a.random(3)}` : gap(4)}${num(p.amount, 11)}${name}${pad(w(p.reference, 18), 18)}${pad(w(p.name, 18), 18)}`),

@@ -317,6 +317,17 @@ describe('Statutory pay', () => {
     expect(average([{ pays: '2026-10-30', start: '2026-10-14', end: '2026-10-30', niable: 170_000 }], 'month', '2026-11-02')).toMatchObject({ awe: 700e6, whole: false });
     expect(average([], 'month', '2026-11-02')).toBeNull();
   });
+  it('averages by days, or by whole months, when pay days have changed', () => {
+    // Paid on Fridays until 14 August, then on Wednesdays. From 7 August to 7 October is 61 days, which isn't a whole number of weeks.
+    const on = (d: string, niable: number) => ({ pays: d, start: d, end: d, niable }), days = ['2026-07-31', '2026-08-07', '2026-08-14', '2026-08-19', '2026-08-26', '2026-09-02', '2026-09-09', '2026-09-16', '2026-09-23', '2026-09-30', '2026-10-07'];
+    expect(average(days.map((d) => on(d, 61_000)), 'week', '2026-10-10')).toMatchObject({ from: '2026-08-08', to: '2026-10-07', total: 9 * 61_000, over: '61 days, times 7', awe: 630e6, whole: true });
+    // Paid a fortnight late once. The eight weeks up to 9 October have three pay days in them, not four, and are still eight weeks.
+    expect(average(['2026-07-31', '2026-08-14', '2026-08-28', '2026-09-25', '2026-10-09'].map((d) => on(d, 100_000)), 'fortnight', '2026-10-10')).toMatchObject({ from: '2026-08-15', total: 300_000, over: '8 weeks', awe: 375e6 });
+    // Moved from the 28th to the 15th. From 28 March to 15 June is nearer to three months than to two, and the law counts it so.
+    expect(average(['2026-03-28', '2026-04-28', '2026-06-15'].map((d) => on(d, 260_000)), 'month', '2026-06-20')).toMatchObject({ from: '2026-03-29', over: '3 months, times 12, over 52', awe: 400e6 });
+    // The last day of the month is a whole month after the last day of the one before, whatever their lengths.
+    for (const [a, b] of [['2026-06-30', '2026-08-31'], ['2026-12-31', '2027-02-28'], ['2027-02-28', '2027-04-30']]) expect(average([on(a, 1), on(b, 260_000)], 'month', b)).toMatchObject({ over: '2 months, times 12, over 52' });
+  });
   it('finds the week that decides who qualifies', () => {
     // Due on Wednesday 25 November 2026. The fifteenth week before that week ends on 15 August.
     expect(testDay('maternity', '2026-11-25')).toBe('2026-08-15');

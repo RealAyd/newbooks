@@ -1,7 +1,7 @@
 import type { TaxYear } from './years';
-import { YEARS } from './years';
+import { LAST, LEL_BEFORE, YEARS } from './years';
 import { FREQUENCIES, Frequency, taxYear } from './calendar';
-import { Day, addDays, daysBetween, weekday } from '@/lib/dates';
+import { Day, addDays, addMonths, daysBetween, weekday } from '@/lib/dates';
 
 /** Time away from work, and the pay the law sets for it. `weeks` is the longest that pay lasts. */
 export const LEAVE = {
@@ -35,20 +35,27 @@ const up = (weekly: bigint, days: number, of: number): number => Number((weekly 
 
 export interface Paid { pays: Day; start: Day; end: Day; niable: number; /** Paid outside the usual pay days. It counts as earnings, but not as a pay day. */ extra?: boolean }
 export interface Average { awe: Micro; from: Day; to: Day; total: number; /** What it was divided by, in words. */ over: string; /** Everything the rule looks back at was there. */ whole: boolean }
+/** How many calendar months there are after one day and up to another, to the nearest whole one. */
+const monthsAfter = (a: Day, b: Day): number => {
+  let n = 0;
+  while (addMonths(a, n + 1) <= b) n++;
+  return daysBetween(addMonths(a, n), b) * 2 < daysBetween(addMonths(a, n), addMonths(a, n + 1)) ? n : n + 1;
+};
 /**
  * Average weekly earnings: what was paid after the last pay day at least eight weeks before the most recent one, up to that one.
- * Somebody who hasn't been paid for that long is averaged over the days they have been paid for.
+ * Somebody who hasn't been paid for that long is averaged over the days they have been paid for. So is weekly pay when that time isn't a
+ * whole number of weeks, which happens when their pay days have changed.
  */
 export function average(paid: Paid[], f: Frequency, upTo: Day): Average | null {
   const usual = paid.filter((p) => p.pays <= upTo && !p.extra).sort((a, b) => (a.pays < b.pays ? -1 : 1)), last = usual.at(-1);
   if (!last) return null;
   const eight = addDays(last.pays, -56), start = usual.findLast((p) => p.pays <= eight), after = (p: Paid) => !start || p.pays > start.pays, used = usual.filter(after), total = paid.filter((p) => p.pays <= last.pays && after(p)).reduce((a, p) => a + p.niable, 0);
-  const share = (n: number, of: number): Micro => Number((BigInt(Math.max(0, total)) * PENNY * BigInt(n)) / BigInt(of)), n = new Set(used.map((p) => p.pays)).size;
+  const share = (n: number, of: number): Micro => Number((BigInt(Math.max(0, total)) * PENNY * BigInt(n)) / BigInt(of));
   const range = { from: start ? addDays(start.pays, 1) : used[0].start, to: last.pays, total, whole: !!start };
   if (!start) { const days = daysBetween(used[0].start, last.end) + 1; return { ...range, awe: share(7, days), over: `${days} days, times 7` }; }
-  if (f === 'month') return { ...range, awe: share(12, n * 52), over: `${n} months, times 12, over 52` };
-  const weeks = n * FREQUENCIES[f].weeks;
-  return { ...range, awe: share(1, weeks), over: `${weeks} weeks` };
+  if (f === 'month') { const n = monthsAfter(start.pays, last.pays); return { ...range, awe: share(12, n * 52), over: `${n} months, times 12, over 52` }; }
+  const days = daysBetween(start.pays, last.pays);
+  return days % 7 ? { ...range, awe: share(7, days), over: `${days} days, times 7` } : { ...range, awe: share(7, days), over: `${days / 7} weeks` };
 }
 
 const saturday = (d: Day): Day => addDays(d, 6 - weekday(d));
@@ -57,6 +64,8 @@ export function testDay(k: Leave, about: Day): Day {
   if (k === 'maternity' || k === 'paternity' || k === 'shared') return addDays(saturday(about), -15 * 7);
   return k === 'adoption' ? saturday(about) : addDays(saturday(about), -7);
 }
+/** What somebody has to have earned a week, on average, to have family pay. It is National Insurance's lower earnings limit on the day that decides it, which can be in the tax year before the leave. */
+export const leastEarned = (test: Day): number => { const y = taxYear(test); return YEARS[Math.min(y, LAST)]?.family.lel ?? LEL_BEFORE[y] ?? LEL_BEFORE[Math.min(...Object.keys(LEL_BEFORE).map(Number))]; };
 /** Twenty-six weeks up to and into the week that counts. A week they started part way through is a whole one. */
 export const longEnough = (started: Day, test: Day): boolean => started <= addDays(test, -25 * 7);
 

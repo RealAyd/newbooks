@@ -473,6 +473,15 @@ describe('leaving', () => {
     expect(await setLeaving(w.as('accountant'), mae, '2026-05-22')).toBe('Their statutory maternity pay goes on until 31 Jan 2027, unless they start work for somebody else. After their final pay it is taxed with code 0T on its own. If they haven\'t asked for a P45, you can leave their last day out until the last payment, so that their usual code is used.');
     expect(await tasks('order_left')).toEqual([{ title: 'Tell Leeds City Council that Mae Tester is leaving', detail: 'Their last day is 22 May 2026. Leeds City Council, reference CT-7, has to be told by 5 Jun 2026. Anything still paid to them after that has the order taken from it as usual.', entity_id: mae, due_on: '2026-06-05' }]);
   });
+  it('stops regular additions and deductions with their final pay', async () => {
+    const [left, stays] = [await add('Lou'), await add('Sam')];
+    for (const id of [left, stays]) { await addItem(w.as('accountant'), id, { kind: 'other', name: 'Car allowance', amount: 5_000, from: '2026-05-01' }); await addItem(w.as('accountant'), id, { kind: 'deduct', name: 'Bike loan', amount: 2_000, from: '2026-05-01' }); }
+    await setLeaving(w.as('accountant'), left, '2026-04-30');
+    const may = await month('2026-05-18');
+    // April's pay had gone through before either was added, so Lou still has that to come. The rest ended when they left.
+    expect(await lines(may, left)).toEqual({ 'Back pay, April 2026': 300_000 }); expect(await lines(may, stays)).toMatchObject({ 'Car allowance': 5_000, 'Bike loan': -2_000 });
+    await cancelPay(w.as('accountant'), may, 'Tried it'); await setLeaving(w.as('accountant'), stays, '2026-04-30');
+  });
   it('goes on paying them when nobody else is left', async () => {
     const may = await month('2026-05-18');
     expect(await slip(may, mae)).toMatchObject({ final: true });
@@ -497,8 +506,21 @@ describe('leaving', () => {
     await pass(may);
     // Nothing is due after the week they died in, so with nobody else there is no pay to run.
     await setLeaving(w.as('accountant'), other, '2026-05-31');
-    await expect(month('2026-06-18')).rejects.toThrow('Nobody is paid monthly staff for June 2026.');
+    await expect(month('2026-06-18')).rejects.toThrow('Nobody on Monthly staff has any pay due.');
     await sound();
+  });
+  it('asks for the earnings the law had in the week that decides it, not when the leave starts', async () => {
+    w = await world({ today: '2026-04-20' }); await setUp('2026-04-28', { allowance: false });
+    const on = async (name: string, kind: 'maternity' | 'paternity' | 'adoption' | 'bereavement' | 'neonatal', from: Day, about: Day, average: number) => { const id = await add(name); await recordAbsence(w.as('accountant'), id, { kind, from, to: null, about, average, weeks: kind === 'maternity' || kind === 'adoption' ? null : 2 }); return (await person(w.as('accountant'), id)).absenceRows[0].why_not; };
+    // A baby due on 13 July is decided by the week to 4 April, when the least was £125. It went up to £129 two days later.
+    expect(await on('Ana', 'maternity', '2026-06-29', '2026-07-13', 12_700)).toBeNull();
+    expect(await on('Bea', 'maternity', '2026-06-29', '2026-07-13', 12_499)).toBe('They earned £124.99 a week on average, and it has to be at least £125.00.');
+    expect(await on('Cat', 'maternity', '2026-07-06', '2026-07-20', 12_700)).toBe('They earned £127.00 a week on average, and it has to be at least £129.00.');
+    expect(await on('Dee', 'maternity', '2026-07-06', '2026-07-20', 12_900)).toBeNull();
+    expect(await on('Eli', 'paternity', '2026-07-20', '2026-07-13', 12_500)).toBeNull();
+    // Matched with a child in the week to 4 April, and in the week after. A death or neonatal care is decided by the week before.
+    expect([await on('Fay', 'adoption', '2026-04-20', '2026-04-02', 12_600), (await on('Gil', 'adoption', '2026-04-20', '2026-04-06', 12_600))?.slice(-8)]).toEqual([null, '£129.00.']);
+    expect([await on('Hal', 'bereavement', '2026-04-20', '2026-04-10', 12_600), (await on('Ida', 'bereavement', '2026-04-20', '2026-04-13', 12_600))?.slice(-8)]).toEqual([null, '£129.00.']);
   });
   it('decides family pay by when they left', async () => {
     w = await world({ today: '2026-06-18' }); await setUp('2026-06-28', { allowance: false });

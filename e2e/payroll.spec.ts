@@ -190,6 +190,15 @@ test('pay days, the pension and the employer\'s details can all be changed', asy
   await tom.reload(); await expect(tom.getByLabel('Your reference with them')).toHaveValue('QP-20418-B'); await expect(tom.getByLabel(/^Every three months/)).toBeChecked(); await tom.getByLabel(/^Every month/).check(); await tom.getByRole('button', { name: 'Save', exact: true }).last().click(); await said(tom, 'Payroll settings saved.');
 });
 
+test('somebody who moves to another pay day is told what they have had, and isn\'t paid for it again', async () => {
+  await tom.goto('/payroll/settings'); await open(tom, 'Add another pay day'); await tom.getByLabel(/^Name/).first().fill('Office staff'); await tom.getByLabel('Day of the month').selectOption({ label: '15th' }); await tom.getByRole('button', { name: 'Add this pay day' }).click(); await said(tom, 'Pay day added.');
+  await tom.goto('/payroll'); const next = tom.locator('.checks > li'); await expect(next.filter({ hasText: 'Office staff' })).toContainText('Nobody has any pay due on these days.'); await expect(next.filter({ hasText: 'Pay for January 2027, Monthly staff' })).toBeVisible();
+  await record(tom, 'Owen Pryce', 'Details'); await open(tom, 'Change these details'); await tom.locator('select[name=schedule]').selectOption({ label: 'Office staff' }); await open(tom, 'Save'); await said(tom, 'Details saved. They have been paid up to 31 Dec 2026, so Office staff pays them for the days after that.');
+  await tom.goto('/payroll'); await expect(next.filter({ hasText: 'Pay for January 2027, Office staff' })).toContainText('1 person to be paid on 15 Jan 2027.');
+  await record(tom, 'Owen Pryce', 'Details'); await open(tom, 'Change these details'); await tom.locator('select[name=schedule]').selectOption({ label: 'Monthly staff' }); await open(tom, 'Save'); await said(tom, /^Details saved\./);
+  await tom.goto('/payroll/settings'); const day = tom.getByRole('row', { name: /^Office staff/ }); yes(tom); await open(day, 'Stop using it'); await expect(day.getByRole('button', { name: 'Use it again' })).toBeVisible();
+});
+
 test('people come in from a file, but only once every one of them is right', async () => {
   await tom.goto('/payroll/people/import'); const head = 'First names,Last name,NI number,Date of birth,Sex,Start date,Tax code,Annual salary,Email', send = (rows: string[]) => tom.locator('input[type=file]').first().setInputFiles(file('people.csv', [head, ...rows].join('\n')));
   await send(['Ivo,Hale,PZ000131A,12/02/1990,M,04/01/2027,1257L,24000,ivo.hale@postbox.example', 'Mina,Cole,PZ000132A,,F,04/01/2027,1257L,25500,mina.cole@postbox.example']); await expect(tom.getByRole('heading', { name: 'One person can\'t be brought in yet' })).toBeVisible(); await expect(tom.locator('main')).toContainText('Mina Cole, row 3');

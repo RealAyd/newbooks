@@ -37,13 +37,16 @@ async function workOut(c: Ctx, r: Run & { schedule: ScheduleRow }): Promise<Work
   const typed = Map.groupBy(await c.db.q<any>('select s.employee_id, l.*, u.name as who from payslip_lines l join payslips s on s.id = l.payslip_id join users u on u.id = l.by_hand where l.org_id = $1 and s.run_id = $2 order by l.line_no', [c.org.id, r.id]), (l) => l.employee_id as string);
   const ids = r.kind === 'extra' ? await c.db.q<{ id: string }>('select employee_id as id from payslips where org_id = $1 and run_id = $2', [c.org.id, r.id])
     : await c.db.q<{ id: string }>('select id from employees where org_id = $1 and schedule_id = $2 and started_on <= $3 and paid_from <= $3 and not once and (left_on is null or left_on >= $4)', [c.org.id, r.schedule_id, r.ends_on, addMonths(r.starts_on, -15)]);
-  const made: Worked['made'] = [];
+  const made: Worked['made'] = [], theirs = new Map((r.kind === 'regular' ? await onDays(c, r.schedule_id) : []).map((t) => [t.id, t]));
   for (const p of await load(c, ids.map((x) => x.id), r.id)) {
-    const flag = (level: Flag['level'], text: string) => flags.push({ level, text, employeeId: p.id, name: p.name });
+    const flag = (level: Flag['level'], text: string) => flags.push({ level, text, employeeId: p.id, name: p.name }), had = theirs.get(p.id)?.paid;
+    // Tax is worked out on the year so far, so this can't go before what they had on the pay days they have moved from.
+    if (had && had > r.pay_day) { flag('look', `They have been paid on ${showDate(had)}, on the pay days they had before, so they can't be paid on ${showDate(r.pay_day)}. Whatever they are owed for ${runName(r, r.schedule)} comes with their next pay.`); continue; }
     if (!p.pay.length) { flag('stop', 'What they are paid hasn\'t been entered.'); continue; }
     // Without these the code's allowance for every month since April would count against this pay alone.
     if (!p.before && !p.past.length && r.tax_year === taxYear(e.starts_on) && cameWithPay(e, p.row)) flag('stop', `Enter what they were paid from ${showDate(`${r.tax_year - 1}-04-06`)} until ${showDate(addDays(p.paidFrom, -1))}, because tax is worked out on the year so far. Enter zeros if it was nothing.`);
     const b = build(p, { kind: r.kind, schedule: r.schedule, period: { start: r.starts_on, end: r.ends_on, pays: r.pay_day }, y }, asEmployer(e), (typed.get(p.id) ?? []).map((l): Typed => ({ key: l.key, kind: l.kind, name: l.name, amount: l.amount, quantity: l.quantity, rate: l.rate, accountId: l.account_id, note: l.note, by: l.who })));
+    if (r.kind === 'regular' && !b.due && !b.after) { flag('note', `Already paid for ${runName(r, r.schedule)} on other pay days, so they aren't in this run.`); continue; }
     if (r.kind === 'regular' && b.after) {
       // Somebody who left before this period is only here when something is still due to them.
       if (!b.lines.length) continue;
@@ -95,22 +98,42 @@ export async function redraft(c: Ctx): Promise<void> {
   for (const r of await c.db.q<{ id: string }>("select id from pay_runs where org_id = $1 and status = 'draft' order by pay_day, number", [c.org.id])) await refresh(c, r.id);
 }
 
-/** Somebody who can be paid in a period: they are still here, or their family pay goes on after they left. */
-const HERE = (start: string, end: string): string => `(e.left_on is null or e.left_on >= ${start} or (not e.died and exists (select 1 from absences a where a.employee_id = e.id and a.entitled and not a.void and a.kind in (${(Object.keys(LEAVE) as Leave[]).filter(isFamily).map((k) => `'${k}'`).join(',')}) and a.starts_on <= ${end} and coalesce(a.ends_on + 6, ${start}) >= ${start} and a.starts_on + 273 > ${start})))`;
-const begun = async (c: Ctx, s: ScheduleRow): Promise<Set<Day>> => new Set((await c.db.q<{ d: Day }>("select starts_on as d from pay_runs where org_id = $1 and schedule_id = $2 and kind = 'regular' and status <> 'cancelled'", [c.org.id, s.id])).map((x) => x.d));
+/** Somebody who is paid on some pay days, with what settles which of them there is anything to pay them on. */
+interface Theirs { id: string; /** The first day paid here. */ from: Day; left: Day | null; /** Family pay that goes on after they have left. */ family: [Day, Day][]; /** The last day they have been paid for, whichever pay days it was on. */ upto: Day | null; /** The last pay day they have had on other pay days than these. */ paid: Day | null }
+const onDays = (c: Ctx, scheduleId: string): Promise<Theirs[]> => c.db.q<Theirs>(`select e.id, greatest(e.started_on, e.paid_from) as "from", e.left_on as "left", f.family, h.upto, h.paid from employees e
+  left join lateral (select coalesce(jsonb_agg(jsonb_build_array(a.starts_on, least(a.ends_on + 6, a.starts_on + 272))), '[]') as family from absences a where a.employee_id = e.id and e.left_on is not null and not e.died and a.entitled and not a.void and a.kind in (${(Object.keys(LEAVE) as Leave[]).filter(isFamily).map((k) => `'${k}'`).join(',')})) f on true
+  left join lateral (select max(r.ends_on) as upto, max(r.pay_day) filter (where r.schedule_id <> $2) as paid from payslips s join pay_runs r on r.id = s.run_id where s.employee_id = e.id and r.kind = 'regular' and r.status in ${STANDS}) h on true
+  where e.org_id = $1 and e.schedule_id = $2 and not e.once order by e.id`, [c.org.id, scheduleId]);
+/** They work, or have family pay after leaving, on a day in this period that nobody has paid them for. */
+const dueIn = (t: Theirs, p: Period): boolean => {
+  const to = t.left === null || t.left > p.end || t.family.some(([a, b]) => a <= p.end && b >= p.start) ? p.end : t.left;
+  return t.from <= p.end && to >= p.start && !(t.upto && t.upto >= to) && !(t.paid && t.paid > p.pays);
+};
+/** They have worked, or will, on a day in this period or a later one that nobody has paid them for. */
+const worksFrom = (t: Theirs, p: Period): boolean => t.left === null || (t.left >= p.start && !(t.upto && t.upto >= t.left));
+interface Next { period: Period; /** Who there is to pay in it. */ who: Theirs[]; /** Everybody who has worked, or will, in it or after it without having been paid. */ working: Theirs[] }
+/**
+ * The next pay period that has somebody to pay and no run yet. One in which nobody was due anything is passed over, and isn't gone back
+ * to: if somebody turns out to have worked then, it comes to them as back pay.
+ */
+async function nextPay(c: Ctx, s: ScheduleRow, e: EmployerRow): Promise<Next | null> {
+  const [runs, all] = await Promise.all([c.db.q<{ d: Day; gone: boolean }>("select starts_on as d, bool_and(status = 'cancelled') as gone from pay_runs where org_id = $1 and schedule_id = $2 and kind = 'regular' group by starts_on", [c.org.id, s.id]), onDays(c, s.id)]);
+  const had = new Map(runs.map((r) => [r.d, r.gone])), last = runs.filter((r) => !r.gone).map((r) => r.d).sort().at(-1) ?? '';
+  for (let p = firstPeriod(s, e.starts_on); ; p = nextPeriod(s, p)) {
+    if (!all.some((t) => worksFrom(t, p) || t.family.some(([, b]) => b >= p.start))) return null;
+    if (!(had.get(p.start) ?? p.start > last)) continue;
+    const who = all.filter((t) => dueIn(t, p));
+    if (who.length) return { period: p, who, working: all.filter((t) => worksFrom(t, p)) };
+  }
+}
+export const nextUnpaid = async (c: Ctx, s: ScheduleRow, e: EmployerRow): Promise<Period | null> => (await nextPay(c, s, e))?.period ?? null;
 /** The first pay day, up to and including `to`, that there is somebody to pay on and no run for yet. */
 export async function expected(c: Ctx, s: ScheduleRow, e: EmployerRow, to: Day): Promise<Day | null> {
-  const had = await begun(c, s);
-  for (let p = firstPeriod(s, e.starts_on); p.pays <= to; p = nextPeriod(s, p)) if (!had.has(p.start) && (await due(c, s, p))[0].n) return p.pays;
-  return null;
+  const p = await nextUnpaid(c, s, e);
+  return p && p.pays <= to ? p.pays : null;
 }
-/** The next pay period that has no run yet. */
-export async function nextUnpaid(c: Ctx, s: ScheduleRow, e: EmployerRow): Promise<Period> {
-  const had = await begun(c, s);
-  let p = firstPeriod(s, e.starts_on);
-  while (had.has(p.start)) p = nextPeriod(s, p);
-  return p;
-}
+/** Everybody whose work hasn't all been paid for, on some pay days. Family pay after they left doesn't count. */
+export const stillToPay = async (c: Ctx, s: ScheduleRow, e: EmployerRow): Promise<string[]> => ((await nextPay(c, s, e))?.working ?? []).map((t) => t.id);
 async function addRun(c: Ctx, s: ScheduleRow, p: Period, kind: Run['kind']): Promise<string> {
   yearFor(p.pays);
   const number = await nextNumber(c, 'payroll');
@@ -121,12 +144,13 @@ async function addRun(c: Ctx, s: ScheduleRow, p: Period, kind: Run['kind']): Pro
 export async function prepareRun(ctx: Ctx, scheduleId: string): Promise<{ id: string; number: string }> {
   need(ctx, 'payroll.run');
   return inTx(ctx, async (c) => {
-    const e = await theEmployer(c), s = await one<ScheduleRow>(c, 'select * from pay_schedules where org_id = $1 and id = $2', [c.org.id, scheduleId], 'Choose how often they are paid.'), p = await nextUnpaid(c, s, e);
+    const e = await theEmployer(c), s = await one<ScheduleRow>(c, 'select * from pay_schedules where org_id = $1 and id = $2', [c.org.id, scheduleId], 'Choose how often they are paid.');
     if (!s.active) throw new UserError(`${s.name} isn't used any more. Start using it again under Payroll settings.`);
     const before = await maybe<{ number: string }>(c, "select number from pay_runs where org_id = $1 and schedule_id = $2 and kind = 'regular' and status = 'draft' order by pay_day limit 1", [c.org.id, s.id]);
     if (before) throw new UserError(`${before.number} is still being checked. Finish that one first.`);
+    const p = await nextUnpaid(c, s, e);
+    if (!p) throw new UserError(`Nobody on ${s.name} has any pay due.`);
     if (p.start > addMonths(c.today, 2)) throw new UserError(`The next pay is for ${periodName(s, p)}, which is too far ahead.`);
-    if (!(await due(c, s, p))[0].n) throw new UserError(`Nobody is paid ${s.name.toLowerCase()} for ${periodName(s, p)}.`);
     const id = await addRun(c, s, p, 'regular');
     await refresh(c, id);
     const r = await getRun(c, id), n = await c.db.q<{ id: string }>('select id from payslips where run_id = $1', [id]);
@@ -151,7 +175,7 @@ export async function prepareExtra(ctx: Ctx, o: { scheduleId: string; payDay: Da
     if (had) throw new UserError(`${fullName(had)} was taken on for one payment, and ${had.run} has it. If there is more work for them, add them again.`);
     if (who.length !== new Set(o.employeeIds).size || who.some((x) => x.schedule_id !== s.id)) throw new UserError('Choose people who are paid on the same days.');
     const next = await nextUnpaid(c, s, e);
-    if (next.pays <= o.payDay && next.pays >= e.starts_on) throw new UserError(`Work out the pay for ${periodName(s, next)} first. Each payslip carries on from the one before.`);
+    if (next && next.pays <= o.payDay && next.pays >= e.starts_on) throw new UserError(`Work out the pay for ${periodName(s, next)} first. Each payslip carries on from the one before.`);
     await notBefore(c, who.map((x) => x.id), o.payDay, null);
     // It belongs to the week or month it is paid in, with whatever else was paid for it.
     let p = periodOn(s, addMonths(o.payDay, -2));
@@ -559,16 +583,15 @@ export async function undoPayment(c: Ctx, j: { id: string; date: Day }, why: str
 
 /** The day NewBooks works a pay out by itself: far enough ahead for the hours to go in and a second person to look. */
 const startsOn = (s: Schedule, p: Period): Day => addDays(p.bank, s.frequency === 'month' ? -10 : -4);
-const due = (c: Ctx, s: ScheduleRow, p: Period): Promise<{ n: number }[]> => c.db.q<{ n: number }>(`select count(*) as n from employees e where e.org_id = $1 and e.schedule_id = $2 and e.started_on <= $3 and e.paid_from <= $3 and not e.once and ${HERE('$4::date', '$3::date')}`, [c.org.id, s.id, p.end, p.start]);
 export interface Ahead { schedule: ScheduleRow; period: Period; name: string; /** When NewBooks works it out by itself. */ works: Day; people: number; /** The rates for its tax year are held. */ known: boolean; /** A pay on the same days that is still being checked, which has to be finished first. */ draft: string | null }
-/** The next pay on each pay day in use that nobody has started yet. */
+/** The next pay that nobody has started yet, on each of the pay days in use that there is anybody to pay on. */
 export async function ahead(ctx: Ctx): Promise<Ahead[]> {
   const e = await employer(ctx);
   if (!e) return [];
-  return Promise.all((await schedules(ctx)).filter((s) => s.active).map(async (s): Promise<Ahead> => {
-    const p = await nextUnpaid(ctx, s, e), [[{ n }], d] = await Promise.all([due(ctx, s, p), maybe<{ number: string }>(ctx, "select number from pay_runs where org_id = $1 and schedule_id = $2 and kind = 'regular' and status = 'draft' order by pay_day limit 1", [ctx.org.id, s.id])]);
-    return { schedule: s, period: p, name: periodName(s, p), works: startsOn(s, p), people: n, known: taxYear(p.pays) <= LAST, draft: d?.number ?? null };
-  }));
+  return (await Promise.all((await schedules(ctx)).filter((s) => s.active).map(async (s): Promise<Ahead | null> => {
+    const [n, d] = await Promise.all([nextPay(ctx, s, e), maybe<{ number: string }>(ctx, "select number from pay_runs where org_id = $1 and schedule_id = $2 and kind = 'regular' and status = 'draft' order by pay_day limit 1", [ctx.org.id, s.id])]);
+    return n && { schedule: s, period: n.period, name: periodName(s, n.period), works: startsOn(s, n.period), people: n.who.length, known: taxYear(n.period.pays) <= LAST, draft: d?.number ?? null };
+  }))).filter((x) => x !== null);
 }
 
 /** The daily round: works out each pay in good time, and warns before the rates run out. */
@@ -578,9 +601,9 @@ export async function preparePay(c: Ctx): Promise<number> {
   let n = 0;
   for (const s of (await schedules(c)).filter((x) => x.active)) {
     const p = await nextUnpaid(c, s, e);
+    if (!p) continue;
     if (taxYear(p.pays) > LAST) { if (addMonths(c.today, 1) >= `${LAST}-04-06`) await raiseTask(c, { kind: 'pay_rates', title: `Get HMRC's rates for ${taxYearName(LAST + 1)}`, detail: `NewBooks can work out pay up to 5 April ${LAST}. Install the version that has the new year's rates before ${showDate(p.pays)}, or nobody can be paid.`, entity: 'pay_schedule', entityId: s.id, role: 'management_accountant', due: addDays(p.bank, -10), high: true }); continue; }
     if (startsOn(s, p) > c.today || (await maybe(c, "select 1 from pay_runs where org_id = $1 and schedule_id = $2 and kind = 'regular' and status = 'draft'", [c.org.id, s.id]))) continue;
-    if (!(await due(c, s, p))[0].n) continue;
     await prepareRun(c, s.id); n++;
   }
   return n;

@@ -1,4 +1,4 @@
-import { type Day, addDays, addMonths, daysBetween, endOfMonth, startOfMonth } from '@/lib/dates';
+import { type Day, addDays, addMonths, daysBetween, endOfMonth, longDate, startOfMonth } from '@/lib/dates';
 
 /**
  * Corporation tax rates by HMRC financial year, which starts on 1 April. Checked on GOV.UK and legislation.gov.uk on 25 December 2026.
@@ -17,12 +17,20 @@ export const AIA_LIMIT = 100_000_000;
 /** Above this, tax is normally paid in instalments that start before the year ends. Associated companies share it, as they share the other limits. */
 export const CT_INSTALMENTS = 150_000_000;
 
-/** The main pool's writing-down rate in hundredths of a percent, by the day it starts. */
-export const WDA_RATES = [{ from: '2012-04-01', rate: 1800 }, { from: '2026-04-01', rate: 1400 }, { from: '2027-04-01', rate: 1200 }] as const;
+/**
+ * The main pool's writing-down rate in hundredths of a percent, by the day it starts. The cut to 12% was announced in the Budget of autumn 2026:
+ * https://www.gov.uk/government/publications/reduce-the-main-rate-writing-down-allowance-and-increase-the-main-rate-first-year-allowance
+ */
+export const WDA_RATES: readonly { from: Day; rate: number; /** Announced, and not law yet when it was checked. */ planned?: boolean }[] = [{ from: '2012-04-01', rate: 1800 }, { from: '2026-04-01', rate: 1400 }, { from: '2027-04-01', rate: 1200, planned: true }];
 /** The rate for a period. When it changes part-way through, HMRC mixes the two by days and rounds up to two decimals. */
 export function wdaRate(start: Day, end: Day): number {
   const days = WDA_RATES.map((r, i) => { const from = i && r.from > start ? r.from : start, next = WDA_RATES[i + 1]?.from, to = next && next <= end ? addDays(next, -1) : end; return { rate: r.rate, n: from > to ? 0 : daysBetween(from, to) + 1 }; });
   return Math.ceil(days.reduce((t, d) => t + d.n * d.rate, 0) / (daysBetween(start, end) + 1));
+}
+/** Says why a period has the rate it has, when it isn't simply the one in force. */
+export function wdaWhy(start: Day, end: Day): string {
+  const i = WDA_RATES.findIndex((r) => r.from > start && r.from <= end), late = WDA_RATES.find((r) => r.planned && r.from <= end), pc = (n: number) => `${n / 100}%`;
+  return [i > 0 && `This is HMRC's hybrid rate, because the year includes the change from ${pc(WDA_RATES[i - 1].rate)} to ${pc(WDA_RATES[i].rate)} on ${longDate(WDA_RATES[i].from)}.`, late && `The cut to ${pc(late.rate)} was announced in the Budget of autumn 2026 and wasn't law when this was checked.`].filter(Boolean).join(' ');
 }
 export const SPECIAL_RATE = 600;
 /** Pools no bigger than this, in pounds, can be written off in one go. */

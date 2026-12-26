@@ -63,7 +63,7 @@ describe('the Bacs file', () => {
     expect([vol, h1, h2, uhl, e1, e2, utl].map((l) => l.length)).toEqual(Array(7).fill(80)); expect([a, b, contra].map((l) => l.length)).toEqual([100, 100, 100]);
     expect([at(vol, 1, 4), at(vol, 5, 10), at(vol, 11, 41).trim(), at(vol, 42, 47), at(vol, 80, 80)]).toEqual(['VOL1', 'K7QX2M', '', '888888', '1']);
     // Made on Wednesday 14 October, day 287. Bacs works on it on the 15th and it can be written over from the 16th.
-    expect([at(h1, 1, 5), at(h1, 6, 11), at(h1, 12, 12), at(h1, 16, 21), at(h1, 22, 27), at(h1, 28, 35), at(h1, 42, 47), at(h1, 48, 53), at(h1, 55, 60)]).toEqual(['HDR1A', '888888', 'S', '888888', 'K7QX2M', '00010001', ' 26287', ' 26289', '000000']);
+    expect([at(h1, 1, 5), at(h1, 6, 11), at(h1, 12, 15), at(h1, 16, 21), at(h1, 22, 27), at(h1, 28, 35), at(h1, 42, 47), at(h1, 48, 53), at(h1, 55, 60)]).toEqual(['HDR1A', '888888', 'S  1', '888888', 'K7QX2M', '00010001', ' 26287', ' 26289', '000000']);
     expect([at(h2, 1, 15), at(h2, 51, 52)]).toEqual(['HDR2F0200000100', '00']);
     expect([at(uhl, 1, 4), at(uhl, 5, 10), at(uhl, 11, 16), at(uhl, 21, 22), at(uhl, 23, 28), at(uhl, 29, 37), at(uhl, 38, 40)]).toEqual(['UHL1', ' 26288', '999999', '00', '000000', '1 DAILY  ', '001']);
     expect([at(a, 1, 6), at(a, 7, 14), at(a, 15, 15), at(a, 16, 17), at(a, 18, 23), at(a, 24, 31), at(a, 32, 35), at(a, 36, 46), at(a, 47, 64), at(a, 65, 82), at(a, 83, 100)]).toEqual(['090222', '55667788', '0', '99', '090122', '11223344', '    ', '00000150000', 'CALDER & FINCH LTD', 'RUN-00012         ', 'RED SKY LTD       ']);

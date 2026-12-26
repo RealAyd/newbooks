@@ -44,7 +44,7 @@ export interface Flag { level: Level; text: string; known?: boolean }
 export const NO_HOURS = 'Enter the hours they worked. Enter 0 if there were none.';
 export interface Built {
   slip: Slip; lines: Made[]; in: SlipIn; code: string; week1: boolean; letter: Letter; after: boolean; final: boolean; enrolled: Day | null; standing: Standing; hours: number | null;
-  pay: PayRow | null; given: number; flags: Flag[];
+  pay: PayRow | null; given: number; flags: Flag[]; /** There is a day in this period that they haven't been paid for yet. */ due: boolean;
 }
 
 const later = (...d: (Day | null | undefined)[]): Day => d.filter((x): x is Day => !!x).reduce((a, b) => (a > b ? a : b)), sooner = (a: Day, b: Day | null | undefined): Day => (b && b < a ? b : a);
@@ -56,10 +56,26 @@ const PER = { salary: 'a year', hourly: 'an hour' };
 /** The pay period that pays on or after a day. */
 export function firstPeriod(s: Schedule, from: Day): Period { let p = periodOn(s, addMonths(from, -2)); while (p.pays < from) p = nextPeriod(s, p); return p; }
 
+/** A pay period, and the days of it that its own pay is for. Those are all of them, unless somebody has moved to other pay days and had been paid for some already. */
+export interface Span { start: Day; end: Day; from: Day; to: Day }
+/**
+ * Shares out every day up to the end of a pay period, so that each is paid for once however often somebody's pay days have changed. Periods
+ * that have been paid keep the dates they had then. After them come any that were missed, by the pay days they are on now, and this one is last.
+ */
+export function spans(p: Pick<Person, 'past' | 'paidFrom' | 'started'>, s: Schedule, per: Pick<Period, 'start' | 'end'>): { back: Span[]; now: Span } {
+  const back: Span[] = [], paid = new Set(p.past.flatMap((x) => [...(x.regular ? [x.start] : []), ...x.lines.flatMap((l) => (l.key.startsWith('back:') ? [l.key.slice(5)] : []))]));
+  // Somebody's pay periods are all as long as each other, so one can only share the first days of another, or the last.
+  const rest = (k: Pick<Period, 'start' | 'end'>): Span => ({ start: k.start, end: k.end, from: back.reduce((d, x) => (x.start <= k.start && x.end >= k.start ? later(d, addDays(x.end, 1)) : d), k.start), to: back.reduce((d, x) => (x.start <= k.end && x.end >= k.end ? sooner(d, addDays(x.start, -1)) : d), k.end) });
+  for (const d of paid) back.push(rest(periodOn({ ...s, anchor: d }, d)));
+  for (let k = periodOn(s, later(p.paidFrom, p.started)); k.start < per.start; k = nextPeriod(s, k)) { const x = rest(k); if (!paid.has(k.start) && x.from <= x.to) back.push(x); }
+  const now = rest(per);
+  return { back: back.sort((a, b) => (a.start < b.start ? -1 : 1)), now };
+}
+
 interface Part { row: PayRow; from: Day; to: Day; days: number; of: number; amount: number; quantity: number | null }
-/** Pay for a period, in one part for each rate of pay they were on. A part of a period is shared out by the days they work. */
-export function earned(p: Person, s: Schedule, per: Pick<Period, 'start' | 'end'>): Part[] {
-  const from = later(per.start, p.started, p.paidFrom), to = sooner(per.end, p.left), rows = [...p.pay].sort((a, b) => (a.from < b.from ? -1 : 1));
+/** Pay for a period, or for some of its days, in one part for each rate of pay they were on. A part of a period is shared out by the days they work. */
+export function earned(p: Person, s: Schedule, per: Pick<Span, 'start' | 'end'> & Partial<Span>): Part[] {
+  const from = later(per.from ?? per.start, p.started, p.paidFrom), to = sooner(per.to ?? per.end, p.left), rows = [...p.pay].sort((a, b) => (a.from < b.from ? -1 : 1));
   if (from > to) return [];
   return rows.map((row, i) => ({ row, from: i ? later(from, row.from) : from, to: rows[i + 1] ? sooner(to, addDays(rows[i + 1].from, -1)) : to })).filter((x) => x.from <= x.to).map(({ row, from, to }) => {
     const of = workDays(row.works, per.start, per.end), days = workDays(row.works, from, to);
@@ -69,7 +85,7 @@ export function earned(p: Person, s: Schedule, per: Pick<Period, 'start' | 'end'
   });
 }
 /** What the days of an absence in a period would have been paid. */
-function worth(p: Person, s: Schedule, per: Pick<Period, 'start' | 'end'>, from: Day, to: Day): { days: number; amount: number } {
+function worth(p: Person, s: Schedule, per: Span, from: Day, to: Day): { days: number; amount: number } {
   let days = 0, amount = 0;
   for (const x of earned(p, s, per)) {
     const a = later(x.from, from), b = sooner(x.to, to);
@@ -102,15 +118,20 @@ export function familyUntil(p: Person, on: Day): { pay: string; until: Day } | n
 }
 
 /** The lines that follow from what is on record. Anything paid late, or paid wrongly before, comes out as the difference. */
-function automatic(p: Person, r: RunIn): { lines: Made[]; flags: Flag[]; family: number; normal: number } {
-  const lines: Made[] = [], flags: Flag[] = [], s = r.schedule, per = r.period, now = earned(p, s, per), normal = sum(now, (x) => x.amount), start = later(p.paidFrom, p.started);
+function automatic(p: Person, r: RunIn): { lines: Made[]; flags: Flag[]; family: number; normal: number; due: boolean; /** This period, or the one before it, was shared with other pay days. */ shared: boolean } {
+  const lines: Made[] = [], flags: Flag[] = [], s = r.schedule, per = r.period, { back, now: mine } = spans(p, s, per), now = earned(p, s, mine), normal = sum(now, (x) => x.amount), start = later(p.paidFrom, p.started), due = later(mine.from, start) <= sooner(mine.to, p.left);
+  const short = (k: Span): boolean => k.from > k.start || k.to < k.end, before = p.past.findLast((x) => x.regular)?.start;
+  if (due && short(mine)) {
+    // They have just moved here from other pay days, whose weeks began on another day.
+    const n = sum(earned(p, s, { start: per.start, end: per.end }), (x) => x.days) - sum(now, (x) => x.days), week = s.frequency === 'week' ? 'this week' : `these ${FREQUENCIES[s.frequency].weeks} weeks`;
+    if (now.some((x) => x.quantity === null && x.row.basis === 'hourly')) flags.push({ level: 'look', text: `They have already been paid for part of ${week}, because their pay days changed. Enter only the hours they worked from ${showDate(mine.from)} to ${showDate(mine.to)}.` });
+    else if (n) flags.push({ level: 'look', text: `They have already been paid for ${days(n)} of ${week}, because their pay days changed.` });
+  }
   for (const x of now) {
-    const whole = now.length === 1 && x.from === per.start && x.to === per.end, key = `pay:${x.row.from}`;
+    const whole = now.length === 1 && x.days === x.of, key = `pay:${x.row.from}`;
     lines.push(x.row.basis === 'salary' ? { key, kind: 'salary', name: whole ? 'Salary' : `Salary, ${x.days} of ${x.of} working days`, amount: x.amount } : { key, kind: 'hours', name: whole ? 'Hours worked' : `Hours worked from ${showDate(x.from)}`, amount: x.amount, quantity: x.quantity ?? 0, rate: x.row.amount });
   }
   // Earlier periods, worked out again from what is on record now.
-  const back: Period[] = [];
-  for (let k = periodOn(s, start); k.start < per.start; k = nextPeriod(s, k)) back.push(k);
   const recent = addMonths(per.start, -12);
   for (const k of back.filter((b) => b.start >= recent)) {
     const parts = earned(p, s, k), was = p.past.flatMap((x) => (x.regular && x.start === k.start ? x.lines.filter((l) => l.key.startsWith('pay:')) : []).concat(x.lines.filter((l) => l.key === `back:${k.start}`)));
@@ -121,18 +142,18 @@ function automatic(p: Person, r: RunIn): { lines: Made[]; flags: Flag[]; family:
   }
   let family = 0;
   for (const a of p.absences) {
-    const kind = LEAVE[a.kind], weeks = isFamily(a.kind) && a.entitled ? weeksFor(p, a) : null, first = countsFrom(a, weeks), from = later(a.start, a.settledTo && addDays(a.settledTo, 1), start), last = weeks ? weeks.to : a.end, all = [...back, per].filter((k) => k.end >= later(first, start) && !(last && k.start > last)), done = p.past.flatMap((x) => x.lines.filter((l) => l.absenceId === a.id));
+    const kind = LEAVE[a.kind], weeks = isFamily(a.kind) && a.entitled ? weeksFor(p, a) : null, first = countsFrom(a, weeks), from = later(a.start, a.settledTo && addDays(a.settledTo, 1), start), last = weeks ? weeks.to : a.end, all = [...back, mine].filter((k) => k.from <= k.to && k.to >= later(first, start) && !(last && k.from > last)), done = p.past.flatMap((x) => x.lines.filter((l) => l.absenceId === a.id));
     let off = 0, stat = 0, away = 0, on = 0, now = 0;
     if (!a.void) for (const k of all) {
       // Whole weeks are paid for, so family pay can cover days on either side of the leave that they don't work.
-      const stop = lastPaid(p, a), f = later(from, k.start), t = sooner(sooner(k.end, a.end), stop), pf = later(first, start, k.start), pt = sooner(sooner(k.end, last), stop);
+      const stop = lastPaid(p, a), f = later(from, k.from), t = sooner(sooner(k.to, a.end), stop), pf = later(first, start, k.from), pt = sooner(sooner(k.to, last), stop);
       if (f > t && pf > pt) continue;
       const w = f > t ? { days: 0, amount: 0 } : worth(p, s, k, f, t), rows = [...p.pay].sort((x, y) => (x.from < y.from ? -1 : 1)), works = (rows.findLast((x) => x.from <= f) ?? rows[0]).works;
       const paid = kind.line && a.entitled && a.awe !== null && pf <= pt ? statutory({ kind: a.kind, start: first, began: a.start, awe: a.awe, works, had: a.had, most: a.weeks ?? undefined, counts: weeks?.counts }, pf, pt) : { amount: 0, days: 0 };
       off += w.days; stat += paid.amount; on += paid.days;
       away += a.fullPay ? Math.min(paid.amount, w.amount) : w.amount;
-      if (k.start === per.start) now = paid.amount;
-      if (kind.line && a.entitled && a.awe === null && k.start === per.start) flags.push({ level: 'stop', text: `Enter their average weekly earnings for the ${kind.name.toLowerCase()} absence that began on ${showDate(a.start)}.` });
+      if (k === mine) now = paid.amount;
+      if (kind.line && a.entitled && a.awe === null && k === mine) flags.push({ level: 'stop', text: `Enter their average weekly earnings for the ${kind.name.toLowerCase()} absence that began on ${showDate(a.start)}.` });
     }
     for (const d of a.void || a.awe === null ? [] : weeks?.lost ?? []) if (d <= per.end && addDays(d, 6) >= per.start) flags.push({ level: 'look', text: `There is no ${kind.pay!.toLowerCase()} for the week that began on ${showDate(d)}, because they ${p.absences.some((x) => x.kind === 'sick' && x.entitled && !x.void && x.start <= addDays(d, 6) && (!x.end || x.end >= d)) ? 'had sick pay' : 'worked'} in it.` });
     const had = (k: 'away' | 'stat') => done.filter((l) => (l.kind === 'away') === (k === 'away'));
@@ -142,11 +163,11 @@ function automatic(p: Person, r: RunIn): { lines: Made[]; flags: Flag[]; family:
     if (isFamily(a.kind)) family += now;
   }
   for (const i of p.items) {
-    if (i.from > per.end || (i.to && i.to < per.start) || r.kind === 'extra') continue;
+    if (!due || i.from > per.end || (i.to && i.to < per.start)) continue;
     const had = sum(p.past.flatMap((x) => x.lines.filter((l) => l.itemId === i.id)), (l) => Math.abs(l.amount)), amount = i.stopAt === null ? i.amount : Math.min(i.amount, i.stopAt - had);
     if (amount > 0) lines.push({ key: `item:${i.id}`, kind: i.kind, name: i.name, amount: ['sacrifice', 'deduct'].includes(i.kind) ? -amount : amount, itemId: i.id, accountId: i.accountId });
   }
-  return { lines, flags, family, normal };
+  return { lines, flags, family, normal, due, shared: short(mine) || back.some((k) => k.start === before && short(k)) };
 }
 
 /** The lowest hourly rate the law allows for somebody in a pay period, or null when it isn't known. */
@@ -160,7 +181,7 @@ export function leastWage(y: TaxYear, p: Pick<Person, 'born' | 'apprenticeFrom'>
 export function build(p: Person, r: RunIn, e: Employer, typed: Typed[]): Built {
   const { y, period: per, schedule: s } = r, flags: Flag[] = [], flag = (level: Level, text: string, known?: boolean) => { flags.push(known ? { level, text, known } : { level, text }); }, regular = r.kind === 'regular';
   const after = !p.once && !!p.left && p.left < per.start, final = regular && !!p.left && p.left >= per.start && p.left <= per.end;
-  const auto = regular ? automatic(p, r) : { lines: [] as Made[], flags: [] as Flag[], family: 0, normal: 0 };
+  const auto = regular ? automatic(p, r) : { lines: [] as Made[], flags: [] as Flag[], family: 0, normal: 0, due: true, shared: false };
   flags.push(...auto.flags);
   const lines: Made[] = auto.lines.map((l) => { const t = typed.find((x) => x.key === l.key); return t ? { ...l, amount: t.amount, quantity: t.quantity ?? l.quantity, rate: t.rate ?? l.rate, name: t.name || l.name, by: t.by, was: l.amount, note: t.note } : l; });
   for (const t of typed) if (t.key.startsWith('own:')) lines.push({ key: t.key, kind: t.kind, name: t.name, amount: t.amount, quantity: t.quantity, rate: t.rate, accountId: t.accountId, by: t.by, note: t.note });
@@ -222,7 +243,7 @@ export function build(p: Person, r: RunIn, e: Employer, typed: Typed[]): Built {
   if (going) flag('note', `Their ${going.pay} goes on until ${showDate(going.until)}, unless they start work for somebody else first.`);
   if (last && regular) {
     const more = slip.gross - last.gross, extra = sum(last.lines, (l) => (l.byHand && l.kind !== 'hours' && LINES[l.kind].cash ? l.amount : 0));
-    const began = lines.filter((l) => l.itemId && !last.lines.some((x) => x.itemId === l.itemId)).map((l) => l.name), ended = p.items.filter((i) => last.lines.some((x) => x.itemId === i.id) && !lines.some((l) => l.itemId === i.id)).map((i) => i.name), why = [rows.some((x) => x.from > last.end && x.from <= per.end) && 'their rate of pay changed', lines.some((l) => l.key.startsWith('back:')) && 'an earlier period was put right', lines.some((l) => l.absenceId) && 'time away', lines.some((l) => l.kind === 'hours') && 'different hours', lines.some((l) => l.by && l.kind !== 'hours') && 'a line entered by hand', (final || last.start < p.started) && 'part of a period',
+    const began = lines.filter((l) => l.itemId && !last.lines.some((x) => x.itemId === l.itemId)).map((l) => l.name), ended = p.items.filter((i) => last.lines.some((x) => x.itemId === i.id) && !lines.some((l) => l.itemId === i.id)).map((i) => i.name), why = [rows.some((x) => x.from > last.end && x.from <= per.end) && 'their rate of pay changed', lines.some((l) => l.key.startsWith('back:')) && 'an earlier period was put right', lines.some((l) => l.absenceId) && 'time away', lines.some((l) => l.kind === 'hours') && 'different hours', lines.some((l) => l.by && l.kind !== 'hours') && 'a line entered by hand', (final || last.start < p.started || auto.shared) && 'part of a period',
       began.length && `${listed(began)} started`, ended.length && `${listed(ended)} ended`, last.lines.some((l) => l.absenceId) && !lines.some((l) => l.absenceId) && 'they were away last time', extra && `last time included ${money(extra)} entered by hand`].filter(Boolean);
     if (!unsaid && Math.abs(more) > 5_000 && Math.abs(more) * 10 > last.gross) flag('look', `Pay before deductions is ${money(slip.gross)}, ${money(Math.abs(more))} ${more > 0 ? 'more' : 'less'} than last time${why.length ? `: ${why.join(', ')}` : ', and nothing on their record says why'}.`, why.length > 0);
     for (const [i, x] of rows.entries()) if (i && x.from > last.start && x.from <= per.end && !p.past.some((q) => q.regular && q.lines.some((l) => l.key === `pay:${x.from}`)) && (x.amount !== rows[i - 1].amount || x.basis !== rows[i - 1].basis)) flag('look', `Pay changed on ${showDate(x.from)} from ${money(rows[i - 1].amount)} ${PER[rows[i - 1].basis]} to ${money(x.amount)} ${PER[x.basis]}${x.by ? `, entered by ${x.by}` : ''}.`);
@@ -251,5 +272,5 @@ export function build(p: Person, r: RunIn, e: Employer, typed: Typed[]): Built {
   }
   for (const l of lines) if (l.by && l.was !== undefined && l.was !== null && l.kind !== 'hours' && l.was !== l.amount) flag('look', `${l.name} was changed by ${l.by} from ${money(l.was)} to ${money(l.amount)}${l.note ? `: ${l.note}` : ''}.`);
   if (p.niBasis !== 'standard' && p.niUntil && p.niUntil >= per.start && p.niUntil <= addMonths(per.end, 1)) flag('note', `${NI_BASIS[p.niBasis]} ends on ${showDate(p.niUntil)}.`);
-  return { slip, lines, in: input, code, week1, letter, after, final, enrolled, standing: where, hours, pay, given, flags };
+  return { slip, lines, in: input, code, week1, letter, after, final, enrolled, standing: where, hours, pay, given, flags, due: auto.due };
 }

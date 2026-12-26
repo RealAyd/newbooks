@@ -49,5 +49,7 @@ export const YEARS: Record<number, TaxYear> = {
   },
 };
 export const LAST = Math.max(...Object.keys(YEARS).map(Number));
+/** What `family.lel` was in the years before the first one held here. Leave that starts now can be decided by a week in one of them. */
+export const LEL_BEFORE: Record<number, number> = { 2025: 12_300, 2026: 12_500 };
 /** The last pay day NewBooks has HMRC's figures for. */
 export const PAY_CHECKED_TO: Day = `${LAST}-04-05`;

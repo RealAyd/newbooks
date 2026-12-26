@@ -3,7 +3,7 @@ import { audit, maybe } from '../core';
 import { Account, PAY_ACCOUNTS, PayAccount } from './ledger';
 import { Employer, Past, Person, countsFrom, weeksFor } from '../payroll/build';
 import { Frequency, Schedule, taxYear, taxYearStart } from '../payroll/calendar';
-import { LEAVE, Leave, average, isFamily, longEnough, statutory, testDay } from '../payroll/leave';
+import { LEAVE, Leave, average, isFamily, leastEarned, longEnough, statutory, testDay } from '../payroll/leave';
 import type { Scheme } from '../payroll/deductions';
 import { LAST, YEARS } from '../payroll/years';
 import { Day, addDays, addMonths, daysBetween, showDate } from '@/lib/dates';
@@ -108,7 +108,7 @@ type Decision = Pick<AbsenceRow, 'entitled' | 'why_not' | 'awe' | 'awe_how' | 'l
 function decide(p: Person, a: AbsenceRow, all: AbsenceRow[], f: Frequency): Decision {
   const k = LEAVE[a.kind], no = (why_not: string): Decision => ({ entitled: false, why_not, awe: null, awe_how: null, linked_to: null, had: a.had }), typed = a.awe_typed ? { awe: a.awe, awe_how: a.awe_how } : null;
   if (!k.line) return { entitled: false, why_not: null, awe: null, awe_how: null, linked_to: null, had: 0 };
-  const rest = all.filter((x) => x.id !== a.id && !x.void && x.starts_on < a.starts_on), y = YEARS[Math.max(taxYear(a.starts_on), Math.min(...Object.keys(YEARS).map(Number)))] ?? Object.values(YEARS).at(-1)!;
+  const rest = all.filter((x) => x.id !== a.id && !x.void && x.starts_on < a.starts_on);
   const works = p.pay.findLast((x) => x.from <= a.starts_on)?.works ?? p.pay[0]?.works ?? [1, 2, 3, 4, 5], weeks = (x: AbsenceRow) => weeksFor({ pay: p.pay, left: p.left, absences: all.map(spell) }, spell(x));
   const used = (x: AbsenceRow): number => { if (x.awe === null || !x.entitled) return 0; const w = isFamily(x.kind) ? weeks(x) : null, first = countsFrom({ start: x.starts_on, settledTo: x.settled_to }, w); return statutory({ kind: x.kind, start: first, awe: x.awe, works, had: x.had, most: x.weeks ?? undefined, counts: w?.counts }, first, w?.to ?? x.ends_on ?? addDays(a.starts_on, -1)).days; };
   // Sickness within eight weeks of an earlier spell carries on from it. So does family leave for the same child.
@@ -138,7 +138,8 @@ function decide(p: Person, a: AbsenceRow, all: AbsenceRow[], f: Frequency): Deci
     : a.kind === 'sick' && here && !known && rate && (rate.basis === 'salary' || rate.hours) ? { awe: Math.floor(((rate.basis === 'salary' ? rate.amount / 52 : rate.amount * rate.hours!)) * 10_000), awe_how: rate.basis === 'salary' ? 'their salary, over 52, because they hadn\'t been paid yet' : 'their usual hours at their hourly rate, because they hadn\'t been paid yet' }
       : { awe: null, awe_how: null });
   if (a.kind === 'sick' && found.awe === 0) return { ...no(`${NO_SICK.nothing}, and sick pay is a share of that.`), awe: 0, awe_how: found.awe_how };
-  if (isFamily(a.kind) && found.awe !== null && found.awe < y.family.lel * 10_000) return { ...no(`They earned ${money(Math.floor(found.awe / 10_000))} a week on average, and it has to be at least ${money(y.family.lel)}.`), awe: found.awe, awe_how: found.awe_how };
+  const least = isFamily(a.kind) ? leastEarned(testDay(a.kind, a.about!)) : 0;
+  if (found.awe !== null && found.awe < least * 10_000) return { ...no(`They earned ${money(Math.floor(found.awe / 10_000))} a week on average, and it has to be at least ${money(least)}.`), awe: found.awe, awe_how: found.awe_how };
   return { entitled: true, why_not: null, ...found, ...link };
 }
 /** Marks a reason that a person gave, so that NewBooks doesn't decide it again. */

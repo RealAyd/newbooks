@@ -5,7 +5,7 @@ import { VAT_BACK, VAT_KEPT } from './coding';
 import { activity, control, post, postingDate, profitAndLoss, yearOf } from './ledger';
 import { TAX, TaxCode, registered, reverseVat, vatOn } from './tax-codes';
 import { atHmrc, remindVat, vatLink } from './vat-filing';
-import { AIA_LIMIT, CT_CHECKED_TO, CT_INSTALMENTS, CT_RATES, type CtRates, wdaRate } from '../filing/rates';
+import { AIA_LIMIT, CT_CHECKED_TO, CT_INSTALMENTS, CT_RATES, type CtRates, wdaRate, wdaWhy } from '../filing/rates';
 import { addDays, addMonths, Day, daysBetween, endOfMonth, isDay, showDate, fyStart, showMonth, startOfMonth } from '@/lib/dates';
 import { money, mulDiv, sum } from '@/lib/money';
 
@@ -376,8 +376,8 @@ export async function ctEstimate(ctx: Ctx, fy: number): Promise<CtResult> {
   const aia = Math.min(Math.max(0, sum(plant, (a) => a.amount)), AIA_LIMIT);
   if (aia) { steps.push({ label: 'Annual investment allowance', amount: -aia, note: 'Full cost of equipment and furniture bought in the year, up to £1 million', items: plant.map((a) => ({ text: `${a.code} ${a.name}`, amount: -a.amount, href: `/ledger/accounts/${a.id}` })) }); taxable -= aia; }
   const [{ proceeds }] = await ctx.db.q<{ proceeds: number }>('select coalesce(sum(proceeds),0) as proceeds from assets where org_id = $1 and disposed_on between $2 and $3', [ctx.org.id, start, end]);
-  const pool = inputs.pool - proceeds, rate = wdaRate(start, end);
-  if (pool > 0) { const w = mulDiv(pool, rate, 10000); steps.push({ label: 'Writing-down allowance', amount: -w, note: `${(rate / 100).toFixed(2)}% of a ${money(pool, { round: true })} main pool${rate !== 1400 && rate !== 1800 ? '. This is HMRC\'s hybrid rate, because the year includes the change from 18% to 14% on 1 April 2026' : ''}` }); taxable -= w; }
+  const pool = inputs.pool - proceeds, rate = wdaRate(start, end), why = wdaWhy(start, end);
+  if (pool > 0) { const w = mulDiv(pool, rate, 10000); steps.push({ label: 'Writing-down allowance', amount: -w, note: `${(rate / 100).toFixed(2)}% of a ${money(pool, { round: true })} main pool${why && `. ${why.slice(0, -1)}`}` }); taxable -= w; }
   if (pool < 0) { steps.push({ label: 'Balancing charge', amount: -pool, note: 'Sale proceeds were more than the main pool' }); taxable += -pool; }
   for (const a of inputs.adjustments) { steps.push({ label: a.label, amount: a.amount, note: 'Entered by your team' }); taxable += a.amount; }
   if (inputs.losses > 0 && taxable > 0) { const use = Math.min(inputs.losses, taxable); steps.push({ label: 'Losses brought forward', amount: -use }); taxable -= use; }

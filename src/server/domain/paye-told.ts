@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Ctx } from '../context';
 import { isTest, practises } from '../connect/services';
 import { EmployeeRow, EmployerRow, STANDS, ScheduleRow, schedules } from './pay-records';
-import { type Run, expected, nextUnpaid } from './payroll';
+import { type Run, expected, stillToPay } from './payroll';
 import type { NiYear, PayYear } from './pay-year';
 import { Paid, NiPaid, NiSoFar, Final, Inactive, Stat, levyDue } from '../payroll/rti';
 import { Frequency, taxMonth, taxMonthDates, taxYear, taxYearEnd, taxYearName } from '../payroll/calendar';
@@ -122,12 +122,12 @@ export async function runsDue(c: Ctx, e: EmployerRow): Promise<Jobs> {
   // People who have left, when no pay run is going to say so.
   const left = await c.db.q<EmployeeRow>('select e.* from employees e where e.org_id = $1 and e.left_on is not null and not e.once and exists (select 1 from filing_people p where p.employee_id = e.id and p.filing_id = any($2::uuid[])) order by lower(e.last_name), lower(e.first_names), e.number', [c.org.id, filings.map((f) => f.id)]);
   if (left.length) {
-    const [known, on] = await Promise.all([states(c, filings, left.map((x) => x.id)), c.db.q<{ id: string }>('select distinct employee_id as id from payslips where org_id = $1 and run_id = any($2::uuid[])', [c.org.id, [...runs.filter((r) => OPEN.includes(r.status)).map((r) => r.id), ...jobs.filter((j) => j.way === 1).map((j) => j.run.id)]])]), coming = new Set(on.map((x) => x.id)), next = new Map<string, Day>();
-    for (const s of plans) if (s.active) next.set(s.id, (await nextUnpaid(c, s, e)).start);
+    const [known, on] = await Promise.all([states(c, filings, left.map((x) => x.id)), c.db.q<{ id: string }>('select distinct employee_id as id from payslips where org_id = $1 and run_id = any($2::uuid[])', [c.org.id, [...runs.filter((r) => OPEN.includes(r.status)).map((r) => r.id), ...jobs.filter((j) => j.way === 1).map((j) => j.run.id)]])]), coming = new Set(on.map((x) => x.id));
+    for (const s of plans) if (s.active) for (const id of await stillToPay(c, s, e)) coming.add(id);
     const own = new Map<number, { ids: string[]; run: TheRun }>();
     for (const p of left) {
-      const s = known.get(p.id)!, first = next.get(p.schedule_id), name = `${p.first_names} ${p.last_name}`;
-      if (s.left || coming.has(p.id) || (first && first <= p.left_on!)) continue;
+      const s = known.get(p.id)!, name = `${p.first_names} ${p.last_name}`;
+      if (s.left || coming.has(p.id)) continue;
       const year = Math.max(s.year!, taxYear(p.left_on!)), last = [...s.runs.keys()].map((id) => one.get(id)!).sort(before).at(-1);
       if (!last) continue;
       const with_ = jobs.find((j) => j.way === 1 && j.year === year && j.run.pay_day >= (last.tax_year === year ? last.pay_day : j.run.pay_day));
@@ -154,9 +154,9 @@ async function unchanged(c: Ctx, filings: Filed[], r: TheRun, back: TheRun[]): P
 /** Nobody else will be paid in this tax year after a run, so its report is the year's last. */
 export async function isLast(c: Ctx, e: EmployerRow, r: Pick<Run, 'pay_day' | 'number' | 'tax_year' | 'tax_month'>): Promise<boolean> {
   if (r.tax_month !== 12) return false;
-  const [runs, plans, used] = await Promise.all([runsOf(c), schedules(c), c.db.q<{ id: string }>('select distinct schedule_id as id from employees where org_id = $1 and not once and (left_on is null or left_on > $2)', [c.org.id, r.pay_day])]);
+  const [runs, plans] = await Promise.all([runsOf(c), schedules(c)]);
   if (runs.some((x) => x.tax_year === r.tax_year && x.status !== 'cancelled' && (OPEN.includes(x.status) || before(r, x) < 0))) return false;
-  for (const s of plans) if (s.active && used.some((u) => u.id === s.id) && (await nextUnpaid(c, s, e)).pays <= taxYearEnd(r.tax_year)) return false;
+  for (const s of plans) if (s.active && (await expected(c, s, e, taxYearEnd(r.tax_year)))) return false;
   return true;
 }
 
