@@ -19,7 +19,7 @@ import { parseCsv } from '@/lib/csv';
 import { bp, lineTotal, money, parseHours, sum } from '@/lib/money';
 import { few, linesOf, listed, plain, upper } from '@/lib/words';
 
-export interface Run {
+export interface Run { /** Whether it leaves the bank as one amount, once a file has been made for it. */ as_one: boolean | null;
   id: string; number: string; schedule_id: string; kind: 'regular' | 'extra'; starts_on: Day; ends_on: Day; pay_day: Day; bank_day: Day; tax_year: number; tax_month: number;
   status: 'draft' | 'submitted' | 'approved' | 'paid' | 'cancelled'; submitted_by: string | null; approved_by: string | null; one_person: boolean; sent_back_by: string | null; sent_back_why: string | null; cancelled_why: string | null;
   allowance: number; recovered: number; compensation: number; levy: number; flags: RunFlag[]; bank_account_id: string | null; journal_id: string | null; paid_on: Day | null;
@@ -424,7 +424,7 @@ export async function approvePay(ctx: Ctx, runId: string): Promise<{ net: number
     await enrolments(c, r, now);
     await sendSlips(c, r, r.schedule.frequency);
     const toPrint = (await onPaper(c, r.id)).length;
-    if (t.net > 0) await raiseTask(asSystem(c), { kind: 'pay_people', title: `Pay ${people(t.people)} for ${runName(r, r.schedule)}`, detail: `${money(t.net)} has to reach them on ${showDate(r.bank_day)}. Download the payments from ${r.number}, make them at your bank, then record them.${toPrint ? ` ${toPrint === 1 ? 'One person gets their payslip' : `${toPrint} people get their payslips`} on paper, which ${toPrint === 1 ? 'has' : 'have'} to be with them by then. Print ${toPrint === 1 ? 'it' : 'them'} from the same page.` : ''}`, entity: 'pay_run', entityId: r.id, role: 'management_accountant', due: r.bank_day, high: true });
+    if (t.net > 0) await raiseTask(asSystem(c), { kind: 'pay_people', title: `Pay ${people(t.people)} for ${runName(r, r.schedule)}`, detail: `${money(t.net)} has to reach them on ${showDate(r.bank_day)}. Download the payments from ${r.number} and make them at your bank. They are recorded when they show on your statement, or when you say so.${toPrint ? ` ${toPrint === 1 ? 'One person gets their payslip' : `${toPrint} people get their payslips`} on paper, which ${toPrint === 1 ? 'has' : 'have'} to be with them by then. Print ${toPrint === 1 ? 'it' : 'them'} from the same page.` : ''}`, entity: 'pay_run', entityId: r.id, role: 'management_accountant', due: r.bank_day, high: true });
     // Whatever comes next was worked out without this run.
     await redraft(c);
     await paperwork(c);
@@ -498,7 +498,7 @@ export async function recordPaid(ctx: Ctx, runId: string, o: { date: Day; bankAc
     if (!now.length) throw new UserError('Choose who was paid.');
     const what = runName(r, r.schedule), date = await postingDate(c, o.date), journals: { id: string; employeeId: string | null; amount: number }[] = [];
     // The ledger is read by more people than payroll is, so a payment to one person is described by their number.
-    for (const p of e.each_person ? now.map((s) => ({ who: [s], text: `Pay for ${what}, number ${s.number}` })) : [{ who: now, text: now.length === 1 && all.length > 1 ? `Pay for ${what}, number ${now[0].number}` : `Pay for ${what}` }]) {
+    for (const p of (r.as_one === null ? e.each_person : !r.as_one) ? now.map((s) => ({ who: [s], text: `Pay for ${what}, number ${s.number}` })) : [{ who: now, text: now.length === 1 && all.length > 1 ? `Pay for ${what}, number ${now[0].number}` : `Pay for ${what}` }]) {
       const amount = sum(p.who, (s) => s.left);
       if (!amount) continue;
       const j = await post(asSystem(c), { date, description: p.text, source: 'pay_payment', sourceId: r.id, lines: [{ accountId: a.wages.id, ...(amount > 0 ? { debit: amount } : { credit: -amount }) }, { accountId: bank.account_id, ...(amount > 0 ? { credit: amount } : { debit: -amount }) }] });

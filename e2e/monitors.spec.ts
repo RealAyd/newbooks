@@ -67,7 +67,8 @@ test('the last two arrive, and the invoice releases itself', async () => {
 test('it is paid only after a second person approves', async () => {
   await priya.goto(`/payables/runs?by=${addDays(DAY, 40)}`);
   await expect(priya.getByRole('link', { name: ref })).toBeVisible();
-  await priya.getByRole('button', { name: 'Prepare a payment run' }).click();
+  // With another currency due as well, each has a button of its own.
+  await priya.getByRole('button', { name: /^Prepare a (payment run$|run of £)/ }).click();
   await priya.waitForURL(/runs\/[0-9a-f-]{36}/); run = priya.url();
   await expect(priya.getByRole('button', { name: /^Approve/ })).toHaveCount(0);
   await grace.goto(run);
@@ -75,7 +76,9 @@ test('it is paid only after a second person approves', async () => {
   await said(grace, 'Approved');
   await priya.reload();
   const list = await priya.request.get(`/api/runs/${run.split('/').pop()}`);
-  expect(list.status()).toBe(200); expect(await list.text()).toContain('Northlight Displays Ltd,');
+  expect(list.status()).toBe(200); const lines = (await list.text()).trim().split(/\r?\n/).map((l) => l.split(','));
+  // The bank's own layout: 85 fields to a payment, with the run's number on both statements.
+  const theirs = lines.find((l) => l.some((f) => f.startsWith('Northlight')))!; expect(theirs).toHaveLength(85); expect(theirs.filter((f) => /^RUN-\d{5}$/.test(f))).toHaveLength(2);
   priya.once('dialog', (d) => d.accept());
   await priya.getByRole('button', { name: 'Record it as paid' }).click();
   await said(priya, 'recorded as paid');

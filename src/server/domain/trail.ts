@@ -43,6 +43,8 @@ export async function trail(ctx: Ctx, type: string, id: string): Promise<Trail> 
     const j = await maybe(ctx, type === 'journal' ? 'select source, source_id, id from journals where org_id = $1 and id = $2' : 'select j.source, j.source_id, j.id from bank_transactions t join journals j on j.id = t.journal_id where t.org_id = $1 and t.id = $2', [ctx.org.id, id]);
     const to = j && ({ grn: 'grn', ap_invoice: 'ap_invoice', ap_credit: 'ap_invoice', payment: 'payment', ar_invoice: 'ar_invoice', ar_credit: 'ar_invoice', write_off: 'ar_invoice', exchange: 'ar_invoice', receipt: 'receipt' } as Record<string, string>)[j.source];
     if (to && j.source_id) return trail(ctx, to, j.source_id);
+    // A run paid in one amount has a single entry for all its payments, so the trail is of the largest.
+    if (j?.source === 'payment_run') { const p = await maybe<{ id: string }>(ctx, 'select id from payments where org_id = $1 and journal_id = $2 order by amount desc, number limit 1', [ctx.org.id, j.id]); if (p) return trail(ctx, 'payment', p.id); }
     // Money sent on to HMRC, a pension or a court covers a month of pay, and not one run.
     const run = j && ['payroll', 'pay_payment'].includes(j.source) && j.source_id ? await maybe<{ id: string }>(ctx, 'select id from pay_runs where org_id = $1 and id = $2', [ctx.org.id, j.source_id]) : null;
     if (run) return payTrail(ctx, run.id);

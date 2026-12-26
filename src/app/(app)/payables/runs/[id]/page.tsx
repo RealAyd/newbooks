@@ -1,18 +1,19 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { undoPaid } from '../../../banking/do';
-import { cancel, decideRun, release, toggle } from '../../do';
+import { cancel, decideRun, toggle } from '../../do';
 import { Declined } from '@/components/declined';
 import { Field, Form, Open, Send } from '@/components/form';
 import { Options } from '@/components/lines';
 import { More, limitOf } from '@/components/list';
+import { PayRun } from '@/components/pay-run';
 import { Table } from '@/components/table';
 import { History } from '@/components/trail';
-import { Amount, Facts, Get, Go, Head, Note, Sect, Status, Tell, messageState, runState } from '@/components/ui';
+import { Amount, Facts, Go, Head, Note, Sect, Status, Tell, messageState, runState } from '@/components/ui';
 import { Unsent } from '@/components/unsent';
 import { allowed } from '@/server/context';
-import { canEmail, second } from '@/server/core';
-import { declinedBefore, expectTaken } from '@/server/domain/payables';
+import { second } from '@/server/core';
+import { declinedBefore } from '@/server/domain/payables';
 import { eventsFor } from '@/server/domain/trail';
 import { Query, idOf, query, screen } from '@/server/session';
 import { dashed, inShort } from '@/lib/bank';
@@ -28,7 +29,7 @@ export default async function Run({ params, searchParams }: { params: Promise<{ 
   const [items, payments, events, before] = await Promise.all([
     c.db.q('select x.id, x.amount, x.fx_amount, x.included, i.id as invoice_id, i.supplier_ref, i.kind, i.due_date, i.supplier_id, s.name as supplier, s.bank_sort_code as sort_code, s.bank_account as account, s.bank_iban as iban, s.bank_bic as bic, s.bank_verified as verified from payment_run_items x join ap_invoices i on i.id = x.invoice_id join suppliers s on s.id = i.supplier_id where x.org_id = $1 and x.run_id = $2 order by s.name, i.due_date, i.supplier_ref, i.number', [c.org.id, id]),
     c.db.q("select p.id, p.supplier_id, p.number, p.amount, p.fx_amount, p.to_iban, p.to_bic, p.date, p.cancelled_on, p.cancel_reason, p.to_sort_code, p.to_account, m.id as message, m.kind, m.status as sent from payments p left join messages m on m.org_id = p.org_id and m.entity_type = 'payment' and m.entity_id = p.id and m.kind = 'remittance' where p.org_id = $1 and p.run_id = $2", [c.org.id, id]),
-    eventsFor(c, [id]), r.status === 'proposed' ? declinedBefore(c, id) : []]), expect = r.status === 'approved' && allowed(c, 'pay.prepare') ? await expectTaken(c, id).catch(() => []) : [];
+    eventsFor(c, [id]), r.status === 'proposed' ? declinedBefore(c, id) : []]);
   const on = items.filter((i) => i.included), worth = sum(on, (i) => i.amount), abroad = r.currency !== HOME, say = (n: number) => cash(n, r.currency), plain = (n: number) => cash(n, r.currency, { symbol: false }), total = sum(on, (i) => inOwn(i, 'amount')), prepare = allowed(c, 'pay.prepare'), open = r.status === 'proposed', limit = c.approvalLimit;
   const suppliers = [...new Map(on.map((i) => [i.supplier_id, i])).values()].map((s) => { const p = payments.find((x) => x.supplier_id === s.supplier_id); return { id: s.supplier_id, name: s.supplier, bank: p ? { sort: p.to_sort_code, account: p.to_account, iban: p.to_iban, bic: p.to_bic } : { sort: s.sort_code, account: s.account, iban: s.iban, bic: s.bic }, verified: !!p || s.verified, total: sum(on.filter((i) => i.supplier_id === s.supplier_id), (i) => inOwn(i, 'amount')), payment: p }; });
   const live = payments.filter((p) => !p.cancelled_on);
@@ -43,7 +44,7 @@ export default async function Run({ params, searchParams }: { params: Promise<{ 
         {may && may.why && <Note tone="hold">{may.why}</Note>}
         {may && may.ok && (worth > limit ? <Note tone="hold">{`This run is above your ${money(limit, { round: true })} approval limit, so someone with a higher limit needs to approve it.`}</Note>
           : <Sect title="Your decision" lead={`Every invoice here matched its order or was approved, and every supplier's bank details have been checked${may.both ? '' : ' by a second person'}.`}><Form act={decideRun}><input type="hidden" name="id" value={id} />{!may.both && <Field label="Comment" hint="Needed only if you decline it."><textarea name="comment" maxLength={600} /></Field>}<div className="buttons"><Send name="do" value="approve">{`Approve ${say(total)}`}</Send>{!may.both && <Send kind="stop" name="do" value="decline">Decline</Send>}</div></Form></Sect>)}
-        {r.status === 'approved' && prepare && <Sect title="Pay it at your bank" lead={`NewBooks doesn't move money. Make the payments at your bank from this list, then record them here. ${canEmail(c.org) ? 'Remittance advice goes to each supplier when you do.' : 'Email isn\'t connected, so download each remittance advice then and send it yourself.'}`}><div className="buttons"><Get href={`/api/runs/${id}`}>Download the payment list</Get><Form act={release} className="plain-form" sure={`Record ${say(total)} as paid? Do this only once the payments have been made at your bank.`}><input type="hidden" name="id" value={id} />{expect.map((t) => <Field key={t.supplier_id} label={`What the bank took for ${t.name}, ${say(t.pay)}`} hint="In pounds. This is what it comes to at the rate on record, so change it if your bank shows something else."><input type="hidden" name="payee" value={t.supplier_id} /><input name={`took:${t.supplier_id}`} className="n" inputMode="decimal" required defaultValue={money(t.pounds, { symbol: false })} /></Field>)}<Send>Record it as paid</Send></Form></div></Sect>}
+        {r.status === 'approved' && prepare && <PayRun c={c} id={id} date={r.pay_date} currency={r.currency} paid={live.length} />}
         <Sect title="What each supplier gets"><Table caption="Payments by supplier" rows={suppliers} href={(s) => `/payables/suppliers/${s.id}`} total={{ name: 'Total', total: plain(total) }}
           cols={[{ key: 'name', label: 'Supplier' }, { key: 'account', label: 'Bank details', cell: (s) => <>{s.bank.iban ? inShort(s.bank) : s.bank.account ? `${dashed(s.bank.sort)} ending ${s.bank.account.slice(-4)}` : s.payment ? 'Not recorded' : 'None held'}{!s.verified && <Tell tone="bad">Not verified</Tell>}</> }, { key: 'total', label: 'Amount', kind: 'money', cell: (s) => plain(s.total) }, ...(payments.length ? [{ key: 'payment', label: 'Remittance advice', cell: (s: (typeof suppliers)[number]) => s.payment && <><a href={`/api/papers/payment/${s.payment.id}`} download>{s.payment.number}</a><span className="sub">{s.payment.cancelled_on ? <Tell tone="bad">{`Undone on ${showDate(s.payment.cancelled_on)}`}</Tell> : s.payment.message && <Status of="message" is={messageState({ kind: s.payment.kind, status: s.payment.sent })} />}</span></> }] : [])]} />
           {live.length > 0 && allowed(c, 'pay.approve') && <Open label="A payment didn't go through"><Form act={undoPaid}>
@@ -56,7 +57,7 @@ export default async function Run({ params, searchParams }: { params: Promise<{ 
         {out.length > 0 && <Sect title="Left out, and why"><Table caption="Invoices left out" rows={out.slice(0, n)} href={(e) => `/payables/${e.id}`} cols={[{ key: 'supplier_ref', label: 'Their number' }, { key: 'supplier', label: 'Supplier' }, { key: 'outstanding', label: 'Amount', kind: 'money', cell: (e) => <Amount pounds={e.outstanding} own={e.left} currency={e.currency} /> }, { key: 'reason', label: 'Reason', wide: true }]} /><More rows={out} n={n} q={q} path={path} /></Sect>}
       </div>
       <div>
-        <Sect title="Details"><Facts items={[['Prepared by', r.prepared], ['Approved by', r.approved], ['From', r.bank], ['Paid in', abroad && upper(nameOf(r.currency))], ['Invoices', String(on.length)]]} />{prepare && ['proposed', 'approved'].includes(r.status) && <Form act={cancel} className="plain-form" sure={`Cancel ${r.number}? Its invoices can go into another run.`}><input type="hidden" name="id" value={id} /><Send kind="stop">Cancel this run</Send></Form>}</Sect>
+        <Sect title="Details"><Facts items={[['Prepared by', r.prepared], ['Approved by', r.approved], ['From', r.bank], ['Paid in', abroad && upper(nameOf(r.currency))], ['Invoices', String(on.length)]]} />{prepare && ['proposed', 'approved'].includes(r.status) && !live.length && <Form act={cancel} className="plain-form" sure={`Cancel ${r.number}? Its invoices can go into another run.`}><input type="hidden" name="id" value={id} /><Send kind="stop">Cancel this run</Send></Form>}</Sect>
         <Sect title="What happened"><History events={events} /></Sect>
         {r.status === 'released' && <p className="more"><Link href="/banking">See the payments on the bank account</Link></p>}
       </div>

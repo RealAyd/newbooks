@@ -3,9 +3,10 @@ import { audit, automated, finishTasks, maybe, one } from '../core';
 import { control, post, postingDate, reverse } from './ledger';
 import { Bill, Contract, alike, chargedAs, contractFor, regular } from './contracts';
 import { rateFor, rateOn } from './currencies';
-import { tookInstead } from './payables';
+import { type DueRun, releaseRun, runsToPay, tookInstead } from './payables';
 import { recordReceipt, openSales, openPurchases, undoReceipt } from './receivables';
 import { recordPaid, undoPaid } from './payroll';
+import type { Layout } from '../paying/files';
 import { Expected, OWED_ON, expected, payCash, payOwed, undoOwed } from './pay-owed';
 import { buyOnly, isTaxCode, reclaims, registered, reverseVat, sellOnly, vatOn, TAX, TaxCode } from './tax-codes';
 import { HOME, amountIn, cash, nameOf, toPounds } from '@/lib/currency';
@@ -15,7 +16,7 @@ import { lineTotal, money, mulDiv, spread, sum } from '@/lib/money';
 import { bare, distinctive, listed, naming, quoting } from '@/lib/words';
 
 /** The opening balance and every line of the statement are in the account's own currency. */
-export interface BankAccount { id: string; name: string; sort_code: string | null; account_number: string | null; account_id: string; opening_balance: number; currency: string; iban: string | null; bic: string | null }
+export interface BankAccount { id: string; name: string; sort_code: string | null; account_number: string | null; account_id: string; opening_balance: number; currency: string; iban: string | null; bic: string | null; /** Which file it takes for many payments at once. */ pay_file: Layout; /** A run leaves it as one amount. */ pay_as_one: boolean; service_user: string | null }
 /** What an entry did to the account in its own currency. Bringing its value in pounds up to date moves none of it. */
 const moved = (b: Pick<BankAccount, 'currency'>, line = 'l'): string => (b.currency === HOME ? `(${line}.debit - ${line}.credit)` : `coalesce(${line}.fx_amount, 0)`);
 export const bankAccounts = (ctx: Ctx): Promise<BankAccount[]> => ctx.db.q<BankAccount>('select b.* from bank_accounts b join accounts a on a.id = b.account_id where b.org_id = $1 order by a.code', [ctx.org.id]);
@@ -87,6 +88,7 @@ async function link(ctx: Ctx, tx: Tx, journalId: string, note: string): Promise<
 async function pick(ctx: Ctx, text: string, cs: Entry[], named: boolean): Promise<Entry | null> {
   const known = await ctx.db.q<{ id: string; ref: string; name: string | null }>(
     `select p.journal_id as id, p.number as ref, s.name from payments p join suppliers s on s.id = p.supplier_id where p.org_id = $1 and p.journal_id = any($2::uuid[])
+     union all select p.journal_id, r.number, null from payments p join payment_runs r on r.id = p.run_id join journals j on j.id = p.journal_id and j.source = 'payment_run' where p.org_id = $1 and p.journal_id = any($2::uuid[])
      union all select r.journal_id, r.number, u.name from receipts r join customers u on u.id = r.customer_id where r.org_id = $1 and r.journal_id = any($2::uuid[])
      union all select r.journal_id, i.number, null from receipts r join ar_allocations a on a.receipt_id = r.id join ar_invoices i on i.id = a.invoice_id where r.org_id = $1 and r.journal_id = any($2::uuid[])`, [ctx.org.id, cs.map((x) => x.id)]);
   for (const fits of [quoting(known, (k) => k.ref)(text), known.filter((k) => k.name && naming(k.name)(text))]) {
@@ -134,7 +136,7 @@ async function matchOnce(ctx: Ctx, bankId: string): Promise<number> {
   const rules = await ctx.db.q('select r.*, a.code, a.name, a.control from bank_rules r join accounts a on a.id = r.account_id where r.org_id = $1 order by length(r.contains) desc, r.contains, r.id', [ctx.org.id]);
   const everyone = (await ctx.db.q<{ name: string }>('select name from suppliers where org_id = $1 union select name from customers where org_id = $1', [ctx.org.id])).map((x) => naming(x.name)), who = await payers(ctx, b.currency), away = home ? await paidAway(ctx, b) : [], due = home ? await owedAbroad(ctx) : [];
   const matched = async (tx: Tx, journalId: string, note: string) => { await link(sys, tx, journalId, note); await automated(sys, 'bank_match', 'bank_transaction', tx.id); n++; };
-  let n = 0;
+  let n = 0, runs = home && lines.some((t) => t.amount < 0) ? await runsToPay(ctx) : [];
   for (const tx of lines) {
     const cs = (waiting.get(tx.amount) ?? []).filter((e) => Math.abs(daysBetween(e.date, tx.date)) <= 10), hit = cs.length ? await pick(ctx, tx.description, cs, everyone.some((is) => is(tx.description))) : null;
     if (hit) { await matched(tx, hit.id, `matched to ${hit.number}, ${hit.description}`); waiting.set(tx.amount, waiting.get(tx.amount)!.filter((e) => e !== hit)); continue; }
@@ -143,6 +145,12 @@ async function matchOnce(ctx: Ctx, bankId: string): Promise<number> {
     const { sure, may } = cs.length ? { sure: [], may: [] } : owing(tx);
     if (sure.length === 1 && may.length < 2) {
       await matched(tx, await settle(payer, sure[0], tx), `paid as ${sure[0].text}`); pay = await expected(ctx); continue;
+    }
+    const run = !cs.length && !sure.length ? runPaid(runs, tx, everyone) : null;
+    if (run) {
+      // If something has changed since it was approved, a person has to look at it before it is recorded.
+      const made = await releaseRun(payer, run.id, {}, { date: tx.date, asOne: run.whole, suppliers: run.suppliers, bankAccountId: bankId }).catch((e) => { if (e instanceof UserError) return null; throw e; });
+      if (made) { await matched(tx, made.entries[0].id, `paid as ${run.text}`); runs = await runsToPay(ctx); continue; }
     }
     if (sure.length || may.length) { await suggest(ctx, tx, { kind: 'pay', id: '', text: `This is the amount owed for ${listed((sure.length ? sure : may).map((x) => x.text), 'or')}. If that is what it paid, say so and it will be recorded.` }); continue; }
 
@@ -202,8 +210,23 @@ const waysTo = (pay: Awaited<ReturnType<typeof expected>>, tx: Pick<Tx, 'amount'
   return [...(pay?.whole ?? []).filter((x) => x.amount === -tx.amount && near(x)), ...(pay?.each ?? []).filter(near).flatMap((g): Expected[] => { const same = g.people.filter((y) => y.amount === -tx.amount), p = same.find((y) => y.named(tx.description)) ?? same[0]; return p ? [{ amount: p.amount, from: g.from, to: g.to, kind: 'wages', payee: '', quote: null, runId: g.runId, whose: p.id, text: `${g.text}, to one person` }] : []; })];
 };
 /** Records the payment a bank line made, and gives the entry it belongs to. */
+/**
+ * The approved run that a line on the statement paid. The whole of a run is one figure to the penny, so that is enough unless the bank
+ * names somebody. For one supplier the bank has to name them or quote the run, because the same amount can turn up for other reasons.
+ */
+function runPaid(runs: DueRun[], tx: Tx, everyone: ((text: string) => boolean)[]): { id: string; whole: boolean; suppliers: string[]; text: string } | null {
+  if (tx.amount >= 0) return null;
+  const near = runs.filter((r) => tx.date >= r.from && tx.date <= r.to), quoted = quoting(near, (r) => r.number)(tx.description), from = quoted.length ? quoted : near.filter((r) => r.bank_account_id === tx.bank_account_id), out: { id: string; whole: boolean; suppliers: string[]; text: string }[] = [];
+  for (const r of from) {
+    const whole = r.people.length > 1 && sum(r.people, (p) => p.amount) === -tx.amount && (quoted.length > 0 || !everyone.some((is) => is(tx.description)));
+    if (whole) { out.push({ id: r.id, whole: true, suppliers: r.people.map((p) => p.id), text: r.number }); continue; }
+    const same = r.people.filter((p) => p.amount === -tx.amount), named = same.filter((p) => naming(p.name)(tx.description)), them = named.length ? named : quoted.length && !everyone.some((is) => is(tx.description)) ? same : [];
+    if (them.length === 1) out.push({ id: r.id, whole: false, suppliers: [them[0].id], text: `part of ${r.number}, to ${them[0].name}` });
+  }
+  return out.length === 1 ? out[0] : null;
+}
 async function settle(c: Ctx, x: Expected, tx: Pick<Tx, 'date' | 'bank_account_id'>): Promise<string> {
-  if (x.kind === 'wages') return (await recordPaid(c, x.runId!, { date: tx.date, bankAccountId: tx.bank_account_id, ...(x.whose ? { employeeIds: [x.whose] } : {}) })).journals[0].id;
+  if (x.kind === 'wages') return (await recordPaid(c, x.runId!, { date: tx.date, bankAccountId: tx.bank_account_id, ...(x.whose ? { employeeIds: [x.whose] } : x.people ? { employeeIds: x.people } : {}) })).journals[0].id;
   return (await payOwed(c, { kind: x.kind, whose: x.whose, amount: x.amount, date: tx.date, bankAccountId: tx.bank_account_id })).journalId;
 }
 const wayKey = (x: Expected): string => [x.kind, x.runId ?? '', x.whose ?? ''].join(' ');

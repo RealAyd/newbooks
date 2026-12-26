@@ -16,7 +16,7 @@ import { showDate } from '@/lib/dates';
 
 const START: Partial<Record<ServiceKey, (f: FormData) => Promise<import('@/server/act').Said>>> = { hmrc_vat: connect };
 /** Services with nothing to connect, because somebody signs in each time or because anybody may read them, and the page they are used on. */
-const TYPED: Partial<Record<ServiceKey, { href: string; label: string }>> = { hmrc_online: { href: '/payroll/hmrc', label: 'Reports to HMRC' }, hmrc_ct: { href: '/yearly', label: 'Yearly accounts' }, hmrc_rates: { href: '/rates', label: 'Exchange rates' } };
+const TYPED: Partial<Record<ServiceKey, { href: string; label: string }>> = { bank_pay: { href: '/payables/runs', label: 'Payment runs' }, hmrc_online: { href: '/payroll/hmrc', label: 'Reports to HMRC' }, hmrc_ct: { href: '/yearly', label: 'Yearly accounts' }, hmrc_rates: { href: '/rates', label: 'Exchange rates' } };
 /** Services whose keys are asked for on the page that first needs them. */
 const KEYED: Partial<Record<ServiceKey, { href: string; label: string; how: string }>> = { companies_house: { href: '/yearly', label: 'Yearly accounts', how: 'You give the presenter ID and code that Companies House gave you when you first send a set of accounts.' }, bank_feed: { href: '/banking/feeds', label: 'Bank feeds', how: 'Each bank is connected from the page for bank feeds, where you also say which account is which.' },
   xero: { href: '/migration', label: 'Move records in', how: 'It is connected from a move that leaves Xero, and NewBooks ends it once the balances are loaded.' },

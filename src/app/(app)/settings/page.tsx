@@ -12,10 +12,12 @@ import { type BankAccount, bankAccounts } from '@/server/domain/banking';
 import { currencyList } from '@/server/choices';
 import { HOME, nameOf } from '@/lib/currency';
 import { inboxOf, keepsMail, mailReady } from '@/server/domain/mail';
+import { paysClosed } from '@/server/domain/paying';
 import { quoteRule } from '@/server/domain/quotes';
 import { reclaims } from '@/server/domain/tax-codes';
 import { screen } from '@/server/session';
 import { MONTHS } from '@/lib/dates';
+import { LAYOUTS } from '@/server/paying/files';
 import { listed } from '@/lib/words';
 
 const plain = (p: number): string => (p / 100).toFixed(2);
@@ -25,11 +27,13 @@ function BankForm({ b, currencies }: { b?: BankAccount; /** The ones that are sw
   return <Form act={bank} keep={!!b} label={b ? b.name : 'New bank account'}>{b && <input type="hidden" name="id" value={b.id} />}
     <div className="row"><Field label="Name" hint={b && b.currency !== HOME ? `It holds ${nameOf(b.currency)}.` : undefined}><input name="name" required maxLength={80} defaultValue={b?.name} /></Field><Field label="Sort code"><input name="sort" inputMode="numeric" maxLength={8} defaultValue={sort(b?.sort_code ?? null)} /></Field><Field label="Account number"><input name="account" inputMode="numeric" maxLength={8} defaultValue={b?.account_number ?? ''} /></Field>{!b && currencies.length > 0 && <Field label="It holds" hint="This can't change once it is added."><select name="currency" defaultValue={HOME}><option value={HOME}>Pounds</option>{currencies.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}</select></Field>}</div>
     {(currencies.length > 0 || b?.iban) && <div className="row"><Field label="IBAN" hint="Printed on invoices in another currency, for customers abroad."><input name="iban" maxLength={42} autoComplete="off" defaultValue={b?.iban?.replace(/(.{4})(?=.)/g, '$1 ') ?? ''} /></Field><Field label="BIC or SWIFT code"><input name="bic" maxLength={11} autoComplete="off" defaultValue={b?.bic ?? ''} /></Field></div>}
+    {b && b.currency === HOME && <><div className="row"><Field label="File for many payments at once" hint="Each bank takes its own. Yours may have to switch this on first." wide><select name="file" defaultValue={b.pay_file}>{Object.entries(LAYOUTS).map(([k, l]) => <option key={k} value={k}>{l.name}</option>)}</select></Field></div>
+      <div className="row"><Field label="A run shows on your statement as"><select name="one" defaultValue={b.pay_as_one ? 'yes' : 'no'}><option value="no">One amount for each supplier</option><option value="yes">One amount for the whole run</option></select></Field><Field label="Bacs service user number" hint="Only for a Bacs file. Your bank gives you one."><input name="su" inputMode="numeric" maxLength={6} autoComplete="off" defaultValue={b.service_user ?? ''} /></Field></div></>}
     <div className="buttons"><Send kind={b ? 'plain' : 'main'}>{b ? 'Save this account' : 'Add the account'}</Send></div></Form>;
 }
 export default async function Settings() {
   const c = await screen('settings.manage'), o = c.org, s = o.settings, rule = quoteRule(o), [banks, [{ swept }]] = await Promise.all([bankAccounts(c), c.db.q<{ swept: string | null }>('select swept_at as swept from organisations where id = $1', [o.id])]);
-  const paid = banks.find((b) => b.sort_code && b.account_number && b.currency === HOME), away = currencyList(c), kept = keepsMail(o), inbox = inboxOf(o), effort = (k: string) => Math.round(((s.effort?.[k] ?? EFFORT[k]!.seconds) / 60) * 100) / 100, key = aiAvailable();
+  const paid = banks.find((b) => b.sort_code && b.account_number && b.currency === HOME), away = currencyList(c), kept = keepsMail(o), inbox = inboxOf(o), effort = (k: string) => Math.round(((s.effort?.[k] ?? EFFORT[k]!.seconds) / 60) * 100) / 100, key = aiAvailable(), closed = paysClosed(c);
   return <Page title="Settings" lead={`How NewBooks works for ${o.name}. Every change here is kept in the audit trail.`}>
     <SettingsTabs on="organisation" />
     <Sect title="Organisation" lead="Printed on your orders, invoices and remittance advices."><Form act={organisation} keep>
@@ -37,7 +41,7 @@ export default async function Settings() {
       <div className="row"><Field label="Address"><textarea name="address" rows={4} maxLength={500} defaultValue={o.address ?? ''} /></Field><div className="stack"><Field label="Company number"><input name="company" maxLength={20} defaultValue={o.company_number ?? ''} /></Field><Field label="VAT number" hint={o.sector === 'academy' ? 'Leave empty if not registered. The VAT on what you buy is then claimed on form VAT126.' : 'Leave empty if not registered. The VAT on what you buy is then part of what it costs.'}><input name="vat" maxLength={20} defaultValue={o.vat_number ?? ''} /></Field><Field label="Registered from" hint="Only needed if you register after you start using NewBooks."><input type="date" name="from" defaultValue={s.vatFrom ?? ''} /></Field></div></div>
       <p className="more">{`The financial year starts in ${MONTHS[o.year_start_month - 1]}. That was fixed when the organisation was set up, because every period and budget depends on it.`}</p>
       <div className="buttons"><Send>Save details</Send></div></Form></Sect>
-    <Sect title="Bank accounts" lead={paid ? `Customers are asked to pay into ${paid.name}, the first account here with a sort code and number.` : 'Customers are asked to pay into the first account here that has a sort code and number. None does yet.'}><div className="stack">{banks.map((b) => <BankForm key={b.id} b={b} currencies={away} />)}<Open label="Add a bank account"><BankForm currencies={away} /></Open></div></Sect>
+    <Sect title="Bank accounts" lead={paid ? `Customers are asked to pay into ${paid.name}, the first account here with a sort code and number.` : 'Customers are asked to pay into the first account here that has a sort code and number. None does yet.'}><div className="accounts">{banks.map((b) => <BankForm key={b.id} b={b} currencies={away} />)}<Open label="Add a bank account"><BankForm currencies={away} /></Open></div></Sect>
     <Sect title="Other currencies" lead={away.length ? `You also use ${listed(away.map((x) => nameOf(x.id)))}.` : 'Everything is in pounds. Switch on a currency if you buy, sell or hold money in one.'}><Go plain href="/rates">Exchange rates</Go></Sect>
     <Sect title="Parts in use" lead="Turning a part off takes it out of the menu. Its records are kept, and come back when it is turned on again."><Form act={modules} keep>
       <fieldset className="ticks"><legend className="unseen">Parts in use</legend>{(Object.keys(MODULES) as Module[]).map((m) => <label key={m} className="tick"><input type="checkbox" name="module" value={m} defaultChecked={hasModule(o, m)} /><span>{MODULES[m].name}<small>{MODULES[m].what}</small></span></label>)}</fieldset>
@@ -60,7 +64,7 @@ export default async function Settings() {
       <li><Tell tone={inbox ? 'good' : 'hold'}>{inbox ? 'Receiving email' : 'Not receiving email'}</Tell><span><small>{inbox ? <>Have suppliers send bills and questions to <b>{inbox}</b>, or forward them there.</> : 'Upload invoices under Paying, or have a mail service connected so suppliers can email them in.'}</small></span></li>
       <li><Tell tone={swept ? 'good' : 'hold'}>{swept ? 'Daily round running' : 'Daily round not run yet'}</Tell><span><small>{swept ? `Last done ${when(swept)}. ` : ''}{`Each working day it ${kept || mailReady() ? 'sends reminders, chases customers' : 'lists who to chase'} and watches contract dates.`}</small></span></li>
       <li><Tell tone={aiOn(o) ? 'good' : 'quiet'}>{aiOn(o) ? 'Claude connected' : 'Claude not in use'}</Tell><span><small>{key ? 'This server can use Claude. Each organisation decides whether to.' : 'This server isn\'t connected to Claude.'}</small></span></li>
-      <li><Tell tone="quiet">Paying suppliers</Tell><span><small>NewBooks prepares and approves each run. You make the payment at your bank, from the list it gives you.</small></span></li>
+      <li><Tell tone="quiet">Paying suppliers</Tell><span><small>{`NewBooks prepares each run and two people approve it. You then upload a file at your bank${closed ? '. Agreeing payments at your bank straight from a run isn\'t set up on this server.' : ', or agree each payment there straight from the run.'}`}</small></span></li>
     </ul></Sect>
   </Page>;
 }

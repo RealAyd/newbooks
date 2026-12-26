@@ -9,6 +9,7 @@ import { Options } from '@/components/lines';
 import { More, limitOf } from '@/components/list';
 import { sortText } from '@/components/pay';
 import { Papers } from '@/components/papers';
+import { FileFor } from '@/components/pay-run';
 import { Table } from '@/components/table';
 import { Checks, History, Slips } from '@/components/trail';
 import { Facts, Get, Go, Head, Mark, Note, Sect, Status, type Tone } from '@/components/ui';
@@ -19,6 +20,7 @@ import { canEmail, second } from '@/server/core';
 import { onPaper } from '@/server/domain/pay-papers';
 import { employer, fullName, type ScheduleRow } from '@/server/domain/pay-records';
 import { runTold } from '@/server/domain/paye-filing';
+import { wagePlan } from '@/server/domain/paying';
 import { type Hourly, type PayTo, type Run, type RunFlag, compared, hourly, runName, totals, wageList } from '@/server/domain/payroll';
 import { trail } from '@/server/domain/trail';
 import { Query, idOf, query, screen } from '@/server/session';
@@ -55,10 +57,10 @@ function Hours({ id, rows }: { id: string; rows: Hourly[] }) {
 /** Paying everybody at the bank, and recording it. */
 async function PayThem({ c, r, lines, home }: { c: Ctx; r: Run; lines: PayTo[]; home: string | null }) {
   const left = lines.filter((l) => l.amount > 0), none = left.filter((l) => !l.sortCode || !l.account), moved = left.filter((l) => l.moved && l.account), banks = await bankList(c), names = (xs: PayTo[]) => xs.map((l, i) => <span key={l.employeeId}>{i > 0 && ', '}<Link href={`/payroll/people/${l.employeeId}?view=details`}>{l.name}</Link></span>);
-  return <Sect title="Pay them at your bank" lead={`NewBooks doesn't move money. Make ${left.length === 1 ? 'the payment' : 'the payments'} at your bank from this list so that ${left.length === 1 ? 'it arrives' : 'they arrive'} on ${showDate(r.bank_day)}, then record ${left.length === 1 ? 'it' : 'them'} here.`}>
+  return <Sect title="Pay them at your bank" lead={`Make ${left.length === 1 ? 'the payment' : 'the payments'} at your bank so that ${left.length === 1 ? 'it arrives' : 'they arrive'} on ${showDate(r.bank_day)}, then record ${left.length === 1 ? 'it' : 'them'} here.`}>
     {none.length > 0 && <Note tone="hold"><p>{names(none)}{` ${none.length === 1 ? 'has' : 'have'} no bank details on this pay run, so pay ${none.length === 1 ? 'them' : 'each of them'} another way.`}</p></Note>}
     {moved.length > 0 && <Note tone="hold"><p>{names(moved)}{`: bank details have changed since this was approved. The list has the ones that were approved, so check which are right before you pay ${moved.length === 1 ? 'them' : 'anybody'}.`}</p></Note>}
-    <div className="buttons"><Get href={`/api/payroll/runs/${r.id}`}>Download the payments</Get></div>
+    {left.length > none.length && <FileFor p={await wagePlan(c, r.id)} href={`/api/payroll/runs/${r.id}`} many={left.length > 1} />}
     <Form act={paid} className="form below" label="Record the payment"><input type="hidden" name="id" value={r.id} />
       <div className="row"><Field label="Day they were paid"><input type="date" name="date" defaultValue={r.bank_day < c.today ? r.bank_day : c.today} max={c.today} required /></Field><Field label="From"><select name="bank" defaultValue={home ?? undefined}><Options list={banks} /></select></Field></div>
       {left.length > 1 && <Choose name="some" label="Who has been paid" value="no" list={[{ id: 'no', label: `Everybody, ${money(sum(left, (l) => l.amount))}`, what: count(left.length, 'person', 'people') }, { id: 'yes', label: 'Only some of them', what: 'For example, when the bank has turned one down.' }]}><When is="yes"><Who name="person" label="Tick each person who has been" list={left.map((l) => ({ id: l.employeeId, name: l.name, what: `${l.number}, ${money(l.amount)}` }))} /></When></Choose>}

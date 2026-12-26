@@ -375,3 +375,5 @@ tr.over td:first-child { box-shadow: inset 3px 0 0 var(--red); padding-left: 10p
 .twin { margin-top: 20px; } .twin h3 { margin-bottom: 2px; }
 @media screen and (min-width: 721px) { .twin th:not(:first-child), .twin td:not(:first-child) { width: 168px; } }
 .rows + .buttons, .taxed + .rows { margin-top: 16px; } form fieldset + fieldset, form .row + fieldset, form .field + fieldset, form .below + fieldset { margin-top: 18px; }
+.accounts > * + * { margin-top: 26px; padding-top: 24px; border-top: 1px solid var(--line-2); }
+.note + .facts { margin-top: 16px; } form.check-bank { display: block; margin-top: 14px; } .facts + form.form { display: grid; } td .state { font-weight: 400; margin-top: 2px; }

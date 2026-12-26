@@ -1,11 +1,12 @@
 'use server';
 import type { Taken } from '@/components/drop';
 import { act, Fields, inWords, linesFrom, type Said } from '@/server/act';
-import { UserError } from '@/server/context';
+import { UserError, need } from '@/server/context';
 import { heard } from '@/server/core';
 import type { InvoiceIn } from '@/server/domain/payables';
-import { acceptDifference, approveRun, cancelRun, captureInvoice, decideInvoice, declineRun, proposeRun, recodeInvoice, refuseBank, rejectInvoice, releaseRun, saveSupplier, setDispute, toggleRunItem, verifyBank } from '@/server/domain/payables';
+import { acceptDifference, approveRun, cancelRun, captureInvoice, decideInvoice, declineRun, finishRun, proposeRun, recodeInvoice, refuseBank, rejectInvoice, releaseRun, saveSupplier, setDispute, toggleRunItem, verifyBank } from '@/server/domain/payables';
 import { enterChecked, setAside, unsent, upload } from '@/server/domain/mail';
+import { followPayments, payAtBank, stopAtBank } from '@/server/domain/paying';
 import { isId, me } from '@/server/session';
 import { HOME, cash } from '@/lib/currency';
 import { money } from '@/lib/money';
@@ -56,10 +57,15 @@ export async function decideRun(f: FormData): Promise<Said> {
 export async function release(f: FormData): Promise<Said> {
   return act(f, async (c, v) => {
     const took = Object.fromEntries(v.all('payee').filter(isId).map((id) => [id, v.money(`took:${id}`, 'What the bank took')]));
-    const r = await releaseRun(c, v.id(), took), n = r.payments.length, not = await unsent(c, 'remittance', r.payments);
-    return `${cash(r.total, r.currency)} recorded as paid to ${n} supplier${n === 1 ? '' : 's'}. ${not ? `${not.ids.length < n ? 'Some remittance advice' : 'Remittance advice'} hasn't been sent. ${not.why}.` : 'Remittance advice is on its way.'}`;
+    const some = v.text('some') === 'yes', r = await releaseRun(c, v.id(), took, { date: v.dayOr('date') ?? undefined, asOne: v.text('one') ? v.text('one') === 'yes' : undefined, suppliers: some ? v.all('supplier').filter(isId) : undefined }), n = r.payments.length, not = await unsent(c, 'remittance', r.payments);
+    return `${cash(r.total, r.currency)} recorded as paid to ${n} supplier${n === 1 ? '' : 's'}${r.left ? `, with ${r.left} still to pay` : ''}. ${not ? `${not.ids.length < n ? 'Some remittance advice' : 'Remittance advice'} hasn't been sent. ${not.why}.` : 'Remittance advice is on its way.'}`;
   });
 }
+/** Sets one payment up at the bank, and takes the person there to agree it. */
+export async function bankPay(f: FormData): Promise<Said> { return act(f, async (c, v) => ({ leave: await payAtBank(c, v.id(), v.id('supplier', 'a supplier')) })); }
+export async function stopBank(f: FormData): Promise<Said> { return act(f, async (c, v) => (await stopAtBank(c, v.id())).said); }
+export async function checkBank(f: FormData): Promise<Said> { return act(f, async (c, v) => { need(c, 'pay.prepare'); return (await followPayments(c, v.id())).join(' ') || 'Nothing is waiting at the bank.'; }); }
+export async function finish(f: FormData): Promise<Said> { return act(f, async (c, v) => { const n = await finishRun(c, v.id()); return `Finished. ${n === 1 ? 'The supplier who wasn\'t paid' : `The ${n} suppliers who weren't paid`} can go into another run.`; }); }
 export async function cancel(f: FormData): Promise<Said> { return act(f, async (c, v) => { await cancelRun(c, v.id()); return 'Cancelled. The invoices can go into another run.'; }); }
 export async function supplier(f: FormData): Promise<Said> {
   return act(f, async (c, v) => {

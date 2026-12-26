@@ -133,15 +133,17 @@ export async function remindOwed(c: Ctx): Promise<void> {
 // Joins with the bank ----------------------------------------------------------------------------
 
 /** Something payroll expects to leave the bank. The bank line that pays it settles it without anybody typing anything. */
-export interface Expected { amount: number; from: Day; to: Day; text: string; kind: 'wages' | Owes; payee: string; /** What the payment should quote. */ quote: string | null; runId?: string; whose?: string }
+export interface Expected { amount: number; from: Day; to: Day; text: string; kind: 'wages' | Owes; payee: string; /** What the payment should quote. */ quote: string | null; runId?: string; whose?: string; /** For pay: who it covers, when it isn't everybody still to be paid. */ people?: string[] }
 export async function expected(c: Ctx): Promise<{ since: Day; whole: Expected[]; each: { runId: string; text: string; from: Day; to: Day; people: { id: string; amount: number; /** Whether the words on a bank line name them. */ named: (text: string) => boolean }[] }[] } | null> {
   const e = await employer(c), whole: Expected[] = [], each: NonNullable<Awaited<ReturnType<typeof expected>>>['each'] = [];
   if (!e) return null;
-  const runs = await c.db.q<any>("select r.*, to_jsonb(x) as schedule, s.employee_id, w.first_names, w.last_name, s.net - coalesce((select sum(p.amount) from pay_payments p where p.run_id = r.id and p.employee_id = s.employee_id and p.cancelled_on is null), 0) as left_over from pay_runs r join pay_schedules x on x.id = r.schedule_id join payslips s on s.run_id = r.id join employees w on w.id = s.employee_id where r.org_id = $1 and r.status = 'approved' order by r.pay_day, r.number, w.number", [c.org.id]);
+  const runs = await c.db.q<any>("select r.*, to_jsonb(x) as schedule, s.employee_id, w.first_names, w.last_name, s.workings->>'account' is not null as reach, s.net - coalesce((select sum(p.amount) from pay_payments p where p.run_id = r.id and p.employee_id = s.employee_id and p.cancelled_on is null), 0) as left_over from pay_runs r join pay_schedules x on x.id = r.schedule_id join payslips s on s.run_id = r.id join employees w on w.id = s.employee_id where r.org_id = $1 and r.status = 'approved' order by r.pay_day, r.number, w.number", [c.org.id]);
   for (const [runId, xs] of Map.groupBy(runs, (x) => x.id as string)) {
     const r = xs[0], owed = xs.filter((x) => x.left_over > 0).map((x) => ({ id: x.employee_id as string, amount: x.left_over as number, named: namingPerson(x.first_names, x.last_name) })), span = { from: addDays(r.bank_day, -5), to: addDays(r.bank_day, r.schedule.frequency === 'week' ? 6 : 13), text: `${r.number}, pay for ${runName(r, r.schedule)}` };
     if (!owed.length) continue;
-    if (e.each_person) each.push({ runId, ...span, people: owed }); else whole.push({ amount: sum(owed, (x) => x.amount), kind: 'wages', payee: '', quote: null, runId, ...span });
+    // A file for the bank only has the people with an account, and the others are paid another way.
+    const filed = r.as_one !== null ? owed.filter((x) => xs.find((y) => y.employee_id === x.id)!.reach) : owed, part = filed.length && filed.length < owed.length ? filed : owed;
+    if (r.as_one === null ? e.each_person : !r.as_one) each.push({ runId, ...span, people: part }); else whole.push({ amount: sum(part, (x) => x.amount), kind: 'wages', payee: '', quote: null, runId, ...(part === owed ? {} : { people: part.map((x) => x.id) }), ...span });
   }
   for (const kind of ['paye', 'pensions', 'pay_other'] as const) for (const [whose, xs] of Map.groupBy((await owedOf(c, kind)).rows.filter((x) => x.left > 0), (x) => x.whose)) {
     // One month, several together, or everything up to now. What is paid settles the oldest first whichever it was.

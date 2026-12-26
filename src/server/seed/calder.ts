@@ -113,7 +113,7 @@ export async function calder(db: Db, today: Day, people: People): Promise<void> 
   const acc = Object.fromEntries((await s.q('select code, id from accounts where org_id = $1', [org.id])).map((a) => [a.code, a.id])) as Record<string, string>;
   const banks = await s.q('select b.id, a.code from bank_accounts b join accounts a on a.id = b.account_id where b.org_id = $1', [org.id]);
   const current = banks.find((b) => b.code === '1200').id as string, reserve = banks.find((b) => b.code === '1210').id as string;
-  await saveBank(sys, current, { name: 'Current account', sortCode: '00-00-14', accountNumber: '00027731' });
+  await saveBank(sys, current, { name: 'Current account', sortCode: '00-00-14', accountNumber: '00027731', pays: { file: 'natwest', asOne: false, serviceUser: '' } });
   await saveBank(sys, reserve, { name: 'Reserve account', sortCode: '00-00-14', accountNumber: '00027749' });
   const roles: Record<string, string> = { finance_manager: 'grace', finance_director: 'daniel', ceo: 'helen' };
   const supplier = {} as Record<S, string>, customer = {} as Record<C, string>;

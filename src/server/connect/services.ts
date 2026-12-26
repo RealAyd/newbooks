@@ -13,6 +13,8 @@ export interface Service {
   live: Place; test?: Place;
   /** The server's settings that hold what this service gave to whoever runs NewBooks, and the one that says to use its test addresses. */
   id?: string; secret?: string; testing?: string;
+  /** Anything else the server has to be given first. */
+  needs?: string[];
   /** Its test service takes software that hasn't been given anything of its own yet. */
   freeTest?: boolean;
   scope?: string;
@@ -55,6 +57,13 @@ export const SERVICES = {
     test: { agree: 'https://auth.truelayer-sandbox.com/', token: 'https://auth.truelayer-sandbox.com/connect/token', api: 'https://api.truelayer-sandbox.com' },
     // Which banks the person is offered. The mock bank is only there for testing.
     more: (test) => ({ providers: process.env.TRUELAYER_PROVIDERS || (test ? 'uk-cs-mock uk-ob-all' : 'uk-ob-all') }),
+  },
+  // Paying a supplier from here. The person is sent to their own bank to agree each payment, so there is nothing to connect and no key to keep.
+  bank_pay: {
+    name: 'Payments at your bank', what: 'Sets up each payment in an approved run at your bank, with the supplier\'s details already filled in. You sign in to your bank and agree it there, and NewBooks records it once the bank has made it. Your name and email address are passed on with each payment, because the payment firm has to know who asked for it.',
+    how: 'typed', may: 'pay.prepare', module: 'payables', id: 'TRUELAYER_CLIENT_ID', secret: 'TRUELAYER_CLIENT_SECRET', testing: 'TRUELAYER_SANDBOX', needs: ['NEWBOOKS_URL', 'TRUELAYER_SIGNING_KEY', 'TRUELAYER_SIGNING_KID'], party: 'Your bank',
+    live: { token: 'https://auth.truelayer.com/connect/token', api: 'https://api.truelayer.com' },
+    test: { token: 'https://auth.truelayer-sandbox.com/connect/token', api: 'https://api.truelayer-sandbox.com' },
   },
   // Only for moving in. It reads, and the agreement is ended as soon as the balances are loaded.
   xero: {
@@ -107,7 +116,7 @@ export const isTest = (k: ServiceKey): boolean => { const s = service(k); return
 /** Why a service can't be connected from this server yet, for whoever could put it right. Null when it can. */
 export function missing(k: ServiceKey, org: Pick<Ctx['org'], 'settings'>): string | null {
   if (practises(org)) return null;
-  const s = service(k), none = [...(s.how === 'typed' || s.how === 'open' ? [] : [['NEWBOOKS_KEY', (process.env.NEWBOOKS_KEY ?? '').length >= 32]]), ...(s.how === 'agree' ? [['NEWBOOKS_URL', !!process.env.NEWBOOKS_URL]] : []), ...[s.id, s.secret].filter((x) => x).map((x) => [x, !!standIn() || !!process.env[x!] || (!!s.freeTest && isTest(k))])].filter(([, ok]) => !ok).map(([n]) => n as string);
+  const s = service(k), none = [...(s.how === 'typed' || s.how === 'open' ? [] : [['NEWBOOKS_KEY', (process.env.NEWBOOKS_KEY ?? '').length >= 32]]), ...(s.how === 'agree' ? [['NEWBOOKS_URL', !!process.env.NEWBOOKS_URL]] : []), ...[s.id, s.secret].filter((x) => x).map((x) => [x, !!standIn() || !!process.env[x!] || (!!s.freeTest && isTest(k))]), ...(s.needs ?? []).map((x) => [x, !!process.env[x]])].filter(([, ok]) => !ok).map(([n]) => n as string);
   return none.length ? `Whoever runs this server has to set ${none.length > 1 ? `${none.slice(0, -1).join(', ')} and ${none.at(-1)}` : none[0]} first.` : null;
 }
 /** The address people come back to after agreeing. It has to match the one registered with each service exactly. */

@@ -27,8 +27,8 @@ A department orders ten monitors. Eight arrive. The supplier invoices for ten, t
 | The supplier asks when they'll be paid | Writes a reply that explains the wait, for someone in finance to read and send |
 | The last two are confirmed | Matches the invoice again, releases it and posts it |
 | Someone prepares a payment run | Picks every invoice that is due and ready. A second person approves the run. |
-| The run is recorded as paid | Sends the remittance advice |
-| The bank statement is imported | Matches the payment |
+| The run is approved | Asks somebody to pay it, with a file for the bank to upload or each payment ready to agree there |
+| The bank has paid | Records it, matches it on the statement and sends the remittance advice |
 | An auditor asks about it | Gathers every document behind it into one download |
 
 Nobody runs a report to find out whether a delivery was confirmed. Each transaction has a trail, and what is missing shows as a gap in it.
@@ -76,7 +76,7 @@ To see it with records of your own, choose **Set up a new organisation** on the 
 | --- | --- |
 | Accounts | Double-entry ledger, journals that can start from last month's and need a second person's approval, bills and income shared over the months they cover, month end with its checks, and financial statements |
 | Purchasing | Requisitions, suppliers' quotes side by side, approval limits, orders, deliveries and commitments |
-| Paying suppliers | Invoices read and matched line by line, payment runs, remittances and answers to suppliers' questions |
+| Paying suppliers | Invoices read and matched line by line, payment runs, files for the bank, payments set up at the bank to be agreed there, remittances and answers to suppliers' questions |
 | Getting paid | Invoices, reminders, disputes, credit notes and matching what customers pay |
 | Other currencies | Orders, bills, invoices, payments and bank accounts in 30 other currencies. The books stay in pounds. Rates come from HMRC each month, exchange gains and losses are worked out, and the VAT on services from abroad is entered on both sides |
 | Payroll | Pay, PAYE, National Insurance, workplace pensions, sick and family pay, student loans and court orders. Payslips, P45s and P60s go to people by themselves, and every figure shows how it was worked out. Each report for HMRC is ready as soon as pay is approved. |
@@ -113,7 +113,7 @@ NewBooks answers common questions with its own rules. With Claude connected, peo
 - **Bank feeds, until it has been registered.** Lines come from a bank through TrueLayer, which has to give whoever runs NewBooks [live access](docs/connections.md#bank-feed) first. Until then, statements are imported as CSV files.
 - **Sending a company tax return.** NewBooks prepares it and you declare it, but [a real one can't be sent yet](docs/connections.md#hmrc-for-corporation-tax). Its form, computation and accounts download together for other software. Nothing goes to the Department for Education.
 - **Pensions for teachers and council staff.** Teachers' Pensions and the Local Government Pension Scheme go by bands of salary, which NewBooks doesn't hold. Schools can turn payroll off and keep posting a journal.
-- **Moving money.** You pay an approved run at your bank, using the list NewBooks gives you, then record it as paid.
+- **Moving money by itself.** A person at your bank always agrees a payment. NewBooks makes [a file to upload](docs/uk-rules.md#files-for-the-bank) for Bankline, Santander Connect, HSBCnet or Bacs, and a plain list for any other bank. No bank has taken one yet, so try a small one first. Setting up each payment at the bank needs [registering first](docs/connections.md#payments-at-the-bank). Wages go by file, and payments abroad are made by hand.
 - **Direct links to other systems**, apart from a bank, [reading a move from Xero](docs/connections.md#xero) and [card payments from Stripe](docs/connections.md#stripe). The first two need whoever runs NewBooks to register first. Nothing comes straight from HR software, QuickBooks, Sage or any other payment provider. Their records come in as CSV files.
 - **Taking payments.** NewBooks reads what Stripe has taken. It doesn't make payment links or charge cards.
 - **Stock in more than one place**, batches, serial numbers, and things made from other things. Every item is costed at the average of what was paid. Goods sent back to a supplier are written off by hand.

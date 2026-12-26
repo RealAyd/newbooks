@@ -5,6 +5,7 @@ import { createChart, createYear } from './domain/ledger';
 import { reclaimSince } from './domain/tax';
 import { abroadAccount } from './domain/payables';
 import { mayUse } from './domain/currencies';
+import { isLayout } from './paying/files';
 import { HOME, nameOf } from '@/lib/currency';
 import { money } from '@/lib/money';
 import { hashPassword } from './auth';
@@ -203,13 +204,18 @@ export async function saveOrg(ctx: Ctx, o: { name: string; vatNumber: string; co
   });
 }
 /** Changes an account, or adds one with its own place in the ledger. */
-export async function saveBank(ctx: Ctx, id: string | null, b: { name: string; sortCode: string; accountNumber: string; /** Only when it is added. What an account holds never changes. */ currency?: string; iban?: string; bic?: string }): Promise<string> {
+export async function saveBank(ctx: Ctx, id: string | null, b: { name: string; sortCode: string; accountNumber: string; /** Only when it is added. What an account holds never changes. */ currency?: string; iban?: string; bic?: string; /** How it makes many payments at once. Left alone when it isn't given. */ pays?: { file: string; asOne: boolean; serviceUser: string } }): Promise<string> {
   need(ctx, 'settings.manage');
   const sc = b.sortCode.replace(/\D/g, ''), an = b.accountNumber.replace(/\D/g, '');
   if (!b.name.trim()) throw new UserError('Name the account.');
   if ((sc && sc.length !== 6) || (an && an.length !== 8)) throw new UserError('A sort code has six digits and an account number has eight.');
   const away = abroadAccount(b.iban, b.bic);
   mayUse(ctx, b.currency || HOME);
+  const su = b.pays?.serviceUser.replace(/\D/g, '') ?? '';
+  if (b.pays && !isLayout(b.pays.file)) throw new UserError('Choose which file the bank takes.');
+  if (su && su.length !== 6) throw new UserError('A Bacs service user number has six digits.');
+  if (b.pays?.file === 'bacs' && !su) throw new UserError('A Bacs file needs your service user number, which your bank gives you.');
+  if (b.pays && b.pays.file !== 'list' && !(sc && an)) throw new UserError('The bank\'s file says which account pays, so enter the sort code and account number too.');
   return inTx(ctx, async (c) => {
     if (!id) {
       const used = new Set((await c.db.q<{ code: string }>("select code from accounts where org_id = $1 and code between '1200' and '1299'", [c.org.id])).map((a) => a.code)), code = Array.from({ length: 100 }, (_, i) => String(1200 + i)).find((k) => Number(k) % 10 === 0 && !used.has(k)) ?? Array.from({ length: 100 }, (_, i) => String(1200 + i)).find((k) => !used.has(k));
@@ -221,8 +227,9 @@ export async function saveBank(ctx: Ctx, id: string | null, b: { name: string; s
     }
     const was = await one(c, 'select * from bank_accounts where org_id = $1 and id = $2 for update', [c.org.id, id]);
     await c.db.q('update bank_accounts set name = $2, sort_code = $3, account_number = $4, iban = $5, bic = $6 where id = $1', [id, b.name.trim(), sc || null, an || null, away.iban, away.bic]);
+    if (b.pays) await c.db.q('update bank_accounts set pay_file = $2, pay_as_one = $3, service_user = $4 where id = $1', [id, b.pays.file, b.pays.file === 'bacs' || b.pays.asOne, su || null]);
     await c.db.q('update accounts set name = $2 where id = $1 and name = $3', [was.account_id, b.name.trim(), was.name]);
-    await audit(c, 'bank_account', id, 'updated', `Details of ${b.name.trim()} changed`, { was: { name: was.name, sortCode: was.sort_code, accountNumber: was.account_number } });
+    await audit(c, 'bank_account', id, 'updated', `Details of ${b.name.trim()} changed`, { was: { name: was.name, sortCode: was.sort_code, accountNumber: was.account_number, payFile: was.pay_file, payAsOne: was.pay_as_one, serviceUser: was.service_user } });
     return id;
   });
 }

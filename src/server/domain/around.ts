@@ -1,10 +1,11 @@
-import { Ctx, UserError, inTx } from '../context';
+import { Ctx, UserError, hasModule, inTx } from '../context';
 import { serverHeaders } from '../connect/hmrc';
 import { type Link, links, tendLinks } from '../connect/links';
 import type { ServiceKey } from '../connect/services';
 import { tendAccounts } from './accounts-filing';
 import { fetchFeeds } from './feeds';
 import { chase } from './online';
+import { followPayments } from './paying';
 import { tendRates } from './currencies';
 import { tidySource } from './sources';
 import { nextVatPeriod } from './tax';
@@ -40,6 +41,7 @@ export async function askAround(ctx: Ctx): Promise<void> {
       await ctx.db.q("update connections set problem = $3 where org_id = $1 and id = $2 and status = 'on'", [ctx.org.id, l.id, e instanceof UserError ? e.message : 'The last daily check didn\'t work. NewBooks tries again tomorrow.']);
     }
   }
+  if (hasModule(ctx.org, 'payables')) await followPayments(ctx);
   await tendLinks(ctx);
   await chase(ctx);
   await tendRates(ctx);

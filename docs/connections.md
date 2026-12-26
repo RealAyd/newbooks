@@ -8,6 +8,7 @@ NewBooks can work with services outside it. None is connected until someone in t
 - [HMRC for corporation tax](#hmrc-for-corporation-tax)
 - [Companies House](#companies-house)
 - [Bank feed](#bank-feed)
+- [Payments at the bank](#payments-at-the-bank)
 - [Xero](#xero)
 - [Stripe](#stripe)
 - [Exchange rates](#exchange-rates)
@@ -118,7 +119,7 @@ Three things to know before relying on this:
 
 ## Bank feed
 
-Brings each bank account's lines in every morning, matches what it can, and leaves only the lines it can't explain for a person. It reads, and can't move money.
+Brings each bank account's lines in every morning, matches what it can, and leaves only the lines it can't explain for a person. A feed only reads, and can't move money.
 
 A bank only lets a firm that the Financial Conduct Authority has authorised read an account. NewBooks reads through [TrueLayer](https://docs.truelayer.com/docs/data-api-basics), which is one. **TrueLayer hasn't tested or approved NewBooks. Until it gives you live access you can only use its sandbox, where the bank is a mock one.** These are the steps:
 
@@ -149,6 +150,35 @@ What to know before relying on it:
 - Pending lines aren't taken, because a bank can still change or drop them.
 - NewBooks uses version 1 of TrueLayer's Data API. TrueLayer recommends version 3 for new work, but when this was written version 3 had no way yet to carry an agreement on after 90 days.
 - If TrueLayer appoints you as its agent, it wants [a sentence saying so](https://docs.truelayer.com/docs/collect-user-consent) on your website.
+
+## Payments at the bank
+
+Sets up each payment in an approved run at the bank, with the supplier's details filled in. Somebody signs in to the bank and agrees it there, and NewBooks records it once the bank says it has been made. **Nobody needs this to pay suppliers.** Without it they upload a file or type the payments in, and [the files are made without any setting up](uk-rules.md#files-for-the-bank).
+
+These payments also go through [TrueLayer](https://docs.truelayer.com/docs/payments-api-basics), and use the same application as the bank feed. **TrueLayer hasn't tested or approved NewBooks, and live access to payments is for it to give.** These are the steps, after steps 1 to 3 of [the bank feed](#bank-feed):
+
+1. Make a pair of signing keys. TrueLayer [wants every payment signed](https://docs.truelayer.com/docs/sign-your-payments-requests).
+
+   ```
+   openssl ecparam -genkey -name secp521r1 -noout -out private.pem
+   openssl ec -in private.pem -pubout -out public.pem
+   ```
+
+2. In Console, under **Payments, Settings**, upload `public.pem`. Console shows a number for it, called the KID.
+3. Set `TRUELAYER_SIGNING_KID` to that number, and `TRUELAYER_SIGNING_KEY` to all of `private.pem`. It can go on one line, with `\n` for each line's end. Keep it out of anything that is shared, because whoever has it can ask for payments in your name.
+4. Open an approved run on the day it is to be paid and press **Agree it at the bank**. In the sandbox, choose Mock UK Payments and sign in with one of its [made-up people](https://docs.truelayer.com/docs/test-payments-in-sandbox): `test_executed` pays, and `test_authorisation_failed` doesn't.
+5. Ask TrueLayer for live access to payments that go to somebody else's bank account, which it calls single payments to an external account. It will want to know that your organisations pay their suppliers this way. With it, change the keys, upload a public key to the live side as well, and leave `TRUELAYER_SANDBOX` empty.
+
+What to know before relying on it:
+
+- **Only an approved run can be paid**, for the amount and to the account that were approved. A person agrees every payment at the bank. NewBooks can't agree one.
+- **Each supplier is agreed separately.** For a long run, a file is quicker.
+- **TrueLayer is given the person's name and email address** with each payment, because it has to know who asked. **Settings, Connections** says so.
+- **A payment is never asked for twice.** If the connection fails before TrueLayer answers, NewBooks asks again with the same words and the same key, and TrueLayer gives back the payment it already has.
+- **While a payment is at the bank, that run can't be paid any other way.** One that nobody agrees ends by itself after fifteen minutes. It can also be stopped until somebody agrees it.
+- If somebody pays from another of the organisation's accounts, it is recorded from that one.
+- When the bank has paid but NewBooks can't record it, because the month is closed for example, it says so on somebody's list and tries again each day.
+- It is for payments in pounds to a sort code and account number. Wages go by file, and payments abroad are made at the bank.
 
 ## Xero
 
@@ -191,7 +221,7 @@ What to know before relying on it:
 - Fees are posted to bank charges with no VAT. Change the rule under **Bank accounts** if yours should go elsewhere.
 - Each morning NewBooks compares what Stripe says the balance holds with what the lines here come to, and asks somebody to look if they still differ after three days.
 - Only the balance in pounds is read.
-- NewBooks doesn't take payments. It makes no payment links and no charges, and nothing here can move money.
+- NewBooks doesn't take payments. It makes no payment links and no charges, and the link to Stripe can't move money.
 - If the key is deleted at Stripe, NewBooks asks for a new one. With the new one it carries on from the last line it had.
 - It was written for the version of Stripe's API dated `2026-12-16.endive`, and says so with every question.
 
@@ -203,6 +233,7 @@ A server that can't reach HMRC asks somebody in finance instead. They can downlo
 
 ## What is kept
 
+- Each payment set up at a bank, as it was asked for, with what became of it. Nobody can change or delete these.
 - The keys a service gives out, locked with `NEWBOOKS_KEY`. Disconnecting deletes them. For VAT, people sign in on HMRC's own page and NewBooks never sees their password. For payroll reports and company tax returns they type it into NewBooks, which passes it on and doesn't keep it. The same goes for the company's authentication code at Companies House. For a bank, people sign in on TrueLayer's page and at the bank itself, and NewBooks never sees what they sign in with. The same goes for Xero. A key from Stripe is pasted in once, kept locked with `NEWBOOKS_KEY`, and never shown again.
 - One line for each call to a service: when, what for, who asked and whether it worked. Lines are deleted after 400 days.
 - Each VAT return, payroll report, company tax return and set of accounts exactly as it was sent, with the receipt or the answer. Nobody can change or delete these. The accounts are kept with the company's authentication code struck out.

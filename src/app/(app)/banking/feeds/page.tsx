@@ -27,7 +27,7 @@ export default async function Feeds() {
   const banks = every.filter((b) => b.id !== card?.bank?.id && !isCardBalance({ name: b.label })), pounds = banks.filter((b) => b.currency === 'GBP'), cardsOn = card?.link.status === 'on', noCard = cardsClosed(c);
   const name = new Map(every.map((b) => [b.id, b.label])), taken = new Set(all.flatMap((b) => b.feeds.map((f) => f.bank_account_id))), free = banks.filter((b) => !taken.has(b.id)), fed = cardsOn || all.some((b) => b.link.status === 'on' && !b.over && b.feeds.some((f) => f.bank_account_id));
   return <Page title="Bank feeds" back={{ href: '/banking', label: 'Bank accounts' }} actions={process && fed && <Form act={fetchNow} className="plain-form" label="Fetch the latest lines"><Send kind="plain">Fetch the latest lines</Send></Form>}
-    lead={`Once somebody has agreed at the bank, its lines come here by themselves every morning. NewBooks reads them through ${PROVIDER}, which the Financial Conduct Authority has authorised to. Nothing here can move money.`}>
+    lead={`Once somebody has agreed at the bank, its lines come here by themselves every morning. NewBooks reads them through ${PROVIDER}, which the Financial Conduct Authority has authorised to. A feed can't move money.`}>
     {practice && <Note>{`${c.org.settings.trial ? 'This is a trial copy' : 'This is a demonstration'}, so the bank is a practice copy that is part of NewBooks. `}<Link href="/connect/practice/bank">Make something happen at the practice bank</Link></Note>}
     {closed && !all.length && <Note tone="hold">{`No bank can be connected from this server yet. ${closed}`}</Note>}
     {all.map((b) => { const l = b.link, waiting = b.feeds.filter((f) => !f.bank_account_id && !f.ignored);

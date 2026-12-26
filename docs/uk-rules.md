@@ -11,6 +11,7 @@ These are the tax and funding rules NewBooks works from, where each one comes fr
 - [Company tax return](#company-tax-return)
 - [Payroll](#payroll)
 - [Academies and colleges in England](#academies-and-colleges-in-england)
+- [Files for the bank](#files-for-the-bank)
 - [Not handled](#not-handled)
 - [Changing a rule](#changing-a-rule)
 
@@ -203,6 +204,24 @@ These are for England and Wales. Scotland and Northern Ireland have their own.
 | A trust must prepare management accounts every month, with income and expenditure against the budget, a cash flow forecast and a balance sheet, and share them with the chair of trustees every month. | The monthly pack has all three. Sharing it is up to you. | [Academy Trust Handbook 2026, 2.18 and 2.19](https://www.gov.uk/government/publications/academy-trust-handbook/academy-trust-handbook-2026-effective-from-1-october-2026) |
 | A 16 to 19 bursary for a student in a defined vulnerable group can be up to £1,200 a year. It must follow what the student needs, and can't be a flat rate. | Asks for each cost, won't award more than they come to, and stops at £1,200 a year for each student. A second person approves it. | [Bursary fund guide, 2026 to 2027](https://www.gov.uk/government/publications/16-to-19-bursary-fund-provider-guide/16-to-19-bursary-fund-guide-2026-to-2027) |
 | Evidence that a student was eligible has to be kept for six years. | Files stay with the award. NewBooks has no way to delete one. | [The same guide](https://www.gov.uk/government/publications/16-to-19-bursary-fund-provider-guide/16-to-19-bursary-fund-guide-2026-to-2027) |
+
+## Files for the bank
+
+Banks take many payments at once from a file, each to a layout of its own. Choose which under **Settings** for each bank account. NewBooks makes the file for an approved payment run or pay run, and somebody uploads it and agrees it at the bank.
+
+| Layout | What NewBooks makes | Source |
+| --- | --- | --- |
+| NatWest, Royal Bank of Scotland and Ulster Bank, for Bankline | Faster Payments, one amount on the statement for each payment or one for them all. The bank has to switch on one for them all, and paying on a later day. It refuses two files with one name, so each has its own. | [Faster Payments](https://www.rbs.co.uk/content/dam/rbs_co_uk/Business_and_Content/PDFs/2025-08-14RBSFullFasterPaymentsCSVGuide.pdf), [one amount](https://www.rbs.co.uk/content/dam/rbs_co_uk/Business_and_Content/PDFs/RBSAdHocBulkPaymentsCSVGuide.pdf), [every field](https://tools.natwest.com/content/dam/natwest_com/Business_and_Content/PDFs/774794RBS_Bankline-import-file-guide-CSV-NW.pdf) |
+| Santander Connect | Faster Payments, either way. | [Import specification](https://www.santander.co.uk/content/dam/sites/santander-uk-cb/resources/documents/Santander_Connect_Standard_payment_import_specification_6020236JUN25IPGCDT%20.pdf) |
+| HSBCnet | Faster Payments, either way. It only takes a file on the day it is to be paid, and has to switch on uploading first. | [File upload specification](https://www.hsbcnet.com/-/media/hsbcnet/client-transition/hinv-hsbcnet-file-upload-specification-guide.pdf) |
+| Bacs Standard 18, for any bank or software that takes it | Bacs payments, which take three working days and leave as one amount. It needs your own service user number, from your bank. | [Standard 18 guide](https://www.hsbcnet.com/-/media/hsbcnet/client-transition/bacs-standard-18-mig-feb-2022.pdf) |
+| A plain list | Name, sort code, account number, amount and reference, to type in or to turn into something else. | |
+
+- **No bank has taken one of these files yet.** They were written from the banks' own guides. Upload a first one with a single small payment in it.
+- Barclays and Lloyds don't publish theirs where anybody can read them, so they get the plain list.
+- Bankline doesn't check the names on imported payments against the accounts by itself.
+- Faster Payments carries up to £1,000,000 at a time and Bacs up to £20,000,000. A run with more than that in one payment gets the plain list, and says why.
+- Banks take fewer letters than names have. Accents are dropped, and other marks become spaces.
 
 ## Not handled
 
