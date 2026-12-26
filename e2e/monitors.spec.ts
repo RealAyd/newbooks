@@ -11,7 +11,7 @@ const ref = `ND-${Date.now().toString().slice(-6)}`;
 test.beforeAll(async ({ browser }) => { [aisha, marcus, priya, grace] = await Promise.all(['Aisha Rahman', 'Marcus Lee', 'Priya Nair', 'Grace Okafor'].map((n) => as(browser, n))); });
 
 test('someone asks for ten monitors, and sees what is left in the budget', async () => {
-  await expect(aisha.locator('.work li', { hasText: 'PO-00045' })).toContainText('Late, needed by 15 Dec');
+  await expect(aisha.locator('.work li', { hasText: 'PO-00049' })).toContainText('Late, needed by 15 Dec');
   await aisha.goto('/purchasing/requisitions/new');
   await aisha.getByLabel('What you need').fill('Monitors for the new starters');
   await aisha.getByLabel('Supplier').selectOption({ label: 'Northlight Displays Ltd' });

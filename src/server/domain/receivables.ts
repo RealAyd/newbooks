@@ -3,12 +3,13 @@ import { audit, automated, finishTasks, maybe, nextNumber, noEmail, one, raiseTa
 import { control, post, postingDate, reverse, Line } from './ledger';
 import { afterCredit } from './advance';
 import { coverOf, schoolYear } from './cover';
+import { sold } from './stock';
 import { isTaxCode, registered, vatOn } from './tax-codes';
 import { addDays, Day, daysBetween, isDay, showDate } from '@/lib/dates';
 import { lineTotal, money, qtyText, sum } from '@/lib/money';
 import { full, quoting } from '@/lib/words';
 
-export interface SaleLine { description: string; qty: number; unitPrice: number; taxCode: string; accountId: string; departmentId?: string | null; fundId?: string | null }
+export interface SaleLine { description: string; qty: number; unitPrice: number; taxCode: string; accountId: string; departmentId?: string | null; fundId?: string | null; /** An item of stock, when the line sells one or takes one back. */ itemId?: string | null }
 export interface NewSale { kind?: 'invoice' | 'credit_note'; customerId: string; date: Day; dueDate?: Day | null; reference?: string; creditsInvoiceId?: string | null; lines: SaleLine[] }
 
 export async function createSale(ctx: Ctx, s: NewSale, issue = true): Promise<{ id: string; number: string }> {
@@ -46,8 +47,8 @@ export async function createSale(ctx: Ctx, s: NewSale, issue = true): Promise<{ 
     let n = 0;
     for (const l of lines) {
       const covers = kind === 'invoice' ? coverOf(l.description, s.date, schoolYear(c)) : null;
-      await c.db.q('insert into ar_invoice_lines (org_id, invoice_id, line_no, description, qty, unit_price, net, vat, tax_code, account_id, department_id, fund_id, covers_from, covers_to) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)',
-        [c.org.id, r.id, ++n, l.description.trim(), l.qty, l.unitPrice, l.net, l.vat, l.taxCode, l.accountId, l.departmentId ?? null, l.fundId ?? null, covers?.from ?? null, covers?.to ?? null]);
+      await c.db.q('insert into ar_invoice_lines (org_id, invoice_id, line_no, description, qty, unit_price, net, vat, tax_code, account_id, department_id, fund_id, covers_from, covers_to, item_id) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)',
+        [c.org.id, r.id, ++n, l.description.trim(), l.qty, l.unitPrice, l.net, l.vat, l.taxCode, l.accountId, l.departmentId ?? null, l.fundId ?? null, covers?.from ?? null, covers?.to ?? null, l.itemId || null]);
     }
     await audit(c, 'ar_invoice', r.id, 'created', `${number} created for ${cust.name}, ${money(gross)}`);
     if (issue) await issueSale(c, r.id);
@@ -71,6 +72,8 @@ export async function issueSale(ctx: Ctx, id: string): Promise<void> {
     const j = await post(c, { date: on, description: `${i.customer} ${credit ? 'credit note' : 'invoice'} ${i.number}`, source: credit ? 'ar_credit' : 'ar_invoice', sourceId: id, lines: out });
     await c.db.q("update ar_invoices set status = 'issued', journal_id = $2 where id = $1", [id, j.id]);
     await audit(c, 'ar_invoice', id, 'issued', `${i.number} issued and posted by ${j.number}`);
+    // What was sold from stock leaves it now, and what a credit note takes back returns to it.
+    await sold(c, { invoiceId: id, number: i.number, date: on, credit, creditsInvoiceId: i.credits_invoice_id, lines: lines.filter((l) => l.item_id).map((l) => ({ itemId: l.item_id, qty: l.qty, departmentId: l.department_id, fundId: l.fund_id })) });
     if (credit && i.credits_invoice_id) {
       const t = await one(c, 'select * from ar_invoices where org_id = $1 and id = $2 for update', [c.org.id, i.credits_invoice_id]);
       const use = Math.min(t.gross - t.paid, i.gross);

@@ -92,7 +92,7 @@ export function shape(r: Read, cutover: Day): Shaped {
   if (ruled) notes.push(`${count(ruled, 'contact is', 'contacts are')} asked to pay by a rule about the month, such as the 20th of the month after. NewBooks counts days from the invoice, so ${ruled === 1 ? 'it comes' : 'they come'} across with 30 days. Change that afterwards if it isn't near enough.`);
   if (unread) notes.push(`${count(unread, 'supplier\'s bank details weren\'t', 'suppliers\' bank details weren\'t')} a sort code and an account number that NewBooks could read, so they were left out.`);
   notes.push('Drafts, and invoices still waiting to be approved, aren\'t in Xero\'s ledger, so they stay behind.');
-  notes.push('Open orders, uncleared bank items, fixed assets, amounts paid in advance, contracts and past transactions aren\'t read from Xero. Add them as files if you want them.');
+  notes.push('Open orders, uncleared bank items, fixed assets, items in stock, amounts paid in advance, contracts and past transactions aren\'t read from Xero. Add them as files if you want them.');
   return { files: { trial_balance: tb, suppliers, customers, open_ap: ap, open_ar: ar }, notes };
 }
 

@@ -117,6 +117,9 @@ input, select, textarea, button { font: inherit; color: inherit; }
 .source { display: grid; gap: 10px; max-width: 80ch; padding: 14px 18px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); margin-bottom: 18px; }
 .source .reading { color: var(--ink-2); } .source .notes { font-size: 14.5px; color: var(--ink-2); } .source .notes li + li { margin-top: 4px; } .source .field { max-width: 44ch; }
 .note + .drop { margin-top: 18px; }
+/* Stock: the sheet for a count, and a line of a request that goes into stock and so has no account to choose. */
+.count-sheet input { width: 9ch; } .count-sheet th small { display: block; font-weight: 400; } .count-sheet tfoot th { text-align: right; font-weight: 560; }
+.line .into-stock { display: grid; gap: 4px; align-content: start; } .line .into-stock span { font-size: 13.5px; color: var(--ink-2); } .line .into-stock output { padding: 7px 0; color: var(--ink-2); }
 .note p + p, .note ul { margin-top: 6px; } .note p + form { margin-top: 12px; }
 .note li { list-style: disc; margin-left: 18px; }
 .empty { color: var(--ink-2); padding: 6px 0; max-width: 72ch; }

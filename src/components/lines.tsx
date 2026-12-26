@@ -4,7 +4,9 @@ import { NO_VAT, RATES, vatOn } from '@/server/domain/tax-codes';
 import { lineTotal, money, parseMoney, sum } from '@/lib/money';
 
 export interface Pick { id: string; label: string; group?: string }
-export interface LineIn { description: string; qty: string; unitPrice: string; taxCode: string; accountId: string; departmentId: string; fundId: string }
+export interface LineIn { description: string; qty: string; unitPrice: string; taxCode: string; accountId: string; departmentId: string; fundId: string; /** An item of stock, when the line is for one. */ itemId?: string }
+/** An item of stock to choose for a line, with what choosing it fills in. */
+export interface StockPick { id: string; label: string; description: string; price: string; taxCode: string; accountId: string }
 interface Kept extends LineIn { key: number; why?: string; chosen?: boolean }
 export type Suggest = (description: string, supplierId: string | null) => Promise<{ accountId: string; why: string } | null>;
 
@@ -16,25 +18,29 @@ export const net = (l: Pick2<LineIn, 'qty' | 'unitPrice'>): number => { const q 
 type Pick2<T, K extends keyof T> = { [P in K]: T[P] };
 
 /** The lines of a request, an invoice or a sale. The totals are a guide while typing. The server works them out again. */
-export function Lines({ accounts, funds, departments, start, suggest, supplierId = null, onLines, department, noDepartment = 'Same as above', noVat, kept }: { accounts: Pick[]; funds?: Pick[]; departments?: Pick[]; start?: Partial<LineIn>[]; suggest?: Suggest; supplierId?: string | null; onLines?: (l: LineIn[]) => void; department?: string; noDepartment?: string; /** A sale by someone who can't charge VAT. */ noVat?: boolean; /** A purchase by someone who can't reclaim it. */ kept?: boolean }) {
+export function Lines({ accounts, funds, departments, start, suggest, supplierId = null, onLines, department, noDepartment = 'Same as above', noVat, kept, items, intoStock }: { accounts: Pick[]; funds?: Pick[]; departments?: Pick[]; start?: Partial<LineIn>[]; suggest?: Suggest; supplierId?: string | null; onLines?: (l: LineIn[]) => void; department?: string; noDepartment?: string; /** A sale by someone who can't charge VAT. */ noVat?: boolean; /** A purchase by someone who can't reclaim it. */ kept?: boolean;
+  /** Items of stock that a line can be for. */ items?: StockPick[]; /** A purchase, where an item's line goes into stock and has no account to choose. */ intoStock?: boolean }) {
   const rates = noVat ? NO_VAT : RATES;
-  const next = useRef(1), blank = (l: Partial<LineIn> = {}): Kept => ({ key: next.current++, description: '', qty: '1', unitPrice: '', taxCode: rates[0][0], accountId: '', departmentId: department ?? '', fundId: '', ...l, chosen: !!l.accountId });
+  const next = useRef(1), blank = (l: Partial<LineIn> = {}): Kept => ({ key: next.current++, description: '', qty: '1', unitPrice: '', taxCode: rates[0][0], accountId: '', departmentId: department ?? '', fundId: '', itemId: '', ...l, chosen: !!l.accountId });
   const [lines, set] = useState<Kept[]>(() => (start?.length ? start : [{}]).map(blank)), box = useRef<HTMLDivElement>(null);
   const plain = lines.map(({ key: _k, why: _w, chosen: _c, ...l }) => l), text = JSON.stringify(plain);
   useEffect(() => { onLines?.(JSON.parse(text)); }, [text, onLines]);
   const put = (key: number, patch: Partial<Kept>) => set((all) => all.map((l) => (l.key === key ? { ...l, ...patch } : l)));
   const propose = async (l: Kept) => { if (!suggest || l.chosen || l.description.trim().length < 3) return; const s = await suggest(l.description, supplierId); if (s) set((all) => all.map((x) => (x.key === l.key && !x.chosen ? { ...x, accountId: s.accountId, why: s.why } : x))); };
+  // Choosing an item says what the line is, what it costs and where it goes. Whatever the person had already typed for a price stays.
+  const choose = (l: Kept, id: string) => { const it = items?.find((x) => x.id === id), was = items?.find((x) => x.id === l.itemId); put(l.key, it ? { itemId: id, description: !l.description.trim() || l.description === was?.description ? it.description : l.description, unitPrice: !l.unitPrice || l.unitPrice === was?.price ? it.price : l.unitPrice, taxCode: rates.some(([k]) => k === it.taxCode) ? it.taxCode : l.taxCode, accountId: it.accountId || l.accountId, chosen: true, why: undefined } : { itemId: '', ...(intoStock ? { accountId: '', chosen: false } : {}) }); };
   const add = () => { set((all) => [...all, blank({ taxCode: all.at(-1)?.taxCode ?? rates[0][0] })]); requestAnimationFrame(() => box.current?.querySelector<HTMLElement>('.line:last-of-type input')?.focus()); };
   const nets = plain.map(net), before = sum(nets, (n) => n), vat = sum(plain.map((l, i) => vatOn(nets[i], l.taxCode)), (n) => n);
   return <div className="lines" ref={box}>
     <input type="hidden" name="lines" value={text} />
     {lines.map((l, i) => <fieldset className="line" key={l.key}>
       <legend className="unseen">{`Line ${i + 1}`}</legend>
-      <label className="grow"><span>What it is</span><input value={l.description} maxLength={300} onChange={(e) => put(l.key, { description: e.target.value })} onBlur={() => propose(l)} /></label>
+      {!!items?.length && <label className="mid"><span>From stock</span><select value={l.itemId ?? ''} onChange={(e) => choose(l, e.target.value)}><option value="">Not a stock item</option>{items.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}</select></label>}
+      <label className="grow"><span>What it is</span><input value={l.description} maxLength={300} onChange={(e) => put(l.key, { description: e.target.value })} onBlur={() => { if (!l.itemId) void propose(l); }} /></label>
       <label className="short"><span>Quantity</span><input value={l.qty} inputMode="decimal" className="n" onChange={(e) => put(l.key, { qty: e.target.value })} /></label>
       <label className="short"><span>Price each</span><input value={l.unitPrice} inputMode="decimal" className="n" placeholder="0.00" onChange={(e) => put(l.key, { unitPrice: e.target.value })} /></label>
       <label className="rate"><span>VAT</span><select value={l.taxCode} onChange={(e) => put(l.key, { taxCode: e.target.value })}>{rates.map(([k, label]) => <option key={k} value={k}>{label}</option>)}</select></label>
-      <label className="mid"><span>Account</span><select value={l.accountId} onChange={(e) => put(l.key, { accountId: e.target.value, chosen: true, why: undefined })}><Options list={accounts} none="Choose" /></select></label>
+      {intoStock && l.itemId ? <p className="mid into-stock"><span>Account</span><output>Goes into stock</output></p> : <label className="mid"><span>Account</span><select value={l.accountId} onChange={(e) => put(l.key, { accountId: e.target.value, chosen: true, why: undefined })}><Options list={accounts} none="Choose" /></select></label>}
       {departments && <label className="mid"><span>Department</span><select value={l.departmentId} onChange={(e) => put(l.key, { departmentId: e.target.value })}><Options list={departments} none={noDepartment} /></select></label>}
       {!!funds?.length && <label className="mid"><span>Fund</span><select value={l.fundId} onChange={(e) => put(l.key, { fundId: e.target.value })}><Options list={funds} none="No fund" /></select></label>}
       <output className="line-net" aria-label={`Line ${i + 1}${noVat ? ' total' : ' before VAT'}`}>{money(nets[i])}</output>

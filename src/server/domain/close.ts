@@ -9,6 +9,7 @@ import { usedBy } from './cover';
 import { kindOf, plain } from './coding';
 import { costOf, reclaims } from './tax-codes';
 import { openPurchases, openSales } from './receivables';
+import { keepsStock, stockAgrees } from './stock';
 import { payChecks } from './pay-owed';
 import { addDays, addMonths, Day, showDate } from '@/lib/dates';
 import { lineTotal, money, sum } from '@/lib/money';
@@ -27,10 +28,13 @@ export async function controlChecks(ctx: Ctx, at: Day): Promise<{ name: string; 
   const ar = await bal('ar', at), arl = sum(await openSales(ctx, at), (i) => i.outstanding);
   // Quantities are held as they stand now, so this one is compared across the whole ledger.
   const gr = -(await bal('grni', null)), grl = sum(await grniSchedule(ctx), (g) => g.value);
+  // What the stock list comes to on the day, against the account that holds what all of it cost. Only where stock is kept.
+  const st = await keepsStock(ctx) ? await stockAgrees(ctx, at) : null;
   return [
     { name: 'Trade creditors', ledger: ap, detail: apl, difference: ap - apl, href: '/reports/aged-creditors' },
     { name: 'Trade debtors', ledger: ar, detail: arl, difference: ar - arl, href: '/reports/aged-debtors' },
     { name: 'Goods received not invoiced', ledger: gr, detail: grl, difference: gr - grl, href: '/reports/grni' },
+    ...(st?.account && (st.items || st.ledger) ? [{ name: 'Stock', ledger: st.ledger, detail: st.items, difference: st.ledger - st.items, href: '/stock' }] : []),
   ];
 }
 

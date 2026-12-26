@@ -8,6 +8,7 @@ import { createRequisition, decideRequisition, recordReceipt } from '../domain/p
 import { addQuote, askForQuotes, goWithout } from '../domain/quotes';
 import { approveRun, decideInvoice, proposeRun, recodeInvoice, releaseRun, saveSupplier, verifyBank } from '../domain/payables';
 import { createSale, setSaleDispute } from '../domain/receivables';
+import { countOf, enterCount, handOver, itemOf, postCount, saveItem, startCount } from '../domain/stock';
 import { codeLine, importStatement, receiveLine, StatementLine } from '../domain/banking';
 import { afterAgreeing, bankLink, connectBank, fetchFeeds, placeFeed } from '../domain/feeds';
 import { meanwhile } from '../connect/practice';
@@ -257,9 +258,11 @@ export async function calder(db: Db, today: Day, people: People): Promise<void> 
 
   // Requests, orders, deliveries and the bills that follow ------------------------------------------------
   type Item = [string, number, number, string];
+  /** Items of stock, by what they are called. */
+  const spare: Record<string, string> = {};
   interface Order { by: string; to?: string; dept: string; from: S; title: string; why?: string; items: Item[]; parts?: number[][]; wait?: number; priced?: number; after?: (invoice: string) => void }
   const buy = (when: Day, o: Order) => s.on(when, '09:20', async () => {
-    const r = await createRequisition(s.as(o.by), { title: o.title, justification: o.why, neededBy: plus(when, (o.wait ?? 4) + 3), departmentId: dept[o.dept], supplierId: supplier[o.from], receiverId: s.as(o.to ?? o.by).userId, lines: o.items.map(([description, qty, unitPrice, a]) => ({ description, qty, unitPrice, taxCode: 'S', accountId: acc[a] })) });
+    const r = await createRequisition(s.as(o.by), { title: o.title, justification: o.why, neededBy: plus(when, (o.wait ?? 4) + 3), departmentId: dept[o.dept], supplierId: supplier[o.from], receiverId: s.as(o.to ?? o.by).userId, lines: o.items.map(([description, qty, unitPrice, a]) => ({ description, qty, unitPrice, taxCode: 'S', accountId: acc[a], itemId: a === '1000' ? spare[description] : null })) });
     if (r.short) await goWithout(s.as(o.by), r.id, 'Their prices are fixed for the year by our agreement with them');
     s.on(s.day, '14:10', () => approve(r.id, o));
   });
@@ -356,6 +359,36 @@ export async function calder(db: Db, today: Day, people: People): Promise<void> 
     sell(day(i, 2), 'marlowe', 'M', `Maintenance contract, ${showMonth(addMonths(S0, i))}`, 1_950);
     sell(day(i, 3), 'tarn', 'M', `Planned maintenance, ${showMonth(addMonths(S0, i))}`, 2_400);
   });
+
+  // Spares for the maintenance contracts, kept in stock for the last three months ---------------------------------
+  const LED = 'LED panel, 600 x 600', CLOSER = 'Overhead door closer', TILE = 'Carpet tiles, slate, box of 20';
+  const SPARES: [string, string, string, S, number, number, number, number][] = [['LED-600', LED, 'each', 'copperline', 38_00, 62_00, 10, 24], ['DCL-04', CLOSER, 'each', 'finlay', 27_50, 49_00, 4, 12], ['CPT-SL', TILE, 'box', 'castleton', 64_00, 98_00, 3, 10]];
+  s.on(day(5, 1), '10:40', async () => { for (const [code, name, unit, from, buyPrice, sellPrice, reorderAt, reorderQty] of SPARES) spare[name] = await saveItem(s.as('priya'), { code, name, unit, supplierId: supplier[from], buyPrice, sellPrice, reorderAt, reorderQty, incomeAccountId: acc['4020'], departmentId: dept.OPS }); });
+  const why = 'Spares for the maintenance contracts, so that a repair doesn\'t wait for a delivery';
+  buy(day(5, 6), { by: 'ben', dept: 'OPS', from: 'copperline', title: 'LED panels for stock', why, items: [[LED, 24, 38_00, '1000']] });
+  buy(day(5, 6), { by: 'ben', dept: 'OPS', from: 'finlay', title: 'Door closers for stock', why, items: [[CLOSER, 12, 27_50, '1000']] });
+  buy(day(5, 7), { by: 'ben', dept: 'OPS', from: 'castleton', title: 'Carpet tiles for stock', why, items: [[TILE, 10, 64_00, '1000']] });
+  // The second lot of panels cost more, so what is held is worth the average of the two.
+  buy(day(7, 4), { by: 'ben', dept: 'OPS', from: 'copperline', title: 'More LED panels for stock', why, items: [[LED, 12, 41_00, '1000']] });
+  const spares = (when: Day, k: C, parts: [string, number][]) => s.on(when, '15:50', async () => {
+    const x = CUSTOMERS[k], items = await Promise.all(parts.map(([name]) => itemOf(s.as('priya'), spare[name])));
+    const r = await createSale(s.as('priya'), { customerId: customer[k], date: s.day, lines: parts.map(([name, qty], n) => ({ description: name, qty, unitPrice: items[n].sell_price!, taxCode: 'S', accountId: acc['4020'], departmentId: dept.OPS, itemId: spare[name] })) });
+    const net = sum(parts.map(([, qty], n) => qty * items[n].sell_price!), (x) => x);
+    pay(plus(addDays(addDays(s.day, x.terms), x.lag - 1), 1), `${x.bank} ${r.number}`, net + bp(net, 2000));
+  });
+  spares(day(5, 27), 'marlowe', [[LED, 6], [CLOSER, 2]]);
+  spares(day(6, 13), 'quayside', [[LED, 4], [TILE, 2]]);
+  spares(day(6, 27), 'marlowe', [[LED, 5], [CLOSER, 3]]);
+  spares(day(7, 16), 'tarn', [[LED, 3], [TILE, 3]]);
+  // Counted late last month. One panel had been dropped, and somebody other than whoever counted accepted it.
+  s.on(day(7, 22), '16:20', async () => {
+    const id = await startCount(s.as('priya'), { note: 'Before the month ends' }), { lines } = await countOf(s.as('priya'), id);
+    await enterCount(s.as('priya'), id, lines.map((l) => ({ itemId: l.item_id, counted: l.expected - (l.item_id === spare[LED] ? 1 : 0) })));
+    await handOver(s.as('priya'), id);
+    s.on(plus(s.day, 1), '10:35', () => postCount(s.as('grace'), id));
+  });
+  // Yesterday's sale took the panels below the level to ask for more at. Nobody has asked yet.
+  spares(s.back(1), 'marlowe', [[LED, 8]]);
   for (const [k, r, n, v] of OPEN_AR) pay(plus(addDays(old(n), CUSTOMERS[k].terms + CUSTOMERS[k].lag), 0 + 1), `${CUSTOMERS[k].bank} ${r}`, v * P);
 
   // Payroll runs here while HMRC's rates are known for every month. Otherwise it is a journal, drafted by one person and approved by another ----------------------

@@ -3,7 +3,7 @@ import { said } from './people';
 
 // A new organisation moves in with the files in samples/, matching the accounts NewBooks didn't recognise, and carries straight on with its work.
 test.describe.configure({ mode: 'serial' });
-const all = ['trial-balance', 'suppliers', 'customers', 'unpaid-supplier-invoices', 'unpaid-customer-invoices', 'open-orders', 'uncleared-bank-items', 'equipment', 'paid-in-advance', 'contracts', 'past-transactions'].map((n) => `samples/move/${n}.csv`);
+const all = ['trial-balance', 'suppliers', 'customers', 'unpaid-supplier-invoices', 'unpaid-customer-invoices', 'open-orders', 'uncleared-bank-items', 'equipment', 'items-in-stock', 'paid-in-advance', 'contracts', 'past-transactions'].map((n) => `samples/move/${n}.csv`);
 let page: Page, move = '';
 test.beforeAll(async ({ browser }) => { page = await (await browser.newContext()).newPage(); });
 const home = (name: string) => page.getByLabel(new RegExp(`^Where \\d+ ${name} goes$`));
@@ -18,7 +18,7 @@ test('the move starts from an empty set of books', async () => {
 });
 test('each file is recognised, and what is wrong is named', async () => {
   await page.getByLabel('Files from the old system').setInputFiles(all);
-  await expect(page.getByText('33 rows from trial-balance.csv', { exact: true })).toBeVisible(); await expect(page.getByText('14 rows from past-transactions.csv', { exact: true })).toBeVisible();
+  await expect(page.getByText('34 rows from trial-balance.csv', { exact: true })).toBeVisible(); await expect(page.getByText('14 rows from past-transactions.csv', { exact: true })).toBeVisible();
   await expect(page.getByText('a difference of £612.00')).toBeVisible();
   await expect(page.getByText('6 accounts with a balance still need a home.')).toBeVisible();
 });
@@ -33,8 +33,8 @@ test('a person says where the other accounts go', async () => {
 });
 test('it is rehearsed, then loaded', async () => {
   await page.getByRole('button', { name: 'Rehearse the move' }).click(); await said(page, 'Every check passed');
-  await expect(page.getByText('33 accounts, none different')).toBeVisible();
-  page.once('dialog', (d) => d.accept()); await page.getByRole('button', { name: 'Load the opening balances' }).click(); await said(page, 'Loaded. All 33 accounts match');
+  await expect(page.getByText('34 accounts, none different')).toBeVisible();
+  page.once('dialog', (d) => d.accept()); await page.getByRole('button', { name: 'Load the opening balances' }).click(); await said(page, 'Loaded. All 34 accounts match');
   await page.goto('/ledger'); await expect(page.getByRole('row', { name: /Café takings/ })).toContainText('61,204.50');
 });
 test('the December statement matches the cheque, the takings and both customers', async () => {
@@ -59,6 +59,6 @@ test('the weeks of VAT that are in the old system go on the same return', async 
 });
 test('the old papers can still be found, and the move is closed for good', async () => {
   await page.goto('/documents?kind=archive&q=cold+room'); await expect(page.locator('main')).toContainText('CR-074');
-  await page.goto(move); await expect(page.getByText('All 33 accounts matched Old Ledger to the penny.')).toBeVisible(); await expect(page.getByRole('button', { name: 'Load the opening balances' })).toHaveCount(0);
+  await page.goto(move); await expect(page.getByText('All 34 accounts matched Old Ledger to the penny.')).toBeVisible(); await expect(page.getByRole('button', { name: 'Load the opening balances' })).toHaveCount(0);
   await page.goto('/close'); await expect(page.locator('main')).toContainText('December 2026');
 });

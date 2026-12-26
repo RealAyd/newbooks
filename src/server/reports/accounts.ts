@@ -98,6 +98,8 @@ export const ACCOUNTS: Report[] = [
     add(ctx.org.sector === 'business' ? 'Profit after tax' : 'Surplus', -of((r) => r.type === 'income' || r.type === 'expense'), `/reports/profit-and-loss?from=${p.from}&to=${p.to}`);
     add('Depreciation, which is a cost but not a payment', dep);
     add('Fixed assets bought, less any sold', -of((r) => r.fs_line === 'fixed_assets') - dep, '/reports/asset-movements');
+    // Stock that was bought and not yet sold is money spent that isn't a cost yet.
+    for (const r of rows.filter((x) => x.fs_line === 'stock')) add(`${r.name} ${r.amount > 0 ? 'went up, so more money is held in it' : 'came down, so less money is held in it'}`, -r.amount, ledger(r.id, p));
     for (const r of rows.filter((x) => ['debtors', 'creditors', 'long_term', 'provisions', 'equity'].includes(x.fs_line))) {
       const v = -r.amount, more = r.type === 'asset' ? v < 0 : v > 0;
       const early = r.control === 'prepayments' ? 'paid' : r.control === 'deferred' ? 'received' : null;

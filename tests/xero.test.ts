@@ -74,7 +74,7 @@ describe('what was owed on the closing day', () => {
       { customer: 'Ash & Co', reference: 'S1', date: '2026-11-10', due_date: '2026-12-10', amount: '240.00', type: 'invoice' },
       { customer: 'Ash & Co', reference: 'Paid twice', date: '2026-11-12', due_date: '', amount: '420.00', type: 'receipt' },
     ]);
-    expect(s.notes).toEqual(['Drafts, and invoices still waiting to be approved, aren\'t in Xero\'s ledger, so they stay behind.', 'Open orders, uncleared bank items, fixed assets, amounts paid in advance, contracts and past transactions aren\'t read from Xero. Add them as files if you want them.']);
+    expect(s.notes).toEqual(['Drafts, and invoices still waiting to be approved, aren\'t in Xero\'s ledger, so they stay behind.', 'Open orders, uncleared bank items, fixed assets, items in stock, amounts paid in advance, contracts and past transactions aren\'t read from Xero. Add them as files if you want them.']);
   });
 
   it('gives everything a reference of its own, because a move tells items apart by them', () => {
@@ -240,7 +240,7 @@ describe('a move read from Xero', () => {
     expect(f.notes).toEqual([
       '2 contacts are asked to pay by a rule about the month, such as the 20th of the month after. NewBooks counts days from the invoice, so they come across with 30 days. Change that afterwards if it isn\'t near enough.',
       'Drafts, and invoices still waiting to be approved, aren\'t in Xero\'s ledger, so they stay behind.',
-      'Open orders, uncleared bank items, fixed assets, amounts paid in advance, contracts and past transactions aren\'t read from Xero. Add them as files if you want them.',
+      'Open orders, uncleared bank items, fixed assets, items in stock, amounts paid in advance, contracts and past transactions aren\'t read from Xero. Add them as files if you want them.',
     ]);
     expect(Object.values(await files(c, id)).map((x) => x!.filename)).toEqual(Array(5).fill('Xero, read 25 Dec 2026'));
     // The energy company's bills have no number, a credit is part used, and a deposit is part used.

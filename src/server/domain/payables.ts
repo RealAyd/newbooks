@@ -7,6 +7,7 @@ import { coverOf, schoolYear } from './cover';
 import { costOf, isTaxCode, reclaims, vatOn } from './tax-codes';
 import { Contract, agreedCharge, couldBe, unsettled } from './contracts';
 import { askReceiver } from './purchasing';
+import { repriced, stockAccount } from './stock';
 import { addDays, Day, isDay, relative, showDate } from '@/lib/dates';
 import { lineTotal, money, qtyText, sum } from '@/lib/money';
 import { bare, full, quoting, upper } from '@/lib/words';
@@ -90,13 +91,19 @@ export async function captureInvoice(ctx: Ctx, i: InvoiceIn): Promise<{ id: stri
     const originals = pairLines(lines, original);
     const sys = asSystem(c);
     const usual = po || credits ? null : await usualFund(c, i.supplierId);
+    const kept = await maybe<{ id: string; code: string; name: string }>(c, "select id, code, name from accounts where org_id = $1 and control = 'stock'", [c.org.id]);
     let n = 0;
     for (const [idx, l] of lines.entries()) {
       const p = pairs[idx], o = originals[idx];
       const known = p?.account_id ?? l.accountId ?? o?.account_id;
       // An unordered item on an order still has to be recorded, so it borrows the order's account until someone decides.
-      const accountId = known ?? (await suggestAccount(c, l.description, i.supplierId))?.accountId ?? (linkLines ? position[0]?.account_id : undefined);
+      let accountId = known ?? (await suggestAccount(c, l.description, i.supplierId))?.accountId ?? (linkLines ? position[0]?.account_id : undefined);
       if (!accountId) throw new UserError(`Choose an account for ${l.description}.`);
+      // Only a line of an order for an item of stock reaches the stock account. Anything else that would have gone there is a cost of stock instead.
+      if (kept && accountId === kept.id && !p?.po_line_id) {
+        if (l.accountId === kept.id) throw new UserError(`${kept.code} ${kept.name} is kept up to date by NewBooks. Choose a cost or asset account.`);
+        accountId = (await stockAccount(c, 'stock_cost')).id;
+      }
       const covers = kind === 'invoice' ? coverOf(l.description, i.invoiceDate, schoolYear(c)) : null;
       await c.db.q('insert into ap_invoice_lines (org_id, invoice_id, line_no, description, qty, unit_price, net, vat, tax_code, account_id, department_id, fund_id, po_line_id, covers_from, covers_to) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)',
         [c.org.id, row.id, ++n, l.description.trim(), l.qty, l.unitPrice, l.net, l.vat, l.taxCode, accountId, l.departmentId ?? o?.department_id ?? department, l.fundId ?? p?.fund_id ?? o?.fund_id ?? usual, p?.po_line_id ?? null, covers?.from ?? null, covers?.to ?? null]);
@@ -142,7 +149,7 @@ export async function recodeInvoice(ctx: Ctx, id: string, lines: { id: string; a
       const old = await one(c, 'select l.*, a.code from ap_invoice_lines l join accounts a on a.id = l.account_id where l.org_id = $1 and l.invoice_id = $2 and l.id = $3', [c.org.id, id, l.id]);
       if (old.po_line_id) throw new UserError(`${old.description} was bought on an order, so it keeps the order's coding.`);
       const a = await one(c, 'select id, code, name, control from accounts where org_id = $1 and id = $2 and active', [c.org.id, l.accountId], `Choose an account for ${old.description}.`);
-      if (['ap', 'ar', 'grni', 'bank', 'vat_in', 'vat_out'].includes(a.control)) throw new UserError(`${a.code} ${a.name} is kept up to date by NewBooks. Choose a cost or asset account.`);
+      if (['ap', 'ar', 'grni', 'bank', 'vat_in', 'vat_out', 'stock'].includes(a.control)) throw new UserError(`${a.code} ${a.name} is kept up to date by NewBooks. Choose a cost or asset account.`);
       if (old.account_id === a.id && old.department_id === (l.departmentId || null) && old.fund_id === (l.fundId || null)) continue;
       await c.db.q('update ap_invoice_lines set account_id = $2, department_id = $3, fund_id = $4 where id = $1', [l.id, a.id, l.departmentId || null, l.fundId || null]);
       said.push(`${old.description} to ${a.code} ${a.name}`);
@@ -393,11 +400,13 @@ async function postInvoice(ctx: Ctx, id: string): Promise<void> {
   const out: Line[] = [];
   const add = (accountId: string, amount: number, extra: Partial<Line>) => { const v = credit ? -amount : amount; if (v) out.push({ accountId, ...(v > 0 ? { debit: v } : { credit: -v }), ...extra }); };
   const grni = await control(ctx, 'grni'), back = reclaims(ctx.org, inv.invoice_date);
+  // Lines for an item of stock: whatever the invoice adds to or takes from the order's price changes what the item cost.
+  const items = new Map(inv.po_id ? (await ctx.db.q<{ id: string; item_id: string | null }>('select id, item_id from po_lines where org_id = $1 and po_id = $2', [ctx.org.id, inv.po_id])).map((x) => [x.id, x.item_id]) : []), repricing: { itemId: string; value: number; note: string }[] = [];
   let kept = 0;
   for (const l of lines) {
     const common = { departmentId: l.department_id, fundId: l.fund_id, supplierId: inv.supplier_id, description: l.description };
     const p = pos.find((x) => x.po_line_id === l.po_line_id), vat = back && !l.vat_blocked ? 0 : l.vat;
-    let vatAccrued = 0;
+    let vatAccrued = 0, more = 0;
     if (p) {
       // Clears exactly what the receipts accrued, to the penny, however the order was split up.
       const before = p.invoiced, after = credit ? before - l.qty : before + l.qty;
@@ -405,9 +414,12 @@ async function postInvoice(ctx: Ctx, id: string): Promise<void> {
       vatAccrued = cleared - net;
       add(grni.id, cleared, { ...common, departmentId: null, fundId: null });
       add(l.account_id, l.net - net, { ...common, description: `Price difference: ${l.description}` });
+      more = l.net - net;
     } else add(l.account_id, l.net, common);
     kept += vat;
     add(l.account_id, vat - vatAccrued, { ...common, description: `${vat < vatAccrued ? VAT_BACK : VAT_KEPT}: ${l.description}` });
+    if (p) more += vat - vatAccrued;
+    if (more && items.get(l.po_line_id)) repricing.push({ itemId: items.get(l.po_line_id)!, value: credit ? -more : more, note: `${sup.name} ${inv.supplier_ref} came to ${more > 0 !== credit ? 'more' : 'less'} than the order for ${l.description}` });
   }
   await ctx.db.q('update ap_invoice_lines l set cost_vat = l.vat from accounts a where a.id = l.account_id and l.org_id = $1 and l.invoice_id = $2 and (a.vat_blocked or not $3::boolean)', [ctx.org.id, id, back]);
   const vatIn = await control(ctx, 'vat_in');
@@ -417,6 +429,7 @@ async function postInvoice(ctx: Ctx, id: string): Promise<void> {
   const date = await postingDate(ctx, inv.invoice_date);
   const j = await post(ctx, { date, description: `${sup.name} ${credit ? 'credit note' : 'invoice'} ${inv.supplier_ref}`, source: credit ? 'ap_credit' : 'ap_invoice', sourceId: id, lines: out });
   await ctx.db.q("update ap_invoices set status = 'posted', hold_reason = case when disputed then hold_reason else null end, journal_id = $2, posted_at = nb_now() where id = $1", [id, j.id]);
+  for (const x of repricing) await repriced(ctx, { ...x, date, invoiceId: id, journalId: j.id });
   await audit(ctx, 'ap_invoice', id, 'posted', `${inv.number} posted by ${j.number}${date !== inv.invoice_date ? `, dated ${showDate(date)} because the invoice month is closed` : ''}`);
   await automated(ctx, 'invoice_post', 'ap_invoice', id);
   if (credit && inv.credits_invoice_id) await afterCredit(ctx, 'bill', inv.credits_invoice_id, date, inv.supplier_ref);

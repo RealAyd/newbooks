@@ -8,13 +8,14 @@ export const tell = (text: string): void => { window.dispatchEvent(new CustomEve
 
 type Action = (f: FormData) => Promise<Said>;
 export function Form({ act, children, className, keep, sure, label }: { act: Action; children: ReactNode; className?: string; /** Leaves the values in place afterwards, for settings. */ keep?: boolean; /** Asked before anything that can't be undone. */ sure?: string; label?: string }) {
-  const [busy, start] = useTransition(), [error, setError] = useState<string>(), note = useRef<HTMLParagraphElement>(null);
+  const [busy, start] = useTransition(), [error, setError] = useState<string>(), note = useRef<HTMLParagraphElement>(null), late = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => { if (error) note.current?.focus(); }, [error]);
   const submit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (busy || (sure && !window.confirm(sure))) return;
     const form = e.currentTarget, data = new FormData(form, (e.nativeEvent as SubmitEvent).submitter);
-    setError(undefined);
+    // A second try replaces what the first one said, wherever that was going to be shown.
+    setError(undefined); clearTimeout(late.current);
     start(async () => {
       let r: Said | undefined;
       try { r = await act(data); } catch (x) { if (String((x as { digest?: string })?.digest ?? '').startsWith('NEXT_')) throw x; r = { error: 'NewBooks couldn\'t be reached, so nothing was saved. Check your connection and try again.' }; }
@@ -22,7 +23,7 @@ export function Form({ act, children, className, keep, sure, label }: { act: Act
       if (r?.error) {
         const why = r.error; setError(why);
         // What went wrong can change the page so that this form is no longer on it.
-        setTimeout(() => { if (!form.isConnected) tell(why); }, 400);
+        late.current = setTimeout(() => { if (!form.isConnected) tell(why); }, 400);
       }
       else if (r) { if (r.done) tell(r.done); if (!keep) form.reset(); form.dispatchEvent(new Event('sent', { bubbles: true })); }
     });

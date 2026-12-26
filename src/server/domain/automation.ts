@@ -1,4 +1,4 @@
-import { Ctx, Org, asSystem, inTx } from '../context';
+import { Ctx, Org, asSystem, hasModule, inTx } from '../context';
 import type { Db } from '../db/client';
 import { systemCtx } from '../org';
 import { maybe, noEmail, raiseTask, remind, roleFor } from '../core';
@@ -15,6 +15,7 @@ import { remindHmrc } from './paye-filing';
 import { remindYearly } from './yearly';
 import { tendAllAccounts } from './accounts-filing';
 import { remind as remindFeeds } from './feeds';
+import { remind as remindStock } from './stock';
 import { chaseAll } from './online';
 import { deliver, mailReady } from './mail';
 import { daysBetween, showDate, today, weekday } from '@/lib/dates';
@@ -57,6 +58,7 @@ export async function sweep(ctx: Ctx): Promise<Sweep> {
     await remindHmrc(c);
     await remindYearly(c);
     await remindFeeds(c);
+    if (hasModule(c.org, 'stock')) await remindStock(c);
     return r;
   });
   const sent = await deliver(sys);

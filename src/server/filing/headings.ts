@@ -21,12 +21,12 @@ export const isHeading = (h: string): h is Heading => Object.hasOwn(HEADINGS, h)
 
 export type Placed = Pick<Account, 'code' | 'type' | 'control' | 'ct_treatment' | 'heading'> & { fs_line: string };
 const BY_CONTROL: Record<string, Heading> = {
-  ar: 'trade_debtors', prepayments: 'prepayments', bank: 'cash', ap: 'trade_creditors', grni: 'accruals', accruals: 'accruals', deferred: 'accruals',
+  stock: 'stock', ar: 'trade_debtors', prepayments: 'prepayments', bank: 'cash', ap: 'trade_creditors', grni: 'accruals', accruals: 'accruals', deferred: 'accruals',
   vat_out: 'tax_due', vat_in: 'tax_due', vat_hmrc: 'tax_due', paye: 'tax_due', ct_liability: 'tax_due', retained: 'retained', salaries: 'staff', employer_ni: 'staff', employer_pension: 'staff', disposal: 'other_income',
 };
 const BY_LINE: Record<FsLine, Heading> = {
   turnover: 'turnover', cost_of_sales: 'materials', other_income: 'other_income', staff_costs: 'staff', premises: 'overheads', it: 'overheads', admin: 'overheads', depreciation: 'depreciation', tax: 'tax',
-  fixed_assets: 'tangible', debtors: 'other_debtors', cash: 'cash', creditors: 'other_creditors', long_term: 'loans_later', provisions: 'provisions', equity: 'other_reserves',
+  fixed_assets: 'tangible', stock: 'stock', debtors: 'other_debtors', cash: 'cash', creditors: 'other_creditors', long_term: 'loans_later', provisions: 'provisions', equity: 'other_reserves',
 };
 /** The heading an account was given, or the usual one for its kind. */
 export function headingOf(a: Placed): Heading {

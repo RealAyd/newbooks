@@ -10,7 +10,7 @@ type Item = [string, string, Permission | Permission[] | null, Module?, number?]
 function groups(c: Ctx, work: number, drafts: number, paid: boolean): NavGroup[] {
   const all: [string, Item[]][] = [
     ['', [['/', 'Home', null], ['/work', 'My work', null, undefined, work], ['/ask', 'Ask', 'assistant.use'], ['/messages', 'Messages', 'messages.manage', undefined, drafts], ['/documents', 'Search records', 'documents.view'], ...(paid ? [['/payslips', 'My payslips', null] as Item] : [])]],
-    ['Buying', [['/purchasing/requisitions', 'Requests', 'purchasing.view', 'purchasing'], ['/purchasing/orders', 'Orders and deliveries', 'purchasing.view', 'purchasing']]],
+    ['Buying', [['/purchasing/requisitions', 'Requests', 'purchasing.view', 'purchasing'], ['/purchasing/orders', 'Orders and deliveries', 'purchasing.view', 'purchasing'], ['/stock', 'Stock', 'stock.view', 'stock']]],
     ['Paying', [['/payables', 'Invoices', 'ap.view', 'payables'], ['/payables/runs', 'Payment runs', 'ap.view', 'payables'], ['/payables/suppliers', 'Suppliers', 'ap.view', 'payables']]],
     ['Getting paid', [['/receivables', 'Sales invoices', 'ar.view', 'receivables'], ['/receivables/customers', 'Customers', 'ar.view', 'receivables']]],
     ['Payroll', [['/payroll', 'Pay runs', 'payroll.view', 'payroll'], ['/payroll/people', 'People', 'payroll.view', 'payroll'], ['/payroll/hmrc', 'Reports to HMRC', 'payroll.view', 'payroll'], ['/payroll/owed', 'HMRC and pensions', 'payroll.view', 'payroll'], ['/payroll/settings', 'Payroll settings', 'payroll.run', 'payroll']]],

@@ -10,6 +10,7 @@ import { periodFor } from '@/server/domain/ledger';
 import { upload } from '@/server/domain/mail';
 import { addFile, commitMigration, createProject, moveState, recognise, rehearse, saveMapping, searchArchive } from '@/server/domain/migration';
 import { recordReceipt } from '@/server/domain/purchasing';
+import { items, stockAgrees } from '@/server/domain/stock';
 
 const TODAY = '2026-12-10', read = (name: string) => readFileSync(`samples/${name}`), csv = (name: string) => read(`move/${name}`).toString('utf8');
 
@@ -28,7 +29,7 @@ describe('the sample files', () => {
   it('are each recognised by what they hold', async () => {
     const names = readdirSync('samples/move').filter((n) => n !== 'unpaid-supplier-invoices-complete.csv');
     for (const n of names) { const kind = recognise(n, csv(n)); expect(kind, n).not.toBeNull(); await addFile(c, id, kind!, n, csv(n)); }
-    expect(Object.keys((await moveState(c, id)).files)).toHaveLength(11);
+    expect(Object.keys((await moveState(c, id)).files)).toHaveLength(12);
   });
   it('leave a missing bill and some accounts for a person to put right', async () => {
     const s = await moveState(c, id);
@@ -39,8 +40,9 @@ describe('the sample files', () => {
     await saveMapping(c, id, { '0051': '0040', '0052': '0041', '4001': '4000', '4002': 'new:turnover', '5001': '5000', '5002': 'new:cost_of_sales' });
     await addFile(c, id, 'open_ap', 'unpaid-supplier-invoices-complete.csv', csv('unpaid-supplier-invoices-complete.csv'));
     expect(await fails()).toEqual([]);
-    const r = await rehearse(c, id); expect([r.passed, r.compared.length, r.compared.filter((x) => x.source !== x.result)]).toEqual([true, 33, []]);
+    const r = await rehearse(c, id); expect([r.passed, r.compared.length, r.compared.filter((x) => x.source !== x.result)]).toEqual([true, 34, []]);
     expect((await commitMigration(c, id)).passed).toBe(true);
+    expect((await items(c)).map((i) => [i.code, i.on_hand, i.value])).toEqual([['COF-1', 15, 150_00], ['WINE-6', 8, 336_00]]); expect(await stockAgrees(c)).toMatchObject({ items: 486_00, ledger: 486_00 });
     expect(await invariants({ as: () => c } as unknown as World)).toEqual({ ok: true, why: [] });
   });
   it('let the December statement match what came across', async () => {

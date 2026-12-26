@@ -1,5 +1,5 @@
 import type { Db } from './db/client';
-import { Ctx, MODULES, Module, Org, ROLES, Role, UserError, asSystem, can, inTx, need } from './context';
+import { Ctx, MODULES, Module, Org, ROLES, Role, UserError, asSystem, can, hasModule, inTx, need } from './context';
 import { EFFORT, audit, finishTasks, maybe, one, whose } from './core';
 import { createChart, createYear } from './domain/ledger';
 import { reclaimSince } from './domain/tax';
@@ -12,7 +12,8 @@ export interface NewOrg { name: string; sector: Org['sector']; yearStartMonth: n
 export async function createOrganisation(db: Db, o: NewOrg, today: Day = now()): Promise<Org> {
   if (!o.name.trim()) throw new UserError('Enter the organisation\'s name.');
   if (!Number.isInteger(o.yearStartMonth) || o.yearStartMonth < 1 || o.yearStartMonth > 12) throw new UserError('Choose the month the financial year starts.');
-  const modules = o.modules ?? (Object.keys(MODULES) as Module[]).filter((m) => m !== 'education' || o.sector === 'academy');
+  // A school has restricted funds and seldom holds stock. A business is the other way round.
+  const modules = o.modules ?? (Object.keys(MODULES) as Module[]).filter((m) => (m !== 'education' || o.sector === 'academy') && (m !== 'stock' || o.sector === 'business'));
   return db.tx(async (d) => {
     const [org] = await d.q<Org>('insert into organisations (name, sector, year_start_month, vat_number, company_number, modules, settings, address, email) values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning *', [o.name.trim(), o.sector, o.yearStartMonth, o.vatNumber || null, o.companyNumber || null, modules, JSON.stringify(o.settings ?? {}), o.address || null, o.email || null]);
     const c = systemCtx(d, org, today);
@@ -157,6 +158,8 @@ export async function saveModules(ctx: Ctx, modules: string[]): Promise<void> {
   need(ctx, 'settings.manage');
   const ok = modules.filter((m): m is Module => m in MODULES);
   await inTx(ctx, async (c) => {
+    // What is held would drop out of sight while the ledger still had it.
+    if (!ok.includes('stock') && hasModule(c.org, 'stock') && await maybe(c, 'select 1 from stock_items where org_id = $1 and on_hand > 0 limit 1', [c.org.id])) throw new UserError('Some items are still held in stock. Sell them or write them off before switching Stock off.');
     await c.db.q('update organisations set modules = $2 where id = $1', [c.org.id, ok]);
     await audit(c, 'organisation', c.org.id, 'modules', `Modules in use: ${ok.map((m) => MODULES[m].name).join(', ') || 'core only'}`);
   });

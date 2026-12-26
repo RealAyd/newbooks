@@ -8,14 +8,14 @@ export const ROLES = {
 } as const;
 export type Role = keyof typeof ROLES;
 
-const FINANCE_VIEW = ['ledger.view', 'purchasing.view', 'ap.view', 'ar.view', 'bank.view', 'budget.view', 'contracts.view', 'assets.view', 'tax.view', 'reports.view', 'documents.view', 'education.view', 'assistant.use'] as const;
+const FINANCE_VIEW = ['ledger.view', 'purchasing.view', 'ap.view', 'ar.view', 'bank.view', 'budget.view', 'contracts.view', 'assets.view', 'stock.view', 'tax.view', 'reports.view', 'documents.view', 'education.view', 'assistant.use'] as const;
 const REQUEST = ['req.create', 'grn.record'] as const;
 
 const GRANTS = {
-  finance_assistant: [...FINANCE_VIEW, ...REQUEST, 'ap.process', 'ar.process', 'bank.process', 'pay.prepare', 'messages.manage', 'journal.draft', 'documents.add'],
-  management_accountant: [...FINANCE_VIEW, ...REQUEST, 'ap.process', 'ar.process', 'bank.process', 'pay.prepare', 'messages.manage', 'journal.draft', 'documents.add', 'budget.edit', 'contracts.edit', 'assets.edit', 'tax.edit', 'packs.edit', 'education.edit', 'migration.run', 'audit.view', 'payroll.view', 'payroll.run'],
-  finance_manager: [...FINANCE_VIEW, ...REQUEST, 'req.approve', 'ap.process', 'ap.override', 'ar.process', 'bank.process', 'pay.prepare', 'pay.approve', 'messages.manage', 'journal.draft', 'journal.approve', 'documents.add', 'budget.edit', 'budget.approve', 'contracts.edit', 'assets.edit', 'tax.edit', 'tax.file', 'packs.edit', 'education.edit', 'education.approve', 'migration.run', 'period.close', 'audit.view', 'audit.answer', 'suppliers.bank', 'settings.manage', 'payroll.view', 'payroll.run', 'payroll.approve'],
-  finance_director: [...FINANCE_VIEW, ...REQUEST, 'req.approve', 'ap.process', 'ap.override', 'ar.process', 'bank.process', 'pay.prepare', 'pay.approve', 'messages.manage', 'journal.draft', 'journal.approve', 'documents.add', 'budget.edit', 'budget.approve', 'contracts.edit', 'assets.edit', 'tax.edit', 'tax.file', 'packs.edit', 'education.edit', 'education.approve', 'migration.run', 'period.close', 'audit.view', 'audit.answer', 'suppliers.bank', 'settings.manage', 'payroll.view', 'payroll.run', 'payroll.approve'],
+  finance_assistant: [...FINANCE_VIEW, ...REQUEST, 'ap.process', 'ar.process', 'bank.process', 'pay.prepare', 'messages.manage', 'journal.draft', 'documents.add', 'stock.edit'],
+  management_accountant: [...FINANCE_VIEW, ...REQUEST, 'stock.edit', 'stock.adjust', 'ap.process', 'ar.process', 'bank.process', 'pay.prepare', 'messages.manage', 'journal.draft', 'documents.add', 'budget.edit', 'contracts.edit', 'assets.edit', 'tax.edit', 'packs.edit', 'education.edit', 'migration.run', 'audit.view', 'payroll.view', 'payroll.run'],
+  finance_manager: [...FINANCE_VIEW, ...REQUEST, 'stock.edit', 'stock.adjust', 'req.approve', 'ap.process', 'ap.override', 'ar.process', 'bank.process', 'pay.prepare', 'pay.approve', 'messages.manage', 'journal.draft', 'journal.approve', 'documents.add', 'budget.edit', 'budget.approve', 'contracts.edit', 'assets.edit', 'tax.edit', 'tax.file', 'packs.edit', 'education.edit', 'education.approve', 'migration.run', 'period.close', 'audit.view', 'audit.answer', 'suppliers.bank', 'settings.manage', 'payroll.view', 'payroll.run', 'payroll.approve'],
+  finance_director: [...FINANCE_VIEW, ...REQUEST, 'stock.edit', 'stock.adjust', 'req.approve', 'ap.process', 'ap.override', 'ar.process', 'bank.process', 'pay.prepare', 'pay.approve', 'messages.manage', 'journal.draft', 'journal.approve', 'documents.add', 'budget.edit', 'budget.approve', 'contracts.edit', 'assets.edit', 'tax.edit', 'tax.file', 'packs.edit', 'education.edit', 'education.approve', 'migration.run', 'period.close', 'audit.view', 'audit.answer', 'suppliers.bank', 'settings.manage', 'payroll.view', 'payroll.run', 'payroll.approve'],
   ceo: [...FINANCE_VIEW, ...REQUEST, 'req.approve', 'pay.approve', 'budget.approve', 'payroll.view', 'payroll.approve'],
   practice_accountant: [...FINANCE_VIEW, 'journal.draft', 'documents.add', 'tax.edit', 'tax.file', 'assets.edit', 'packs.edit', 'migration.run', 'audit.view', 'audit.answer', 'payroll.view', 'payroll.run'],
   budget_holder: [...REQUEST, 'req.approve', 'purchasing.view', 'budget.own'],
@@ -67,15 +67,16 @@ export const MODULES = {
   purchasing: { name: 'Purchasing', what: 'Requisitions, quotes, approvals, purchase orders, goods received and commitments' },
   payables: { name: 'Accounts payable', what: 'Invoice capture, matching, payment runs, remittances and supplier enquiries' },
   receivables: { name: 'Accounts receivable', what: 'Invoicing, collection, chasing, disputes and receipt allocation' },
-  banking: { name: 'Banking', what: 'Statement import, reconciliation and cash forecast' },
+  banking: { name: 'Banking', what: 'Bank feeds, statement import, card payments from Stripe, reconciliation and cash forecast' },
   budgeting: { name: 'Budgeting', what: 'Budgets, transfers, commitments, forecast and scenarios' },
   contracts: { name: 'Contracts', what: 'Register, notice dates, renewal decisions and licence use' },
   assets: { name: 'Assets', what: 'Register, depreciation, verification and disposal' },
+  stock: { name: 'Stock', what: 'Items held to sell or use, what they cost, counts, and asking for more before they run out' },
   payroll: { name: 'Payroll', what: 'Pay, PAYE, pensions, statutory pay, payslips, and what is owed to HMRC' },
   tax: { name: 'Tax', what: 'VAT returns, the corporation tax estimate, and a company\'s yearly accounts and tax return' },
   education: { name: 'Education', what: 'Restricted funds and individually assessed bursaries' },
   audit: { name: 'Audit', what: 'Evidence retrieval, sampling and audit requests' },
-  migration: { name: 'Migration', what: 'Opening balances and open items, rehearsed before they are committed' },
+  migration: { name: 'Migration', what: 'Opening balances and open items, from files or read from Xero, rehearsed before they are committed' },
 } as const;
 export type Module = keyof typeof MODULES;
 export const hasModule = (org: Org, m: Module): boolean => org.modules.includes(m);

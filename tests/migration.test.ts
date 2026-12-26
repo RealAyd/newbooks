@@ -1,11 +1,13 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { World, freshDb, invariants, world } from './world';
 import { createOrganisation, ctxFor, addMember, systemCtx } from '@/server/org';
-import { addFile, attachEvidence, commitMigration, createProject, getProject, headings, moveState, recognise, rehearsalBook, rehearse, saveMapping, searchArchive, suggestMapping, trialCopy } from '@/server/domain/migration';
+import { addFile, attachEvidence, commitMigration, createProject, dropRows, getProject, headings, moveState, recognise, rehearsalBook, rehearse, saveMapping, searchArchive, suggestMapping, trialCopy } from '@/server/domain/migration';
 import { deliver, keepsMail } from '@/server/domain/mail';
 import { sendMessage } from '@/server/core';
 import { unzip } from './unzip';
-import { trialBalance } from '@/server/domain/ledger';
+import { decideJournal, submitJournal, trialBalance } from '@/server/domain/ledger';
+import { controlChecks } from '@/server/domain/close';
+import { items, openStock, saveItem, stockAgrees } from '@/server/domain/stock';
 import { captureInvoice } from '@/server/domain/payables';
 import { recordReceipt as receiveGoods } from '@/server/domain/purchasing';
 import { importStatement, reconcile } from '@/server/domain/banking';
@@ -188,5 +190,58 @@ describe('moving from another system', () => {
     const text = (s: string) => new TextEncoder().encode(s);
     expect(await attachEvidence(c, id, [{ name: 'OM-12.txt', bytes: text('Old Mill Timber invoice') }, { name: 'scan0007.txt', bytes: text('Unknown page') }])).toEqual({ linked: 1, loose: ['scan0007.txt'] });
     expect((await search(c, 'old mill timber')).some((f) => f.type === 'Document')).toBe(true);
+  });
+});
+
+describe('stock that comes with a move', () => {
+  const BOOKS = 'Code,Name,Debit,Credit\n1001,Stock,460.00,\n1200,Bank,540.00,\n3000,Share capital,,1000.00';
+  const LIST = 'Item code,Name,Qty,Cost,Unit,Supplier,Reorder level,Reorder quantity,Selling price\noak-27,Oak board 27mm,10,400.00,board,Old Mill Timber,4,20,75.00\nGL-1,Wood glue,12,60.00,,,,,';
+  const start = async (modules?: string[]) => {
+    const w = await world({ today: '2026-10-05' });
+    if (modules) await w.db.q('update organisations set modules = $2 where id = $1', [w.org.id, modules]);
+    const c = (await ctxFor(w.db, w.org.id, w.as('manager').userId!, '2026-10-05'))!, id = await createProject(c, { name: '', source: 'LedgerPro', cutover: '2026-09-30' });
+    await addFile(c, id, 'trial_balance', 'tb.csv', BOOKS); await addFile(c, id, 'suppliers', 'suppliers.csv', 'Name\nOld Mill Timber');
+    return { w, c, id, check: async (k: string) => (await moveState(c, id)).checks.find((x) => x.key === k) };
+  };
+
+  it('has to say what the stock balance is made of, and then nothing more is posted', async () => {
+    const { w, c, id, check } = await start();
+    expect((await getProject(c, id)).mapping).toMatchObject({ '1001': '1000' });
+    expect(await check('stock')).toMatchObject({ state: 'fail', detail: 'The trial balance has £460.00 here, so add the file of the items in stock.' });
+    expect(recognise('stock list.csv', LIST)).toBe('stock'); expect(recognise('export.csv', LIST)).toBe('stock');
+    await addFile(c, id, 'stock', 'stock.csv', LIST.replace('60.00', '55.00'));
+    expect((await check('stock'))!.detail).toBe('The trial balance says £460.00 and the items in stock add up to £455.00, a difference of £5.00.');
+    await addFile(c, id, 'stock', 'stock.csv', LIST);
+    const r = await rehearse(c, id); expect(r.checks.filter((k) => k.state === 'fail')).toEqual([]);
+    expect(r.loaded.find((x) => x.what === 'Items in stock')).toMatchObject({ count: 2, value: 460_00 });
+    expect((await commitMigration(c, id)).passed).toBe(true);
+    expect((await items(c)).map((i) => [i.code, i.unit, i.on_hand, i.value, i.reorder_at, i.reorder_qty, i.buy_price, i.sell_price, i.supplier])).toEqual([['GL-1', 'each', 12, 60_00, null, null, 5_00, null, null], ['OAK-27', 'board', 10, 400_00, 4, 20, 40_00, 75_00, 'Old Mill Timber']]);
+    expect(await w.db.q("select 1 from journals where org_id = $1 and source = 'stock_opening'", [c.org.id])).toEqual([]);
+    expect(await stockAgrees(c)).toMatchObject({ items: 460_00, ledger: 460_00 });
+    await invariants(w);
+  });
+  it('is refused when a row makes no sense', async () => {
+    const { c, id, check } = await start();
+    await addFile(c, id, 'stock', 'stock.csv', 'Code,Name,Quantity,Cost,Reorder at\nA,A thing,0,60.00,\na,Another,4,400.00,3');
+    expect((await check('items'))!.rows).toEqual(['A A thing cost £60.00, and none is held', 'A Another has a level to ask at and no amount to ask for']);
+    expect((await check('duplicates'))!.rows).toEqual(['Item of stock A']);
+  });
+  it('is only a balance where stock isn\'t kept here, until somebody switches it on and says what it is', async () => {
+    const { w, c, id, check } = await start(['core', 'purchasing', 'payables', 'receivables', 'banking', 'migration']);
+    expect(await check('stock')).toBeUndefined();
+    await addFile(c, id, 'stock', 'stock.csv', LIST); expect((await check('stock'))!.detail).toContain('Stock is switched off here.');
+    await dropRows(c, id, 'stock'); expect((await rehearse(c, id)).passed).toBe(true); await commitMigration(c, id);
+    // Kept by hand: a stocktake at the month end is a journal, as it always was.
+    const stock = w.acc('1000'), shut = await submitJournal(c, { date: '2026-10-02', description: 'Closing stock', lines: [{ accountId: w.acc('5000'), debit: 60_00 }, { accountId: stock, credit: 60_00 }] });
+    await decideJournal((await ctxFor(w.db, w.org.id, w.as('director').userId!, '2026-10-05'))!, shut.id, true);
+    await w.db.q("update organisations set modules = array_append(modules, 'stock') where id = $1", [w.org.id]);
+    const on = (await ctxFor(w.db, w.org.id, c.userId!, '2026-10-05'))!;
+    await expect(submitJournal(on, { date: '2026-10-02', description: 'Again', lines: [{ accountId: w.acc('5000'), debit: 1_00 }, { accountId: stock, credit: 1_00 }] })).rejects.toThrow('switch Stock off in Settings while nothing is held');
+    expect((await controlChecks(on, on.today)).find((k) => k.name === 'Stock')).toMatchObject({ ledger: 400_00, detail: 0 });
+    const oak = await saveItem(on, { code: 'OAK', name: 'Oak board' }), glue = await saveItem(on, { code: 'GLUE', name: 'Wood glue' });
+    expect(await openStock(on, { itemId: oak, qty: 10, value: 380_00, date: on.today })).toBe(0);
+    // Twenty pounds of the glue was in the ledger. The other ten wasn't, so that goes in against suspense.
+    expect(await openStock(on, { itemId: glue, qty: 6, value: 30_00, date: on.today })).toBe(10_00);
+    expect(await stockAgrees(on)).toMatchObject({ items: 410_00, ledger: 410_00 });
   });
 });

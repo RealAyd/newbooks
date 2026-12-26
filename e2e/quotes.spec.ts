@@ -55,7 +55,7 @@ test('taking somebody else\'s price instead keeps every quote gathered so far', 
   await leah.goto('/purchasing/requisitions?view=quotes'); await leah.getByRole('link', { name: 'Oak panelling for the town hall entrance' }).click(); await leah.waitForURL(/requisitions\/[0-9a-f-]{36}/);
   await row(leah, 'Finlay Joinery Ltd').getByRole('link', { name: 'Buy from them instead' }).click(); await expect(leah.getByRole('heading', { level: 1 })).toHaveText('Buy from Finlay Joinery Ltd');
   await expect(leah.getByLabel('Price each')).toHaveValue('247.50'); await leah.getByRole('button', { name: 'Save and get quotes' }).click(); await said(leah, /It needs one more quote before it goes for approval/);
-  await expect(quotes(leah)).toContainText('The price asked for in REQ-00052'); await expect(row(leah, 'Ashdown Timber & Board Ltd')).toContainText('£360.00 less'); await expect(row(leah, 'Castleton Flooring Ltd')).toContainText('No answer yet.');
+  await expect(quotes(leah)).toContainText('The price asked for in REQ-00056'); await expect(row(leah, 'Ashdown Timber & Board Ltd')).toContainText('£360.00 less'); await expect(row(leah, 'Castleton Flooring Ltd')).toContainText('No answer yet.');
   await leah.getByRole('button', { name: 'Go ahead without more quotes' }).click(); await leah.getByLabel('Why there can\'t be more').fill('Castleton have stopped making oak panels'); await leah.locator('.open-box').getByRole('button', { name: 'Send for approval' }).click();
   await said(leah, 'Sent for approval, with your reason.'); await expect(leah.locator('.doc-head')).toContainText('Waiting for approval'); await expect(leah.getByText('It needed 3 quotes and has 2. Leah Marsh said why: Castleton have stopped making oak panels')).toBeVisible();
 });

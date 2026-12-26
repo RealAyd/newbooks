@@ -7,6 +7,7 @@ Code,Name,Debit,Credit
 1151,Prepayments,620.00,
 1201,Business current account,18940.65,
 1202,Savings account,12000.00,
+1301,Stock,486.00,
 2101,Creditors control,,5318.40
 2105,Goods received not invoiced,,308.00
 2202,VAT liability,,2914.30
@@ -16,7 +17,7 @@ Code,Name,Debit,Credit
 3201,Profit and loss account,,13137.43
 4001,Catering jobs,,142350.00
 4002,Café takings,,61204.50
-5001,Ingredients,58912.30,
+5001,Ingredients,58426.30,
 5002,Boxes and napkins,4386.75,
 6001,Wages and salaries,74640.00,
 6002,Employer National Insurance,5812.44,

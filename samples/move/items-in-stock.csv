@@ -1,0 +1,3 @@
+Code,Name,Quantity,Cost,Unit,Supplier,Reorder at,Reorder quantity,Selling price
+WINE-6,"House red, case of 6",8,336.00,case,,3,6,66.00
+COF-1,"Coffee beans, 1 kg",15,150.00,bag,,5,20,16.50

@@ -4,11 +4,12 @@ import { control, post, postingDate } from './ledger';
 import { position } from './budgets';
 import { carry, quotesFor, quotesNeeded, sendOn } from './quotes';
 import { rematch } from './payables';
+import { received, stockAccount } from './stock';
 import { addDays, Day, isDay, showDate } from '@/lib/dates';
 import { lineTotal, money, qtyText, sum } from '@/lib/money';
 import { costOf, costVatRate, isTaxCode } from './tax-codes';
 
-export interface ReqLine { description: string; qty: number; unitPrice: number; taxCode: string; accountId: string; fundId?: string | null }
+export interface ReqLine { description: string; qty: number; unitPrice: number; taxCode: string; accountId: string; fundId?: string | null; /** An item of stock, when the line is for one. It then goes to the stock account whatever account is given. */ itemId?: string | null }
 export interface NewRequisition { title: string; justification?: string; neededBy?: Day | null; departmentId: string; supplierId: string; receiverId?: string | null; lines: ReqLine[]; /** The request this one is a changed version of. Its quotes come with it, and it is withdrawn if it is still open. */ replaces?: string | null }
 const DIRECTOR_LIMIT = 2_500_000;
 
@@ -41,6 +42,12 @@ export async function createRequisition(ctx: Ctx, r: NewRequisition): Promise<{ 
     const s = await one(c, 'select name, active from suppliers where org_id = $1 and id = $2', [c.org.id, r.supplierId], 'Choose a supplier.');
     if (!s.active) throw new UserError(`${s.name} is no longer an active supplier.`);
     const dept = await one(c, 'select * from departments where org_id = $1 and id = $2', [c.org.id, r.departmentId], 'Choose a department.');
+    // A line for an item of stock goes to the stock account, and only such a line can.
+    const kept = r.lines.some((l) => l.itemId) ? await stockAccount(c, 'stock') : await maybe<{ id: string; code: string; name: string }>(c, "select id, code, name from accounts where org_id = $1 and control = 'stock'", [c.org.id]);
+    for (const l of r.lines) {
+      if (l.itemId) { await one(c, 'select 1 from stock_items where org_id = $1 and id = $2 and active', [c.org.id, l.itemId], `${l.description} isn't an item that is kept in stock.`); l.accountId = kept!.id; }
+      else if (kept && l.accountId === kept.id) throw new UserError(`${kept.code} ${kept.name} is only for items that are kept in stock. Choose the item for ${l.description}, or another account.`);
+    }
     const checks = await checkBudget(c, r.departmentId, r.lines);
     const over = checks.some((k) => !k.enough);
     const number = await nextNumber(c, 'requisition');
@@ -53,7 +60,7 @@ export async function createRequisition(ctx: Ctx, r: NewRequisition): Promise<{ 
     for (const l of r.lines) {
       const rate = costVatRate(c.org, c.today, blocked.has(l.accountId), l.taxCode);
       total += costOf(l.qty, l.unitPrice, rate);
-      await c.db.q('insert into requisition_lines (org_id, requisition_id, line_no, description, qty, unit_price, tax_code, account_id, fund_id, cost_vat_rate) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)', [c.org.id, row.id, ++n, l.description.trim(), l.qty, l.unitPrice, l.taxCode, l.accountId, l.fundId || null, rate]);
+      await c.db.q('insert into requisition_lines (org_id, requisition_id, line_no, description, qty, unit_price, tax_code, account_id, fund_id, cost_vat_rate, item_id) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)', [c.org.id, row.id, ++n, l.description.trim(), l.qty, l.unitPrice, l.taxCode, l.accountId, l.fundId || null, rate, l.itemId || null]);
     }
     await c.db.q('update requisitions set quotes_needed = $2 where id = $1', [row.id, quotesNeeded(c.org, total)]);
     await audit(c, 'requisition', row.id, 'submitted', `${number} submitted for ${money(total)}: ${r.title}`);
@@ -184,7 +191,7 @@ async function raiseOrder(ctx: Ctx, requisitionId: string): Promise<{ poId: stri
   const number = await nextNumber(ctx, 'po');
   const [po] = await ctx.db.q('insert into purchase_orders (org_id, number, date, requisition_id, supplier_id, department_id, receiver_id, title, needed_by) values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning id',
     [ctx.org.id, number, ctx.today, requisitionId, r.supplier_id, r.department_id, r.receiver_id, r.title, r.needed_by]);
-  for (const l of lines) await ctx.db.q('insert into po_lines (org_id, po_id, line_no, description, qty, unit_price, tax_code, account_id, fund_id, cost_vat_rate) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)', [ctx.org.id, po.id, l.line_no, l.description, l.qty, l.unit_price, l.tax_code, l.account_id, l.fund_id, l.cost_vat_rate]);
+  for (const l of lines) await ctx.db.q('insert into po_lines (org_id, po_id, line_no, description, qty, unit_price, tax_code, account_id, fund_id, cost_vat_rate, item_id) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)', [ctx.org.id, po.id, l.line_no, l.description, l.qty, l.unit_price, l.tax_code, l.account_id, l.fund_id, l.cost_vat_rate, l.item_id]);
   await ctx.db.q("update requisitions set status = 'ordered' where id = $1", [requisitionId]);
   const total = sum(lines, (l: any) => lineTotal(l.qty, l.unit_price));
   await audit(ctx, 'po', po.id, 'raised', `${number} raised from ${r.number}. ${money(sum(lines, (l: any) => costOf(l.qty, l.unit_price, l.cost_vat_rate)))} of budget is now committed.`);
@@ -230,7 +237,7 @@ export async function recordReceipt(ctx: Ctx, poId: string, lines: { poLineId: s
     const [grn] = await c.db.q('insert into grns (org_id, number, po_id, date, received_by, note) values ($1,$2,$3,$4,$5,$6) returning id', [c.org.id, number, poId, date, c.userId, note || null]);
     const debits: any[] = [];
     let total = 0;
-    const said: string[] = [];
+    const said: string[] = [], items = new Map((await c.db.q<{ id: string; item_id: string | null }>('select id, item_id from po_lines where org_id = $1 and po_id = $2', [c.org.id, poId])).map((l) => [l.id, l.item_id])), stocked: { itemId: string; qty: number; value: number; note: string }[] = [];
     for (const l of got) {
       const p = pos.find((x) => x.po_line_id === l.poLineId);
       if (!p) throw new UserError('One of those items is not on this order.');
@@ -242,15 +249,20 @@ export async function recordReceipt(ctx: Ctx, poId: string, lines: { poLineId: s
       total += value;
       if (value) debits.push({ accountId: p.account_id, debit: value, departmentId: po.department_id, fundId: p.fund_id, supplierId: po.supplier_id, description: `${qtyText(l.qty)} x ${p.description}` });
       said.push(`${qtyText(l.qty)} x ${p.description}`);
+      if (items.get(l.poLineId)) stocked.push({ itemId: items.get(l.poLineId)!, qty: l.qty, value, note: `Delivered on ${number}, ${po.number}` });
     }
     await audit(c, 'grn', grn.id, 'recorded', `${number}: ${said.join(', ')} received on ${po.number}`, { poId });
     const sys = asSystem(c);
+    let entry: string | null = null;
     if (total) {
       const grni = await control(c, 'grni');
       const j = await post(sys, { date: await postingDate(c, date), description: `Goods received ${number}, ${po.supplier}, ${po.number}`, source: 'grn', sourceId: grn.id, lines: [...debits, { accountId: grni.id, credit: total, supplierId: po.supplier_id }] });
+      entry = j.id;
       await audit(sys, 'grn', grn.id, 'accrued', `${money(total)} accrued by ${j.number}. The same amount has left commitments.`);
       await automated(sys, 'accrual', 'grn', grn.id);
     }
+    // What arrived for an item of stock is in stock from this moment, at what the order says it costs.
+    for (const x of stocked) await received(sys, { ...x, date, grnId: grn.id, journalId: entry });
     const [{ left }] = await c.db.q<{ left: number }>('select coalesce(sum(qty - received),0) as left from po_line_position where org_id = $1 and po_id = $2', [c.org.id, poId]);
     await c.db.q('update purchase_orders set status = $2 where id = $1', [poId, left > 0 ? 'part_received' : 'received']);
     const released = await rematch(sys, poId);

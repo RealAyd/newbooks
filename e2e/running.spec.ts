@@ -30,7 +30,7 @@ test.describe('a supplier gets in touch', () => {
     await jo.goto('/portal'); await expect(jo.locator('.talk')).toContainText(`Call us on ${stamp} if it is urgent.`);
   });
   test('the person with the boxes has been reminded, without anybody asking them', async () => {
-    await aisha.goto('/work'); await aisha.getByRole('link', { name: /Confirm what has arrived on PO-00045/ }).first().click();
+    await aisha.goto('/work'); await aisha.getByRole('link', { name: /Confirm what has arrived on PO-00049/ }).first().click();
     await expect(aisha.locator('.history')).toContainText('Northlight Displays Ltd has asked when invoice ND-2005 will be paid.');
   });
   test('they can hand in an invoice on their own page, and one that can\'t be placed goes to a person', async () => {

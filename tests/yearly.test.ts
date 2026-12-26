@@ -393,6 +393,13 @@ describe('a company that does nothing', () => {
     m = await made(acc, id); expect(todo(await checks(acc, m))).toEqual([]); expect(m.tax.owed).toBe(0);
     await approveAccounts(w.as('manager'), id, { on: '2026-06-09', by: m.officers[0].id }); expect((await document(acc, id, 'public')).html).toContain('section 480');
   });
+  it('says how the cost of stock was worked out where NewBooks keeps it, and leaves the company\'s own words alone', async () => {
+    const w = await joinery('2026-06-10', { formed: '2015-06-01' }), acc = w.as('accountant'), id = await beginAccounts(acc, '2026-03-31'), m = await made(acc, id);
+    expect(m.row.answers.small.policies.stock).toBe('Stocks are valued at cost, or at what they could be sold for less the cost of selling them if that is lower. What each item cost is the average of what was paid for it');
+    await dropAccounts(acc, id); await w.db.q("update organisations set modules = array_remove(modules, 'stock') where id = $1", [w.org.id]);
+    const by = { ...acc, org: { ...acc.org, modules: acc.org.modules.filter((x) => x !== 'stock') } }, plain = await made(by, await beginAccounts(by, '2026-03-31'));
+    expect(plain.row.answers.small.policies.stock).toBe('Stocks are valued at cost, or at what they could be sold for less the cost of selling them if that is lower');
+  });
   it('isn\'t taken for dormant when its year came in from other software with sales and costs in it', async () => {
     const w = await joinery('2026-06-10', { formed: '2015-06-01' }), acc = w.as('accountant'), { post } = await import('@/server/domain/ledger'), old: Record<string, number> = { 3000: -100, 4000: -60_000, 5000: 25_000, 7000: 5_000 };
     const lines = Object.entries(old).map(([c, v]) => ({ accountId: w.acc(c), ...(v > 0 ? { debit: v * 100 } : { credit: -v * 100 }) })), left = Object.values(old).reduce((x, y) => x + y, 0);

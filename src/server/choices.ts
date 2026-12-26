@@ -1,10 +1,11 @@
-import type { Pick } from '@/components/lines';
+import type { Pick, StockPick } from '@/components/lines';
 import { Ctx, ROLES, Role, allowed, hasModule } from './context';
 
 const GROUP: Record<string, string> = { income: 'Income', expense: 'Costs', asset: 'Things owned and amounts due in', liability: 'Amounts owed', equity: 'Capital and reserves' };
 /** Accounts that make sense for a job, so nobody has to pick from the whole chart. Finance sees codes. Everyone else sees names. */
 export async function accountsFor(c: Ctx, job: 'buying' | 'selling' | 'coding' | 'all'): Promise<Pick[]> {
-  const where = { buying: "((type = 'expense' and fs_line not in ('depreciation','tax')) or ct_treatment = 'capital')", selling: "type = 'income' and control is null", coding: "(control is null or control not in ('bank','ap','ar','grni'))", all: 'true' }[job];
+  // The accounts that stock keeps for itself aren't ones to choose.
+  const where = { buying: "((type = 'expense' and fs_line not in ('depreciation','tax')) or ct_treatment = 'capital') and (control is null or control not like 'stock%')", selling: "type = 'income' and control is null", coding: "(control is null or control not in ('bank','ap','ar','grni','stock'))", all: 'true' }[job];
   const rows = await c.db.q<{ id: string; code: string; name: string; type: string }>(`select id, code, name, type from accounts where org_id = $1 and active and ${where} order by code`, [c.org.id]);
   const finance = allowed(c, 'ledger.view'), list = rows.map((a) => ({ id: a.id, label: finance ? `${a.code} ${a.name}` : a.name, group: a.type === 'asset' && job === 'buying' ? 'Equipment kept for years' : GROUP[a.type] }));
   return job === 'buying' ? [...list.filter((a) => a.group === 'Costs'), ...list.filter((a) => a.group !== 'Costs')] : list;
@@ -13,6 +14,13 @@ const named = (c: Ctx, sql: string, ...p: unknown[]): Promise<Pick[]> => c.db.q<
 export const departmentList = (c: Ctx) => named(c, 'select id, name as label from departments where org_id = $1 order by name, id');
 export const supplierList = (c: Ctx) => named(c, 'select id, name as label from suppliers where org_id = $1 and active order by name, id');
 export const customerList = (c: Ctx) => named(c, 'select id, name as label from customers where org_id = $1 and active order by name, id');
+/** Items of stock for a line of a request or a sales invoice, with what choosing one fills in. Nothing where stock isn't kept. */
+export async function stockList(c: Ctx, job: 'buying' | 'selling'): Promise<StockPick[]> {
+  if (!hasModule(c.org, 'stock')) return [];
+  const rows = await c.db.q<{ id: string; code: string; name: string; unit: string; on_hand: number; buy_price: number | null; sell_price: number | null; tax_code: string; income_account_id: string | null }>('select id, code, name, unit, on_hand, buy_price, sell_price, tax_code, income_account_id from stock_items where org_id = $1 and active order by code', [c.org.id]);
+  const price = (p: number | null) => (p === null ? '' : (p / 100).toFixed(2));
+  return rows.map((i) => ({ id: i.id, label: `${i.code} ${i.name}${job === 'selling' ? `, ${Number(i.on_hand.toFixed(3))} held` : ''}`, description: i.name, price: price(job === 'buying' ? i.buy_price : i.sell_price), taxCode: i.tax_code, accountId: job === 'selling' ? i.income_account_id ?? '' : '' }));
+}
 export const bankList = (c: Ctx) => named(c, 'select b.id, b.name as label from bank_accounts b join accounts a on a.id = b.account_id where b.org_id = $1 order by a.code');
 export const fundList = (c: Ctx) => (c.org.modules.includes('education') || c.org.sector !== 'business' ? named(c, "select id, name || case when restricted then ' (restricted)' else '' end as label from funds where org_id = $1 order by name, id") : Promise.resolve([] as Pick[]));
 /** Colleagues, without suppliers or visiting auditors. */

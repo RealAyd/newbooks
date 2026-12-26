@@ -1,5 +1,5 @@
 import { kindOf } from './coding';
-import { Ctx, UserError, inTx, need, asSystem } from '../context';
+import { Ctx, UserError, hasModule, inTx, need, asSystem } from '../context';
 import { audit, carryPapers, maybe, nextNumber, one, raiseTask, finishTasks, signOff, turnedDown } from '../core';
 import { addDays, addMonths, Day, endOfMonth, fyLabel, fyOf, fyStart, isDay, showDate, showMonth } from '@/lib/dates';
 import { money, sum } from '@/lib/money';
@@ -12,7 +12,7 @@ export const FS = {
   turnover: { label: 'Turnover', side: 'pl' }, cost_of_sales: { label: 'Cost of sales', side: 'pl' }, other_income: { label: 'Other income', side: 'pl' },
   staff_costs: { label: 'Staff costs', side: 'pl' }, premises: { label: 'Premises', side: 'pl' }, it: { label: 'IT and software', side: 'pl' },
   admin: { label: 'Administration', side: 'pl' }, depreciation: { label: 'Depreciation', side: 'pl' }, tax: { label: 'Corporation tax', side: 'pl' },
-  fixed_assets: { label: 'Fixed assets', side: 'bs' }, debtors: { label: 'Debtors and prepayments', side: 'bs' }, cash: { label: 'Cash at bank', side: 'bs' },
+  fixed_assets: { label: 'Fixed assets', side: 'bs' }, stock: { label: 'Stock', side: 'bs' }, debtors: { label: 'Debtors and prepayments', side: 'bs' }, cash: { label: 'Cash at bank', side: 'bs' },
   creditors: { label: 'Creditors due within one year', side: 'bs' }, long_term: { label: 'Creditors due after one year', side: 'bs' }, provisions: { label: 'Provisions', side: 'bs' }, equity: { label: 'Capital and reserves', side: 'bs' },
 } as const;
 export type FsLine = keyof typeof FS;
@@ -26,6 +26,7 @@ export const CHART: Seed[] = [
   ['0020', 'Computer equipment: cost', 'asset', 'fixed_assets', undefined, 'capital'], ['0021', 'Computer equipment: depreciation', 'asset', 'fixed_assets', 'acc_dep'],
   ['0030', 'Furniture and fittings: cost', 'asset', 'fixed_assets', undefined, 'capital'], ['0031', 'Furniture and fittings: depreciation', 'asset', 'fixed_assets'],
   ['0040', 'Plant and machinery: cost', 'asset', 'fixed_assets', undefined, 'capital'], ['0041', 'Plant and machinery: depreciation', 'asset', 'fixed_assets'],
+  ['1000', 'Stock', 'asset', 'stock', 'stock'],
   ['1100', 'Trade debtors', 'asset', 'debtors', 'ar'], ['1150', 'Prepayments', 'asset', 'debtors', 'prepayments'],
   ['1200', 'Current account', 'asset', 'cash', 'bank'], ['1210', 'Reserve account', 'asset', 'cash', 'bank'],
   ['2100', 'Trade creditors', 'liability', 'creditors', 'ap'], ['2110', 'Goods received not invoiced', 'liability', 'creditors', 'grni'], ['2120', 'Accruals', 'liability', 'creditors', 'accruals'], ['2130', 'Deferred income', 'liability', 'creditors', 'deferred'],
@@ -36,7 +37,7 @@ export const CHART: Seed[] = [
   ['3000', 'Share capital', 'equity', 'equity', undefined, undefined, 'share_capital'], ['3050', 'Dividends', 'equity', 'equity', undefined, undefined, 'dividends'], ['3100', 'Retained earnings', 'equity', 'equity', 'retained'],
   ['4000', 'Sales', 'income', 'turnover'], ['4010', 'Services', 'income', 'turnover'], ['4020', 'Other sales', 'income', 'turnover'],
   ['4900', 'Other income', 'income', 'other_income'], ['4910', 'Bank interest', 'income', 'other_income', undefined, undefined, 'interest_in'], ['4920', 'Profit or loss on disposal', 'income', 'other_income', 'disposal', 'depreciation'],
-  ['5000', 'Materials', 'expense', 'cost_of_sales'], ['5010', 'Subcontractors', 'expense', 'cost_of_sales', undefined, undefined, 'direct'], ['5020', 'Equipment hire', 'expense', 'cost_of_sales', undefined, undefined, 'direct'],
+  ['5000', 'Materials', 'expense', 'cost_of_sales'], ['5005', 'Cost of stock sold', 'expense', 'cost_of_sales', 'stock_cost'], ['5006', 'Stock written off', 'expense', 'cost_of_sales', 'stock_adjust'], ['5010', 'Subcontractors', 'expense', 'cost_of_sales', undefined, undefined, 'direct'], ['5020', 'Equipment hire', 'expense', 'cost_of_sales', undefined, undefined, 'direct'],
   ['6000', 'Salaries', 'expense', 'staff_costs', 'salaries'], ['6010', 'Employer National Insurance', 'expense', 'staff_costs', 'employer_ni'], ['6020', 'Employer pension', 'expense', 'staff_costs', 'employer_pension'], ['6030', 'Recruitment', 'expense', 'staff_costs', undefined, undefined, 'overheads'], ['6040', 'Training', 'expense', 'staff_costs', undefined, undefined, 'overheads'], ['6050', 'Agency staff', 'expense', 'staff_costs', undefined, undefined, 'overheads'],
   ['7000', 'Rent', 'expense', 'premises'], ['7010', 'Business rates', 'expense', 'premises'], ['7020', 'Light and heat', 'expense', 'premises'], ['7030', 'Building maintenance', 'expense', 'premises'], ['7040', 'Cleaning', 'expense', 'premises'],
   ['7100', 'IT equipment under £500', 'expense', 'it'], ['7110', 'Software licences', 'expense', 'it'], ['7120', 'Telephone and internet', 'expense', 'it'],
@@ -52,7 +53,7 @@ const EDUCATION: Seed[] = [
 ];
 
 export async function createChart(ctx: Ctx): Promise<void> {
-  const rows = ctx.org.sector === 'academy' ? [...CHART.filter((c) => !['2250', '2400', '3000', '3050', '4000', '4010', '4020', '5000', '5010', '5020', '7510', '7720', '9010'].includes(c[0])), ...EDUCATION] : CHART;
+  const rows = ctx.org.sector === 'academy' ? [...CHART.filter((c) => !['1000', '2250', '2400', '3000', '3050', '4000', '4010', '4020', '5000', '5005', '5006', '5010', '5020', '7510', '7720', '9010'].includes(c[0])), ...EDUCATION] : CHART;
   for (const [code, name, type, fs, control, ct, heading] of rows)
     await ctx.db.q('insert into accounts (org_id, code, name, type, fs_line, control, ct_treatment, vat_blocked, allowance, heading) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)', [ctx.org.id, code, name, type, fs, control ?? null, ct ?? 'allowable', VAT_BLOCKED.has(code), ['0020', '0030', '0040'].includes(code), heading ?? null]);
 }
@@ -142,6 +143,8 @@ export interface NewJournal {
   startedFrom?: string | null;
 }
 
+/** What can change the stock account: a delivery, a supplier's invoice, the opening balances, and stock's own movements. */
+const STOCK_MOVES = ['grn', 'ap_invoice', 'ap_credit', 'opening', 'stock_issue', 'stock_adjust', 'stock_count', 'stock_opening', 'stock_price'];
 /** Writes the header and lines without posting. */
 export async function draft(ctx: Ctx, j: NewJournal, status: 'draft' | 'pending' = 'draft'): Promise<{ id: string; number: string }> {
   const lines = j.lines.filter((l) => (l.debit ?? 0) !== 0 || (l.credit ?? 0) !== 0);
@@ -150,6 +153,11 @@ export async function draft(ctx: Ctx, j: NewJournal, status: 'draft' | 'pending'
   if (d !== c) throw new UserError(`The journal does not balance. Debits are ${money(d)} and credits are ${money(c)}, a difference of ${money(Math.abs(d - c))}.`);
   const p = await periodFor(ctx, j.date);
   if (p.status !== 'open') throw new UserError(`${p.name} is closed. Use a date in an open period.`);
+  // The stock account holds exactly what the stock list comes to, so only what moves stock may post to it. Where stock isn't kept here, it is an account like any other.
+  if (!STOCK_MOVES.includes(j.source)) {
+    const [held] = await ctx.db.q<{ code: string; name: string }>("select code, name from accounts where org_id = $1 and control = 'stock' and id = any($2::uuid[]) and ($3 or exists (select 1 from stock_items where org_id = $1 and on_hand > 0)) limit 1", [ctx.org.id, lines.map((l) => l.accountId), hasModule(ctx.org, 'stock')]);
+    if (held) throw new UserError(`${held.code} ${held.name} is kept in step with the stock list, so nothing is posted to it by hand${j.source === 'reversal' ? ', and an entry that moved stock can\'t be taken out' : ''}. Write stock off, count it, or put it back with a credit note.${j.source === 'manual' ? ' To keep the account by hand, switch Stock off in Settings while nothing is held.' : ''}`);
+  }
   const number = await nextNumber(ctx, 'journal');
   const [row] = await ctx.db.q<{ id: string }>('insert into journals (org_id, number, date, period_id, description, source, source_id, status, created_by, reversal_of, auto_reverse_on, replaces, started_from) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) returning id',
     [ctx.org.id, number, j.date, p.id, j.description, j.source, j.sourceId ?? null, status, ctx.userId, j.reversalOf ?? null, j.autoReverseOn ?? null, j.replaces ?? null, j.startedFrom ?? null]);
